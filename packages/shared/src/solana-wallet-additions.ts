@@ -28,7 +28,8 @@ import { COMPUTE_BUDGET_PROGRAM_ID, encodeCompactU16, findProgramAddress, parseL
 export const LIGHTHOUSE_PROGRAM_ID = "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95";
 export const LIGHTHOUSE_SOURCE = "Jac0xb/lighthouse v3.0.0 (9590da87a77f0f32091b6e5bf10d257d2f1d236f) programs/lighthouse/src/instruction.rs — v2.0.0·main과 같음(2026-12-07 확인)";
 /** 한 트랜잭션에 덧붙일 수 있는 Lighthouse 명령 수 상한 */
-export const LIGHTHOUSE_MAX_ADDED = 6;
+// 실측(2026-12-08, Android Phantom 주문): 8개. 개수보다 트랜잭션 크기(1232바이트)가 실제 상한이라 넉넉히 둔다
+export const LIGHTHOUSE_MAX_ADDED = 24;
 /** Solana 트랜잭션 최대 크기(서명 포함) */
 export const SOLANA_MAX_TX_BYTES = 1232;
 
