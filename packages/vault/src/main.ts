@@ -32,7 +32,8 @@ import { renderPhoenixPc } from "./ui/phoenix-pc.js";
 import { parseHandoffHash } from "./phoenix/flow.js";
 import { PHANTOM_REQUEST_PARAM, readPhantomRedirect } from "./solana/phantom-deeplink.js";
 import { HttpPhantomRelayApi } from "./solana/phantom-relay-api.js";
-import { phantomPendingCard, phantomRedirectRoute, renderPhantomRelayDrop, renderPhantomReturn } from "./ui/phantom-return.js";
+import { phantomPendingCard, phantomRedirectRoute, renderPhantomRelayDrop, renderPhantomReturn, shareDirectResponse } from "./ui/phantom-return.js";
+import { idbPhantomStore } from "./phoenix/phantom-flow.js";
 import { loadPhantomPending } from "./store.js";
 
 const app = document.getElementById("app")!;
@@ -48,12 +49,15 @@ const phantomRelay = new HttpPhantomRelayApi(__SERVER_ORIGIN__, () => device?.to
 /**
  * Phantom이 돌려보낸 주소(?phantom_req=…&nonce=…&data=…)는 앱을 열 때 한 번만 읽고 주소에서 지운다(기록·다시 열기에 남지 않게).
  * 이 저장소에 같은 요청이 있으면 그 응답으로 마무리하고, 없으면(iPhone에서 홈 화면 앱 대신 Safari로 열림) 풀지 않고 서버 중계에 맡긴다.
+ * 같은 요청이 있어도 중계에 함께 맡긴다(#119: Android Chrome 탭은 설치 앱과 저장소를 공유하지만 사용자는 설치 앱에서 기다린다).
  */
 let phantomRedirect = readPhantomRedirect(location.search);
 /** Phantom에서 돌아왔는데 응답 모양·길이가 맞지 않아 읽지 못한 경우: 조용히 넘기지 않고 알린다 */
 let phantomUnreadable = !phantomRedirect && new URLSearchParams(location.search).has(PHANTOM_REQUEST_PARAM);
 if (new URLSearchParams(location.search).has(PHANTOM_REQUEST_PARAM)) history.replaceState(null, "", `${location.pathname}${location.hash}`);
 let phantomDirect: ReturnType<typeof readPhantomRedirect> = null;
+/** 바로 돌아온 응답을 중계에도 맡겼는지(#119, shareDirectResponse 결과) */
+let phantomShared: boolean | null = null;
 
 function go(route: string): void {
   if (location.hash === route) void render();
@@ -90,6 +94,8 @@ async function render(): Promise<void> {
     phantomRedirect = null;
     const pending = await loadPhantomPending().catch(() => null);
     if (phantomRedirectRoute(r.requestId, pending) === "relay") return renderPhantomRelayDrop(app, r.requestId, r.params, __SERVER_ORIGIN__);
+    // 바로 마무리할 수 있어도 중계에 맡기고 후보로 붙여 둔다(#119: Android에서 Chrome 탭으로 돌아오면 설치 앱이 기다린다)
+    phantomShared = await shareDirectResponse(r.requestId, r.params, pending, idbPhantomStore(), __SERVER_ORIGIN__);
     phantomDirect = r;
     history.replaceState(null, "", `${location.pathname}#/phantom-return`);
   }
@@ -100,7 +106,7 @@ async function render(): Promise<void> {
       h("h1", {}, "Phantom 응답"),
       h("div", { class: "card", id: "phantom-unreadable" },
         h("p", {}, "Phantom이 돌려준 값을 읽지 못했습니다(형식이 다르거나 너무 깁니다). 아무것도 서명·전송하지 않았습니다."),
-        h("p", { class: "muted small" }, "기다리는 요청은 그대로 남아 있습니다. Phantom에서 다시 서명해 돌아오거나, 위임·연결 요청이면 금고 앱에서 그 요청을 버리고 처음부터 다시 하세요. 주문 요청은 버릴 수 없고, 10분 뒤 정리되면서 예약했던 하루 사용량을 돌려줍니다."),
+        h("p", { class: "muted small" }, "기다리는 요청은 그대로 남아 있습니다. Phantom에서 다시 서명해 돌아오거나, 금고 앱의 \"Phantom 응답\" 화면에서 그 요청을 버리고 처음부터 다시 하세요. 주문 요청을 버리거나 10분 뒤 정리되면 예약했던 하루 사용량을 돌려줍니다."),
         h("button", { onclick: () => go("#/") }, "홈으로")),
     );
   }
@@ -156,8 +162,10 @@ async function render(): Promise<void> {
   // Phantom에서 돌아온 응답 마무리(#104): 바로 돌아온 응답(phantomDirect) 또는 서버 중계에서 받는다
   if (route === "#/phantom-return" && SERVER_MODE() && device) {
     const direct = phantomDirect;
+    const shared = phantomShared;
     phantomDirect = null;
-    return renderPhantomReturn(app, go, record, phoenixApi, phantomRelay, direct);
+    phantomShared = null;
+    return renderPhantomReturn(app, go, record, phoenixApi, phantomRelay, direct, { shared, inBrowserTab: !isStandalone() });
   }
   // 바로 돌아온 응답이 있는데 이 기기가 서버에 연결돼 있지 않으면 조용히 버리지 않고 알린다
   if (route === "#/phantom-return" && phantomDirect) {

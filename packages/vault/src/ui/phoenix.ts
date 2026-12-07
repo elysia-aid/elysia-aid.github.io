@@ -19,6 +19,8 @@ import { unb64u } from "../b64.js";
 import { phoenixKeyBinding } from "../phoenix/sealed-key.js";
 import { disconnectPhantom, idbPhantomStore, phantomStatus, startPhantomConnect, startPhantomDelegate, startPhantomOrder, type PhantomDeps, type PhantomStore } from "../phoenix/phantom-flow.js";
 import type { PhantomRelayApi } from "../solana/phantom-relay-api.js";
+import { phantomLaunchUrl } from "../solana/phantom-deeplink.js";
+import { deviceKind } from "./guide.js";
 
 /**
  * 화면 #/phoenix: Phoenix 메인넷 소액 수동 거래(#100). 기능 우선 화면이다.
@@ -89,7 +91,8 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
     relay: opts.phantom?.relay ?? null,
     now,
   };
-  const navigate = opts.phantom?.navigate ?? ((url: string) => win.location.assign(url));
+  // Android는 Phantom 앱을 intent로 연다(#119: Play 스토어로 빠지지 않게, 앱이 없을 때만 스토어)
+  const navigate = opts.phantom?.navigate ?? ((url: string) => win.location.assign(phantomLaunchUrl(url, deviceKind())));
   let phantom = phantomStatus(await phantomStore.loadSession(), now());
   /** Phantom으로 메인 지갑 서명을 받을 수 있는지(연결됐고 위임 키의 지갑과 같음) */
   const phantomReady = () => phantom.state === "connected" && !!key && phantom.address === key.authority;
@@ -192,7 +195,7 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
         }, "Phantom 앱 연결(생체 인증)"),
       );
     }
-    rows.push(h("p", { class: "muted small" }, "Phantom 앱으로 갔다가 이 금고로 돌아옵니다. iPhone 홈 화면 앱은 Safari로 돌아가므로, Safari에 \"금고 앱으로 돌아가세요\"가 보이면 이 앱으로 돌아와 마무리하세요. 연결 정보는 이 금고의 패스키 봉투 안에 둡니다."));
+    rows.push(h("p", { class: "muted small" }, "Phantom 앱으로 갔다가 이 금고로 돌아옵니다. Phantom이 Safari나 Chrome 탭으로 돌려보내도 응답은 서버를 거쳐 이 앱으로 옵니다. 그 탭에 \"금고 앱으로 돌아가세요\"가 보이면 이 앱으로 돌아오세요(기다리는 화면이 자동으로 확인합니다). 연결 정보는 이 금고의 패스키 봉투 안에 둡니다."));
     phantomArea.replaceChildren(...keep(...rows));
   };
 

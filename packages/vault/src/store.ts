@@ -273,7 +273,7 @@ export async function deletePhantomSession(dbName?: string): Promise<void> {
 /**
  * Phantom에 보내 놓고 응답을 기다리는 요청(이슈 #104). 페이지를 떠났다 돌아와도 이어 가려고 DEVICE_STORE에 둔다.
  * 비밀값은 없다(트랜잭션을 다시 만들 공개 값, 요청 nonce). 위임 키 서명은 두지 않는다(#117: 지갑이 먼저 서명하고 돌아온 뒤 위임 키가 서명한다).
- * 한 번에 하나만 두고, 처리하면 지운다.
+ * 한 번에 하나만 두고, 처리하면 지운다. 새 요청은 이전 요청을 대체한다(#119, discardPhantomPending).
  */
 const PHANTOM_PENDING = "phantom_pending";
 
@@ -425,20 +425,38 @@ export async function dropPhantomCandidates(id: string, drop: readonly unknown[]
 export async function expirePhantomPending(id: string, now: number, dbName?: string): Promise<{ expired: boolean; refunded: string | null }> {
   return deviceUpdate(dbName, [PHANTOM_PENDING, PHOENIX_LEDGER], ([cur, ledger], s) => {
     if (!isPendingWithId(cur, id) || !(Date.parse(cur.expires_at) <= now)) return { expired: false, refunded: null };
-    s.delete(PHANTOM_PENDING);
-    const p = cur.purpose;
-    const approvalId = p.kind === "phoenix-order" && p.approval && typeof p.approval === "object" ? (p.approval as { approval_id?: unknown }).approval_id : undefined;
-    if (typeof approvalId !== "string" || !Array.isArray(ledger)) return { expired: true, refunded: null };
-    let refunded = false;
-    const next = ledger.map((e) => {
-      if (!(e && typeof e === "object" && (e as { approval_id?: unknown }).approval_id === approvalId)) return e;
-      if ((e as { notional_micro?: unknown }).notional_micro !== "0") refunded = true;
-      return { ...(e as object), notional_micro: "0" };
-    });
-    if (!refunded) return { expired: true, refunded: null };
-    s.put(next, PHOENIX_LEDGER);
-    return { expired: true, refunded: approvalId };
+    return { expired: true, refunded: removePendingAndRefund(cur, ledger, s) };
   });
+}
+
+/**
+ * 사용자가 기다리는 요청을 버린다(이슈 #119: "이 요청 버리기", 새 요청이 이전 요청을 대체). 만료 정리와 같은 규칙이다:
+ * id가 같을 때만 한 DEVICE_STORE 트랜잭션에서 지우고, 주문이면 예약한 하루 사용량을 같은 트랜잭션에서 돌려준다(기록은 금액 0으로 남김).
+ * 돌려줘도 안전한 이유는 만료 정리와 같다: 금고는 요청을 가져간(claim) 뒤에만 위임 키로 서명·전송하므로, 여기서 지웠으면 그 주문은 보낸 적도
+ * 보낼 수도 없다(같은 트랜잭션 잠금이라 다른 창의 가져가기와 둘 중 하나만 이긴다). 다른 요청이거나 없으면 아무것도 하지 않는다.
+ */
+export async function discardPhantomPending(id: string, dbName?: string): Promise<{ discarded: boolean; refunded: string | null }> {
+  return deviceUpdate(dbName, [PHANTOM_PENDING, PHOENIX_LEDGER], ([cur, ledger], s) => {
+    if (!isPendingWithId(cur, id)) return { discarded: false, refunded: null };
+    return { discarded: true, refunded: removePendingAndRefund(cur, ledger, s) };
+  });
+}
+
+/** (deviceUpdate 안에서만) 기다리는 요청을 지우고, 주문이면 그 승인의 예약 금액을 0으로 둔다. 돌려준 승인 ID(없으면 null) */
+function removePendingAndRefund(cur: PhantomPendingRequest, ledger: unknown, s: IDBObjectStore): string | null {
+  s.delete(PHANTOM_PENDING);
+  const p = cur.purpose;
+  const approvalId = p.kind === "phoenix-order" && p.approval && typeof p.approval === "object" ? (p.approval as { approval_id?: unknown }).approval_id : undefined;
+  if (typeof approvalId !== "string" || !Array.isArray(ledger)) return null;
+  let refunded = false;
+  const next = ledger.map((e) => {
+    if (!(e && typeof e === "object" && (e as { approval_id?: unknown }).approval_id === approvalId)) return e;
+    if ((e as { notional_micro?: unknown }).notional_micro !== "0") refunded = true;
+    return { ...(e as object), notional_micro: "0" };
+  });
+  if (!refunded) return null;
+  s.put(next, PHOENIX_LEDGER);
+  return approvalId;
 }
 
 /** 이미 받은 Phantom 응답 nonce(최근 50개). 같은 응답을 다시 넣는 것을 막는다 */

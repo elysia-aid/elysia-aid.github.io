@@ -30,6 +30,7 @@ import {
   addPhantomSeenNonce,
   claimPhantomPending,
   deletePhantomPending,
+  discardPhantomPending,
   dropPhantomCandidates,
   expirePhantomPending,
   deletePhantomSession,
@@ -52,7 +53,9 @@ import { openPhoenixPrivateKey, type PhoenixKeyBinding } from "./sealed-key.js";
  * 흐름(페이지를 떠났다 돌아오므로 Promise가 이어지지 않는다 — main-wallet.ts의 두 단계 함수를 쓴다):
  *   1. 시작(생체 인증 1회): 금고가 트랜잭션을 **스스로 만들고**, 서명 칸이 빈 트랜잭션을 Phantom 세션 키로 암호화해 Phantom으로 보낸다.
  *      돌아와서 다시 만들 값(공개 값)과 요청 nonce를 "기다리는 요청"으로 저장하고, 요청 ID를 서버 중계에 등록한다.
- *   2. 돌아옴: (a) 같은 앱으로 바로 돌아오면(Android 등) 주소의 쿼리에서, (b) iPhone 홈 화면 앱이면 Safari가 서버에 맡긴 것을 기기 토큰으로 받는다.
+ *   2. 돌아옴: (a) 같은 저장소로 돌아오면(Android 설치 앱, 또는 저장소를 공유하는 Android Chrome 탭) 주소의 쿼리에서 읽고, 그때도 서버 중계에
+ *      암호문을 맡긴다(#119 — Chrome 탭으로 돌아와도 금고 앱이 받게), (b) iPhone 홈 화면 앱이면 Safari가 서버에 맡긴 것을 기기 토큰으로 받는다.
+ *      기다리는 화면은 몇 초마다 중계를 자동 확인한다(checkPhantomArrival). 새 요청은 이전 요청을 대체한다(주문이면 예약 사용량을 돌려준다).
  *   3. 마무리(생체 인증 1회): 세션을 풀어 응답을 복호화 → 요청 ID·nonce 확인 → 금고가 트랜잭션(M)을 **다시 만들어** 돌아온 메시지(M')와 비교
  *      (Lighthouse 보호 명령의 규칙 안 추가만 허용, 그 밖의 명령 추가·수수료 지불자 변경 등은 거부, #117) → 지갑 서명을 M'로 검증
  *      → (주문이면) 위임 키를 풀어 M'에 서명 → 조립·자체 검증 → 서버 전송.
@@ -81,6 +84,8 @@ export interface PhantomStore {
   dropCandidates(id: string, drop: readonly unknown[]): Promise<void>;
   /** 만료된 요청을 지우고 주문이면 예약 사용량을 돌려준다(한 트랜잭션) */
   expirePending(id: string, now: number): Promise<{ expired: boolean; refunded: string | null }>;
+  /** 사용자가 버리거나 새 요청이 대체할 때(#119): id가 같으면 지우고 주문이면 예약 사용량을 돌려준다(한 트랜잭션, 만료 정리와 같은 규칙) */
+  discardPending(id: string): Promise<{ discarded: boolean; refunded: string | null }>;
   seenNonces(): Promise<string[]>;
   addSeenNonce(n: string): Promise<void>;
 }
@@ -97,6 +102,7 @@ export function idbPhantomStore(dbName?: string): PhantomStore {
     addCandidates: (id, add) => addPhantomCandidates(id, add, dbName),
     dropCandidates: (id, drop) => dropPhantomCandidates(id, drop, dbName),
     expirePending: (id, now) => expirePhantomPending(id, now, dbName),
+    discardPending: (id) => discardPhantomPending(id, dbName),
     seenNonces: () => loadPhantomSeenNonces(dbName),
     addSeenNonce: (n) => addPhantomSeenNonce(n, dbName),
   };
@@ -137,19 +143,18 @@ async function newPending(d: PhantomDeps, method: PhantomPendingRequest["method"
 
 /** 연결 시작: 새 X25519 키를 봉인해 두고 Phantom connect 주소를 돌려준다(호출자가 그 주소로 이동한다). prf는 방금 받은 생체 인증 결과 */
 export async function startPhantomConnect(d: PhantomDeps, prf: BufferSource): Promise<string> {
-  // 서명을 기다리는 요청(위임·주문)이 있으면 막는다: 다시 연결하면 그 응답을 받을 수 없게 된다(주문이면 예약한 사용량만 남는다)
-  await guardNewRequest(d);
-  const waiting = await d.store.loadPending();
-  if (waiting && waiting.method === "signTransaction") {
-    throw new Error("Phantom 서명을 기다리는 요청이 있습니다. 먼저 마무리하거나 홈의 \"Phantom 응답 기다리는 중\"에서 버린 뒤 다시 연결하세요.");
-  }
-  const { stored, dappPublicKey } = await newConnectingSession(prf, d.binding, d.now());
-  const pending = await newPending(d, "connect", stored.id, null, { kind: "connect" }, true);
-  const url = phantomConnectUrl({ dappPublicKey, appUrl: new URL(d.base).origin, redirectLink: phantomRedirectLink(d.base, pending.id) });
-  // 이전 세션은 새 연결로 바꾼다(한 번에 하나)
-  await d.store.saveSession(stored);
-  await d.store.savePending(pending);
-  return url;
+  // 새 요청은 이전 요청을 대체한다(#119). 서명을 기다리던 요청(위임·주문)은 버리고, 주문이면 예약한 사용량을 돌려준다
+  // (다시 연결하면 세션이 바뀌어 그 응답은 어차피 쓸 수 없다)
+  const replaced = await replacePreviousRequest(d);
+  return noteReplaced(replaced, async () => {
+    const { stored, dappPublicKey } = await newConnectingSession(prf, d.binding, d.now());
+    const pending = await newPending(d, "connect", stored.id, null, { kind: "connect" }, true);
+    const url = phantomConnectUrl({ dappPublicKey, appUrl: new URL(d.base).origin, redirectLink: phantomRedirectLink(d.base, pending.id) });
+    // 이전 세션은 새 연결로 바꾼다(한 번에 하나)
+    await d.store.saveSession(stored);
+    await d.store.savePending(pending);
+    return url;
+  });
 }
 
 /** 연결된 세션을 푼다. 만료·없음·연결 중이면 예외 */
@@ -195,22 +200,27 @@ async function requestSignature(d: PhantomDeps, id: string, o: OpenedPhantomSess
  * 부르기 전에 화면이 위임 내용(planDelegate)을 보여 주고, prf는 그 뒤 생체 인증으로 받는다.
  */
 export async function startPhantomDelegate(kind: "delegate" | "revoke", key: StoredPhoenixDelegateKey, api: PhoenixApi, d: PhantomDeps, prf: BufferSource): Promise<string> {
-  await guardNewRequest(d);
+  // 만료된 요청은 먼저 정리한다(이전 요청 대체는 검사를 모두 통과한 뒤, 등록 직전에 한다)
+  await sweepPhantomPending(d.store, d.now());
   const o = await openConnected(d, prf);
   if (o.pub.address !== key.authority) throw new Error("Phantom에 연결된 지갑이 위임 키를 만든 지갑과 다릅니다.");
   const plan = planDelegate(kind, key);
   const prep = await api.delegatePrepare({ authority: key.authority, trader_pda_index: key.trader_pda_index, new_position_authority: plan.newPositionAuthority });
   const { message, traderAccount } = buildPhoenixDelegateMessage({ authority: key.authority, trader_pda_index: key.trader_pda_index, new_position_authority: plan.newPositionAuthority, recent_blockhash: prep.recent_blockhash });
   if (traderAccount !== plan.traderAccount) throw new Error("트레이더 계정이 화면에 보인 값과 다릅니다.");
-  const id = await registerRequest(d);
-  return requestSignature(d, id, o, message, {
-    kind: "phoenix-delegate",
-    plan_kind: kind,
-    flow_id: prep.flow_id,
-    authority: key.authority,
-    trader_pda_index: key.trader_pda_index,
-    new_position_authority: plan.newPositionAuthority,
-    recent_blockhash: prep.recent_blockhash,
+  // 새 요청은 이전 요청을 대체한다(#119): 기다리던 요청은 버리고 주문이면 예약 사용량을 돌려준다
+  const replaced = await replacePreviousRequest(d);
+  return noteReplaced(replaced, async () => {
+    const id = await registerRequest(d);
+    return requestSignature(d, id, o, message, {
+      kind: "phoenix-delegate",
+      plan_kind: kind,
+      flow_id: prep.flow_id,
+      authority: key.authority,
+      trader_pda_index: key.trader_pda_index,
+      new_position_authority: plan.newPositionAuthority,
+      recent_blockhash: prep.recent_blockhash,
+    });
   });
 }
 
@@ -224,26 +234,36 @@ export async function startPhantomOrder(raw: unknown, deps: Omit<ApproveDeps, "w
     const parsed = PhoenixOrderApproval.safeParse(raw);
     if (!parsed.success) throw new Error("승인 요청 모양이 올바르지 않습니다.");
     if (phoenixFeePayerMode(parsed.data, deps.table) !== "main_wallet") throw new Error("이 주문은 메인 지갑 서명이 필요 없습니다. 바로 승인하세요.");
-    await precheckOrder(raw, deps);
-    // 기다리는 주문 요청이 있으면 생체 인증 전에 막는다(만료된 것은 정리하고 예약 사용량을 돌려준다)
-    await guardNewRequest(d);
+    // 만료된 요청은 정리한다(주문이면 예약 사용량을 돌려준다)
+    const { pending: previous } = await sweepPhantomPending(d.store, d.now());
+    const prevApproval = pendingOrderApprovalId(previous);
+    // 같은 주문을 다시 누르면 기다리던 요청을 버리지 않는다(버려도 같은 승인 ID에는 다시 서명하지 않으므로 잃기만 한다)
+    if (prevApproval !== null && prevApproval === parsed.data.approval_id) {
+      throw new Error("이 주문은 이미 Phantom 서명을 기다리고 있습니다. 홈의 \"Phantom 응답 기다리는 중\"에서 마무리하거나 버리세요.");
+    }
+    // 생체 인증 전 검토: 곧 대체될 이전 주문 요청의 예약은 빼고 본다(대체한 뒤 prepareOrder가 실제 기록으로 다시 검사한다)
+    await precheckOrder(raw, prevApproval === null ? deps : { ...deps, ledger: async () => (await deps.ledger()).filter((e) => e.approval_id !== prevApproval) });
     const prf = await deps.unlock();
-    // 세션을 먼저 확인한다(세션이 없거나 다른 지갑이면 사용량을 예약하지 않는다)
+    // 세션을 먼저 확인한다(세션이 없거나 다른 지갑이면 이전 요청을 버리지도, 사용량을 예약하지도 않는다)
     const o = await openConnected(d, prf);
     if (o.pub.address !== deps.key.authority) throw new Error("Phantom에 연결된 지갑이 위임 키를 만든 지갑과 다릅니다.");
-    // 중계 등록을 사용량 예약보다 먼저 한다: 등록이 실패하면 아무것도 예약하지 않는다
-    const id = await registerRequest(d);
-    const p = await prepareOrder(raw, deps, prf);
-    if (p.built.feePayerMode !== "main_wallet") throw new Error("수수료 방식이 검토한 값과 다릅니다.");
-    // 위임 키는 여기서 서명하지 않는다(#117): Phantom이 먼저 서명하고 Lighthouse 명령을 덧붙일 수 있으므로,
-    // 돌아온 뒤 생체 인증으로 위임 키를 다시 풀어 지갑이 서명한 메시지(M')를 검사한 다음에 서명한다
-    return requestSignature(d, id, o, p.built.message, {
-      kind: "phoenix-order",
-      approval: raw,
-      recent_blockhash: p.ctx.recent_blockhash,
-      slot: p.ctx.slot,
-      // 돌아와서 다시 만든 메시지가 지금 검토·예약한 것과 같은지 고정한다
-      message_sha256: await messageDigest(p.built.message),
+    // 새 요청은 이전 요청을 대체한다(#119): 기다리던 요청은 버리고 주문이면 예약 사용량을 돌려준다(생체 인증 뒤, 예약 전)
+    const replaced = await replacePreviousRequest(d);
+    return noteReplaced(replaced, async () => {
+      // 중계 등록을 사용량 예약보다 먼저 한다: 등록이 실패하면 아무것도 예약하지 않는다
+      const id = await registerRequest(d);
+      const p = await prepareOrder(raw, deps, prf);
+      if (p.built.feePayerMode !== "main_wallet") throw new Error("수수료 방식이 검토한 값과 다릅니다.");
+      // 위임 키는 여기서 서명하지 않는다(#117): Phantom이 먼저 서명하고 Lighthouse 명령을 덧붙일 수 있으므로,
+      // 돌아온 뒤 생체 인증으로 위임 키를 다시 풀어 지갑이 서명한 메시지(M')를 검사한 다음에 서명한다
+      return requestSignature(d, id, o, p.built.message, {
+        kind: "phoenix-order",
+        approval: raw,
+        recent_blockhash: p.ctx.recent_blockhash,
+        slot: p.ctx.slot,
+        // 돌아와서 다시 만든 메시지가 지금 검토·예약한 것과 같은지 고정한다
+        message_sha256: await messageDigest(p.built.message),
+      });
     });
   });
 }
@@ -310,12 +330,84 @@ export async function sweepPhantomPending(store: PhantomStore, now: number): Pro
   return { pending: r.expired ? null : await store.loadPending(), refunded: r.refunded };
 }
 
-/** 새 요청을 시작하기 전: 만료된 요청은 정리하고, 사용량을 예약한 주문 요청이 기다리는 중이면 막는다(덮어쓰면 예약만 남는다) */
-async function guardNewRequest(d: PhantomDeps): Promise<void> {
+/**
+ * 새 요청을 시작하기 직전(#119: 새 요청은 이전 요청을 대체한다): 만료된 요청은 정리하고, 남은 요청은 버린다.
+ * 주문 요청이면 만료 정리와 같은 규칙으로 예약한 하루 사용량을 같은 트랜잭션에서 돌려준다(덮어쓰기만 하면 예약만 남는다).
+ * 다른 창이 그 요청을 먼저 가져갔으면(보내는 중) 버리지도 돌려주지도 않는다(discardPending이 id로 확인).
+ */
+async function replacePreviousRequest(d: PhantomDeps): Promise<{ discarded: boolean; refunded: string | null }> {
   const { pending } = await sweepPhantomPending(d.store, d.now());
-  if (pending?.purpose.kind === "phoenix-order") {
-    throw new Error(`Phantom 주문 서명을 기다리는 요청이 있습니다. 먼저 마무리하세요. 마무리하지 않으면 ${new Date(pending.expires_at).toLocaleTimeString()}에 정리되고 예약한 사용량을 돌려줍니다.`);
+  return pending ? d.store.discardPending(pending.id) : { discarded: false, refunded: null };
+}
+
+/**
+ * 이전 요청을 대체한 뒤 새 요청이 실패하면(중계 등록, 체인 값, R1, 상한 재검사 등) 이전 요청도 이미 버려졌다는 것을 오류에 덧붙인다
+ * (리뷰 1회차: 사용자가 이전 요청이 남아 있다고 오해하지 않게). 돈이 움직이는 방향이 아니다.
+ */
+async function noteReplaced<T>(replaced: { discarded: boolean; refunded: string | null }, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (!replaced.discarded) throw e;
+    const note = ` 기다리던 이전 Phantom 요청은 새 요청으로 대체돼 버려졌습니다${replaced.refunded ? "(예약했던 하루 사용량은 돌려줬고, 그 승인에는 다시 서명하지 않습니다)" : ""}.`;
+    throw new Error(`${errorText(e)}${note}`);
   }
+}
+
+/** 기다리는 요청이 주문이면 그 승인 ID, 아니면 null */
+function pendingOrderApprovalId(p: PhantomPendingRequest | null): string | null {
+  if (p?.purpose.kind !== "phoenix-order" || !p.purpose.approval || typeof p.purpose.approval !== "object") return null;
+  const id = (p.purpose.approval as { approval_id?: unknown }).approval_id;
+  return typeof id === "string" ? id : null;
+}
+
+/**
+ * "이 요청 버리기"(#119). 기다리는 요청이 id와 같을 때만 버린다. 주문이면 예약한 하루 사용량을 돌려준다(기록은 금액 0으로 남아
+ * 같은 승인 ID에는 다시 서명하지 않는다 — 새 승인 요청을 받아야 한다). 다른 창이 먼저 가져갔으면 discarded=false.
+ */
+export async function discardPhantomRequest(store: PhantomStore, id: string): Promise<{ discarded: boolean; refunded: string | null }> {
+  return store.discardPending(id);
+}
+
+export type PhantomArrival = { state: "waiting" } | { state: "arrived" } | { state: "rejected"; code: string } | { state: "gone"; refunded: string | null };
+
+/**
+ * 생체 인증 전에 할 수 있는 거르기만으로 본 후보 상태(리뷰 1회차): 모양이 맞고 nonce가 새로운(요청 nonce·이미 쓴 nonce가 아닌) 응답이 있으면 arrived.
+ * 그런 응답 없이 Phantom 거절·오류 응답만 있으면 rejected(확인할 수 없는 값이라 자동 확인은 계속한다). 최종 검사는 finishPhantomReturn이 한다.
+ */
+function candidateState(p: PhantomPendingRequest, seen: readonly string[]): PhantomArrival {
+  let code: string | null = null;
+  for (const raw of p.candidates ?? []) {
+    const r = PhantomRedirectParams.safeParse(raw);
+    if (!r.success) continue;
+    if ("errorCode" in r.data) {
+      code = r.data.errorCode;
+      continue;
+    }
+    if (!("nonce" in r.data) || typeof r.data.nonce !== "string") continue;
+    try {
+      checkResponseNonce(r.data.nonce, p.request_nonce, seen);
+      return { state: "arrived" };
+    } catch {
+      // 쓸 수 없는 nonce: 도착으로 보지 않는다
+    }
+  }
+  return code !== null ? { state: "rejected", code } : { state: "waiting" };
+}
+
+/**
+ * "Phantom 응답" 기다림 화면의 자동 확인(#119). 생체 인증 없이 한다: 만료 정리 → (중계 등록 요청이면) 중계에서 받아 후보로 붙이기 →
+ * 받은 후보가 있는지. 후보는 아직 검사 전이다(거절·쓰레기일 수 있음). 검사·생체 인증은 마무리(finishPhantomReturn)에서 한 번만 한다.
+ * id의 요청이 이 저장소에 없으면(다른 창이 처리, 버림, 만료) gone. 중계 받기 오류는 그대로 던진다(화면이 다음 확인 때 다시 한다).
+ */
+export async function checkPhantomArrival(d: PhantomDeps, id: string): Promise<PhantomArrival> {
+  const s = await sweepPhantomPending(d.store, d.now());
+  if (!s.pending || s.pending.id !== id) return { state: "gone", refunded: s.refunded };
+  const seen = await d.store.seenNonces();
+  if (s.pending.relayed && d.relay && candidateState(s.pending, seen).state !== "arrived") await takeRelayedResponse(d);
+  const cur = await d.store.loadPending();
+  if (!cur || cur.id !== id) return { state: "gone", refunded: null };
+  return candidateState(cur, seen);
 }
 
 export type PhantomReturnResult =
@@ -426,7 +518,7 @@ async function finishPhantomReturnOnce(requestId: string, incoming: readonly Pha
   if (!usable.length) {
     if (errorCode !== null) {
       const why = errorCode === "4001" ? "Phantom에서 요청을 거절했다는" : `Phantom 오류(코드 ${errorCode})`;
-      throw new PhantomError(errorCode, `${why} 응답을 받았습니다. 이 응답은 확인할 수 없어(다른 곳에서 넣었을 수 있음) 요청은 남겨 두었습니다. ${purpose.kind === "phoenix-order" ? "Phantom에서 다시 서명하거나, 만료(10분)를 기다리면 정리되고 예약했던 하루 사용량을 돌려줍니다." : "Phantom에서 다시 서명하거나 이 요청을 버리세요."}`);
+      throw new PhantomError(errorCode, `${why} 응답을 받았습니다. 이 응답은 확인할 수 없어(다른 곳에서 넣었을 수 있음) 요청은 남겨 두었습니다. ${purpose.kind === "phoenix-order" ? "Phantom에서 다시 서명하세요. 이 요청을 버리거나 만료(10분)되면 정리되고 예약했던 하루 사용량을 돌려줍니다." : "Phantom에서 다시 서명하거나 이 요청을 버리세요."}`);
     }
     throw new PhantomNoUsableResponse(`아직 쓸 수 있는 Phantom 응답이 없습니다${reasons.length ? `(버린 응답: ${reasons.join(" / ")})` : ""}. 요청은 남겨 두었습니다.`);
   }

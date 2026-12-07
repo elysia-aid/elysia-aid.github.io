@@ -51,6 +51,28 @@ export function phantomRedirectLink(base: string, requestId: string): string {
   return u.toString();
 }
 
+/** Android Phantom 앱 패키지 이름(Play 스토어 주소 id=app.phantom) */
+export const PHANTOM_ANDROID_PACKAGE = "app.phantom";
+
+/**
+ * Phantom 앱을 여는 주소(#119, 피드백 9). Android에서는 https 유니버설 링크를 페이지 이동으로 열면 앱이 아니라 Phantom 웹 페이지(→ Play 스토어)로
+ * 빠질 수 있어, 같은 https 주소를 Chrome intent(`intent://…#Intent;scheme=https;package=app.phantom;end`)로 연다.
+ * 앱이 있으면 앱이 그 https 주소를 받고, 없을 때만 Chrome이 Play 스토어를 연다(fallback 주소를 두지 않는다).
+ * 내용(쿼리)은 그대로다: 암호화된 payload·공개키·redirect_link만 들어 있다. Android가 아니거나 Phantom 딥링크 주소가 아니면 그대로 돌려준다.
+ * kind는 안내용 기기 판별(guide.ts deviceKind)이다. 잘못 판별해도 열리는 앱이 바뀔 뿐 서명 검사는 같다.
+ */
+export function phantomLaunchUrl(url: string, kind: "ios" | "android" | "desktop"): string {
+  if (kind !== "android") return url;
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return url;
+  }
+  if (u.protocol !== "https:" || u.host !== new URL(PHANTOM_UL_BASE).host || !u.pathname.startsWith(new URL(PHANTOM_UL_BASE).pathname) || u.hash) return url;
+  return `intent://${u.host}${u.pathname}${u.search}#Intent;scheme=https;package=${PHANTOM_ANDROID_PACKAGE};end`;
+}
+
 export function phantomConnectUrl(o: { dappPublicKey: Uint8Array; appUrl: string; redirectLink: string }): string {
   const q = new URLSearchParams({
     app_url: o.appUrl,

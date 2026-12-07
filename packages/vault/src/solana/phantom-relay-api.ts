@@ -10,9 +10,19 @@ export interface PhantomRelayApi {
   take(requestId: string): Promise<PhantomRelayTakeResponse>;
 }
 
+/** 중계 서버 오류. status로 "요청 없음(404)"을 구분한다(#119: 기다림 화면이 확인을 멈출지 정한다) */
+export class PhantomRelayError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 async function errorOf(res: Response): Promise<Error> {
   const j = (await res.json().catch(() => null)) as { error?: unknown } | null;
-  return new Error(j && typeof j.error === "string" ? j.error.slice(0, 200) : `서버 오류 ${res.status}`);
+  return new PhantomRelayError(res.status, j && typeof j.error === "string" ? j.error.slice(0, 200) : `서버 오류 ${res.status}`);
 }
 
 export class HttpPhantomRelayApi implements PhantomRelayApi {
