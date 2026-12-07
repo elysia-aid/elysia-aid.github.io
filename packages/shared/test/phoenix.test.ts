@@ -201,8 +201,11 @@ test("phoenix: 서버 재검증은 같은 메시지·두 서명이 맞을 때만
   assert.equal(ok.ok && ok.txSignature, base58Encode(sigs[0]!));
   assert.equal(ok.lastValidSlot, "300000150");
 
-  // 다른 슬롯(서버 기록과 다름) → 메시지 불일치
-  assert.deepEqual(await verifyPhoenixOrderSubmission(tx, approval, { ...CTX, slot: "300000001" }, FAKE_PHOENIX_TABLE), { ok: false, reason: "message_mismatch" });
+  // 다른 슬롯(서버 기록과 다름) → 메시지 불일치(메인 지갑 수수료라 #117 규칙으로 보고, 무엇이 다른지 함께 돌려준다)
+  const slotMismatch = await verifyPhoenixOrderSubmission(tx, approval, { ...CTX, slot: "300000001" }, FAKE_PHOENIX_TABLE);
+  assert.equal(slotMismatch.ok, false);
+  assert.equal(!slotMismatch.ok && slotMismatch.reason, "message_mismatch");
+  assert.match((!slotMismatch.ok && slotMismatch.detail) || "", /금고 명령 1개가 빠지거나 바뀜/);
   // 수량을 바꾼 승인 → 불일치
   assert.equal((await verifyPhoenixOrderSubmission(tx, { ...approval, params: { ...approval.params, size: "0.6" } }, CTX, FAKE_PHOENIX_TABLE)).ok, false);
   // 위임 키 서명 없음

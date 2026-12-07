@@ -17,6 +17,7 @@ import {
   verifySolanaSignature,
   type SolanaInstruction,
 } from "./solana-tx.js";
+import { checkWalletAdditions } from "./solana-wallet-additions.js";
 
 /**
  * Phoenix(Solana perp DEX) 수동 주문 — 주문마다 금고 승인(이슈 #100, docs/arb-solana-phoenix-delegate.md P6, 사용자 결정 2026-12-07).
@@ -25,6 +26,7 @@ import {
  * - 금고는 승인 `params`와 금고가 아는 값(메인 지갑, 위임 키, 트레이더 계정 번호)으로 트랜잭션 전체를 스스로 만든다.
  *   밖에서 받는 값은 recent blockhash와 현재 슬롯뿐이다(서버가 주고, 금고는 모양을 검사하고 슬롯을 화면에 보인다).
  * - 서버는 같은 함수로 다시 만들어 받은 메시지와 바이트가 같은지 보고, 서명을 검증한 뒤에만 보낸다(Solana판 parseAndCompare).
+ *   메인 지갑이 서명하는 트랜잭션만 예외로, 지갑이 덧붙인 Lighthouse 보호 명령은 checkWalletAdditions 규칙 안에서 허용한다(#117, solana-wallet-additions.ts).
  * - **만드는 명령은 둘뿐이다**: 위임 키가 서명하는 IOC 주문(PlaceMarketOrder, 지정가 한도 필수)과
  *   메인 지갑이 서명하는 위임 설정·해지(DelegateTrader). 담보 이동·스왑·에스크로·Permission·빌더 수수료(Flight) 경유 주문은 만들지 않는다
  *   (사용자 결정 2026-12-07 3번). 지금 수동 진입은 IOC뿐이라 호가에 남는 주문이 없으므로 취소 명령도 만들지 않는다.
@@ -491,10 +493,20 @@ export function buildPhoenixDelegateMessage(d: PhoenixDelegateArgs): { message: 
 // ── 서버 재검증(Solana판 parseAndCompare) ────────────────────────────
 
 export type PhoenixVerifyFailure = "malformed" | "message_mismatch" | "signature_count" | "bad_signature" | "cannot_rebuild";
-export type PhoenixVerifyResult = { ok: true; txSignature: string; bytes: Uint8Array } | { ok: false; reason: PhoenixVerifyFailure };
+export type PhoenixVerifyResult =
+  | { ok: true; txSignature: string; bytes: Uint8Array; /** 지갑이 덧붙인 Lighthouse 명령 수(#117) */ walletAdded: number }
+  | { ok: false; reason: PhoenixVerifyFailure; /** message_mismatch에서 무엇이 다른지(checkWalletAdditions) */ detail?: string };
+
+export interface VerifySignedOptions {
+  /**
+   * 메인 지갑이 서명하는 트랜잭션: 바이트 완전 일치 대신 checkWalletAdditions(지갑의 Lighthouse 추가만 허용, #117)로 본다.
+   * 서명은 받은 메시지(M')에 대해 검증한다. 메인 지갑이 서명하지 않는 방식(위임 키 수수료·대납)에는 켜지 않는다.
+   */
+  allowWalletAdditions?: boolean;
+}
 
 /**
- * 받은 트랜잭션(base64)이 expected 메시지와 바이트까지 같고, 서명자 모두의 서명이 맞는지 본다.
+ * 받은 트랜잭션(base64)이 expected 메시지와 바이트까지 같고(또는 allowWalletAdditions면 검증된 추가만 있고), 서명자 모두의 서명이 맞는지 본다.
  * 메시지가 같으면 프로그램·명령·계정·인자·blockhash·수수료 지불자가 모두 같다(명령 하나, nonce 없음, 다른 프로그램 없음).
  */
 export async function verifySignedTransaction(
@@ -502,6 +514,7 @@ export async function verifySignedTransaction(
   expected: { message: Uint8Array; signers: readonly string[] },
   /** 이 서명자의 칸은 비어 있어야 한다(0 64바이트). 대납(다)에서 서버가 나중에 채우는 칸 */
   emptySlots: readonly string[] = [],
+  opts: VerifySignedOptions = {},
 ): Promise<PhoenixVerifyResult> {
   let tx: ReturnType<typeof parseTransaction>;
   let bytes: Uint8Array;
@@ -512,7 +525,13 @@ export async function verifySignedTransaction(
   } catch {
     return { ok: false, reason: "malformed" };
   }
-  if (!bytesEqual(tx.message, expected.message)) return { ok: false, reason: "message_mismatch" };
+  let walletAdded = 0;
+  if (!bytesEqual(tx.message, expected.message)) {
+    if (!opts.allowWalletAdditions) return { ok: false, reason: "message_mismatch" };
+    const c = checkWalletAdditions(expected.message, tx.message);
+    if (!c.ok) return { ok: false, reason: "message_mismatch", detail: c.problems.join(", ") };
+    walletAdded = c.added;
+  }
   if (tx.signatures.length !== expected.signers.length) return { ok: false, reason: "signature_count" };
   for (let i = 0; i < expected.signers.length; i++) {
     if (tx.parsed.accountKeys[i] !== expected.signers[i]) return { ok: false, reason: "message_mismatch" };
@@ -522,11 +541,13 @@ export async function verifySignedTransaction(
     }
     if (!(await verifySolanaSignature(expected.signers[i]!, tx.message, tx.signatures[i]!))) return { ok: false, reason: "bad_signature" };
   }
-  return { ok: true, txSignature: base58Encode(tx.signatures[0]!), bytes };
+  return { ok: true, txSignature: base58Encode(tx.signatures[0]!), bytes, walletAdded };
 }
 
 /**
- * 주문 제출 재검증: 서버가 기록한 blockhash·슬롯으로 다시 만들어 비교한다.
+ * 주문 제출 재검증: 서버가 기록한 blockhash·슬롯으로 다시 만들어(M) 비교한다.
+ * 메인 지갑이 수수료를 내는 방식(가)이면 지갑이 덧붙인 Lighthouse 명령만 허용하고(checkWalletAdditions, #117), 두 서명(메인 지갑·위임 키)을 받은 메시지(M')로 검증한다.
+ * 위임 키(나)·대납(다)은 바이트 완전 일치다(메인 지갑이 서명하지 않으므로 덧붙일 이유가 없다).
  * 대납(다)이면 수수료 지불자 칸은 비어 있어야 하고(금고는 그 키가 없다), 성공하면 built를 돌려줘 서버가 그 칸에 서명하게 한다.
  */
 export async function verifyPhoenixOrderSubmission(
@@ -541,7 +562,7 @@ export async function verifyPhoenixOrderSubmission(
   } catch {
     return { ok: false, reason: "cannot_rebuild" };
   }
-  const r = await verifySignedTransaction(txBase64, built, built.feePayerMode === "sponsor" ? [built.signers[0]!] : []);
+  const r = await verifySignedTransaction(txBase64, built, built.feePayerMode === "sponsor" ? [built.signers[0]!] : [], { allowWalletAdditions: built.feePayerMode === "main_wallet" });
   return r.ok ? { ...r, lastValidSlot: built.lastValidSlot, built } : r;
 }
 

@@ -1,14 +1,12 @@
 import {
   PhoenixChainContext,
   PhoenixOrderApproval,
-  base64ToBytes,
   buildPhoenixDelegateMessage,
   buildPhoenixOrderMessage,
   bytesToBase64,
   parseLegacyMessage,
   phoenixFeePayerMode,
   serializeTransaction,
-  verifySolanaSignature,
   PhantomRedirectParams,
   type PhoenixMainnetTable,
   type PhoenixSendResponse,
@@ -46,7 +44,7 @@ import {
 } from "../store.js";
 import type { PhoenixApi } from "./api.js";
 import { finishOrder, planDelegate, precheckOrder, prepareOrder, reviewOrder, withApprovalLock, type ApproveDeps, type ApproveResult } from "./flow.js";
-import type { PhoenixKeyBinding } from "./sealed-key.js";
+import { openPhoenixPrivateKey, type PhoenixKeyBinding } from "./sealed-key.js";
 
 /**
  * 폰 금고 ↔ Phantom 딥링크(이슈 #104). 사용자 결정 2026-12-07: 폰 지갑 연결은 Phantom 딥링크, 주문 수수료는 메인 지갑(Phantom)이 함께 서명.
@@ -55,8 +53,9 @@ import type { PhoenixKeyBinding } from "./sealed-key.js";
  *   1. 시작(생체 인증 1회): 금고가 트랜잭션을 **스스로 만들고**, 서명 칸이 빈 트랜잭션을 Phantom 세션 키로 암호화해 Phantom으로 보낸다.
  *      돌아와서 다시 만들 값(공개 값)과 요청 nonce를 "기다리는 요청"으로 저장하고, 요청 ID를 서버 중계에 등록한다.
  *   2. 돌아옴: (a) 같은 앱으로 바로 돌아오면(Android 등) 주소의 쿼리에서, (b) iPhone 홈 화면 앱이면 Safari가 서버에 맡긴 것을 기기 토큰으로 받는다.
- *   3. 마무리(생체 인증 1회): 세션을 풀어 응답을 복호화 → 요청 ID·nonce 확인 → 금고가 트랜잭션을 **다시 만들어** 돌아온 메시지와 바이트까지 비교
- *      (명령 추가·수수료 지불자 변경 등은 거부) → 지갑 서명을 공개키로 검증 → 조립·자체 검증 → 서버 전송.
+ *   3. 마무리(생체 인증 1회): 세션을 풀어 응답을 복호화 → 요청 ID·nonce 확인 → 금고가 트랜잭션(M)을 **다시 만들어** 돌아온 메시지(M')와 비교
+ *      (Lighthouse 보호 명령의 규칙 안 추가만 허용, 그 밖의 명령 추가·수수료 지불자 변경 등은 거부, #117) → 지갑 서명을 M'로 검증
+ *      → (주문이면) 위임 키를 풀어 M'에 서명 → 조립·자체 검증 → 서버 전송.
  * 돌아온 응답은 믿지 않는 후보다(사용자 결정 (다) 2026-12-07): 검사(nonce·복호화·바이트 비교·서명)에서 떨어진 후보는 버리고 요청은 남긴다.
  * 통과한 후보가 있을 때만 기다리는 요청을 원자적으로 가져가(1회) 전송한다. 쓴 응답 nonce는 기록해 다시 쓰지 않는다.
  * 요청이 만료되면 지우고, 주문이면 예약한 하루 사용량을 돌려준다(기록은 금액 0으로 남겨 같은 승인에 다시 서명하지 않는다).
@@ -216,8 +215,8 @@ export async function startPhantomDelegate(kind: "delegate" | "revoke", key: Sto
 }
 
 /**
- * Phantom으로 Phoenix 주문 승인(수수료 = 메인 지갑): approveOrder와 같은 준비 단계(검토 → 생체 인증 → 사용량 예약 → 체인 값 → R1 → 트랜잭션 → 위임 키 서명)를 거친 뒤
- * 메인 지갑 서명만 Phantom에 요청한다. 같은 생체 인증으로 위임 키 봉투와 Phantom 세션을 함께 푼다.
+ * Phantom으로 Phoenix 주문 승인(수수료 = 메인 지갑): approveOrder와 같은 준비 단계(검토 → 생체 인증 → 사용량 예약 → 체인 값 → R1 → 트랜잭션)를 거친 뒤
+ * 메인 지갑 서명을 Phantom에 먼저 요청한다. 위임 키 서명은 돌아온 뒤 마무리 생체 인증(예전과 같은 횟수)으로 키를 풀어 지갑이 서명한 메시지에 한다(#117).
  * 주의: 체인 유효 시간(받은 슬롯 + 150, 약 1분) 안에 Phantom에서 서명하고 돌아와 마무리해야 한다. 늦으면 체인이 거부한다(돈은 움직이지 않는다).
  */
 export async function startPhantomOrder(raw: unknown, deps: Omit<ApproveDeps, "wallet">, d: PhantomDeps): Promise<string> {
@@ -236,12 +235,15 @@ export async function startPhantomOrder(raw: unknown, deps: Omit<ApproveDeps, "w
     const id = await registerRequest(d);
     const p = await prepareOrder(raw, deps, prf);
     if (p.built.feePayerMode !== "main_wallet") throw new Error("수수료 방식이 검토한 값과 다릅니다.");
+    // 위임 키는 여기서 서명하지 않는다(#117): Phantom이 먼저 서명하고 Lighthouse 명령을 덧붙일 수 있으므로,
+    // 돌아온 뒤 생체 인증으로 위임 키를 다시 풀어 지갑이 서명한 메시지(M')를 검사한 다음에 서명한다
     return requestSignature(d, id, o, p.built.message, {
       kind: "phoenix-order",
       approval: raw,
       recent_blockhash: p.ctx.recent_blockhash,
       slot: p.ctx.slot,
-      delegate_signature: bytesToBase64(p.delegateSig),
+      // 돌아와서 다시 만든 메시지가 지금 검토·예약한 것과 같은지 고정한다
+      message_sha256: await messageDigest(p.built.message),
     });
   });
 }
@@ -465,16 +467,16 @@ async function finishPhantomReturnOnce(requestId: string, incoming: readonly Pha
   if (opened.pub.state !== "connected" || !opened.sharedKey || !opened.pub.address) throw new Error("서명 요청이 아닙니다.");
   const sharedKey = opened.sharedKey;
   const k = key!;
-  /** 금고가 다시 만든 메시지와 바이트까지 같고 지갑 서명이 검증되는 응답만 */
-  const walletSigFor = (message: Uint8Array) => (c: Usable) => walletTransactionSignature(message, k.authority, decodeSignTransactionResponse(c, sharedKey));
+  /** 금고가 다시 만든 메시지와 같거나 Lighthouse만 규칙대로 덧붙였고(checkWalletAdditions, #117) 지갑 서명이 검증되는 응답만 */
+  const walletSigFor = (message: Uint8Array) => (c: Usable) => walletTransactionSignature(message, k.authority, decodeSignTransactionResponse(c, sharedKey), { allowWalletAdditions: true });
 
   if (purpose.kind === "phoenix-delegate") {
     // 금고가 같은 값으로 메시지를 다시 만든다(돌아온 응답의 메시지를 믿지 않는다)
     const { message } = buildPhoenixDelegateMessage({ authority: k.authority, trader_pda_index: k.trader_pda_index, new_position_authority: purpose.new_position_authority, recent_blockhash: purpose.recent_blockhash });
     expectFeePayer(message, k.authority);
-    const { c, out: sig } = await tryAll(walletSigFor(message));
+    const { c, out: signed } = await tryAll(walletSigFor(message));
     await claim(c);
-    const send = await d.api.delegateSubmit(purpose.flow_id, bytesToBase64(serializeTransaction([sig], message)));
+    const send = await d.api.delegateSubmit(purpose.flow_id, bytesToBase64(serializeTransaction([signed.signature], signed.message)));
     return { kind: "phoenix-delegate", plan_kind: purpose.plan_kind, send };
   }
 
@@ -493,19 +495,23 @@ async function finishPhantomReturnOnce(requestId: string, incoming: readonly Pha
     const built = buildPhoenixOrderMessage(a, ctx, d.table);
     if (built.feePayerMode !== "main_wallet") throw new Error("수수료 방식이 메인 지갑이 아닙니다.");
     expectFeePayer(built.message, k.authority);
-    let delegateSig: Uint8Array;
-    try {
-      delegateSig = base64ToBytes(purpose.delegate_signature);
-    } catch {
-      throw new Error("위임 키 서명 기록이 올바르지 않습니다.");
+    // 시작할 때 만든 메시지와 같은지(저장 기록이 바뀌었으면 쓰지 않는다)
+    if (!purpose.message_sha256 || purpose.message_sha256 !== (await messageDigest(built.message))) {
+      throw new Error("다시 만든 주문이 시작할 때 만든 주문과 다릅니다(또는 예전 형식의 요청입니다). 쓰지 않습니다. 이 요청은 만료되면 정리됩니다.");
     }
-    if (!(await verifySolanaSignature(k.publicKey, built.message, delegateSig))) throw new Error("위임 키 서명이 다시 만든 주문과 맞지 않습니다. 쓰지 않습니다.");
-    const { c, out: walletSig } = await tryAll(walletSigFor(built.message));
+    // 방금 받은 생체 인증(prf)으로 위임 키 봉투를 푼다(위임 키 서명은 생체 인증 뒤, 지갑 서명 검사 뒤에만 한다, #117)
+    const signingKey = await openPhoenixPrivateKey(k, prf, d.binding);
+    const { c, out: walletSigned } = await tryAll(walletSigFor(built.message));
     // 가져간 뒤에만 보낸다: 그 뒤로는 이 주문 예약을 돌려주지 않는다(만료 정리는 남아 있는 요청에만 한다)
     await claim(c);
-    const result = await finishOrder({ approval: a, ctx, built, delegateSig }, walletSig, { api: d.api, key: k });
+    const result = await finishOrder({ approval: a, ctx, built, signingKey }, walletSigned, { api: d.api, key: k });
     return { kind: "phoenix-order" as const, result };
   });
+}
+
+/** 메시지 SHA-256(base64). 비밀값이 아니다 */
+async function messageDigest(m: Uint8Array): Promise<string> {
+  return bytesToBase64(new Uint8Array(await crypto.subtle.digest("SHA-256", m as Uint8Array<ArrayBuffer>)));
 }
 
 function errorText(e: unknown): string {

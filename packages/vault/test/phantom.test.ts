@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import { x25519 } from "@noble/curves/ed25519";
 import { xsalsa20poly1305 } from "@noble/ciphers/salsa.js";
 import {
+  LIGHTHOUSE_PROGRAM_ID,
   PHOENIX_DISCRIMINATORS,
   base58Decode,
   base58Encode,
   base64ToBytes,
   bytesToBase64,
   compileLegacyMessage,
+  decompileLegacyMessage,
   importPacificaSecret,
   parseTransaction,
   phoenixClientOrderId,
@@ -124,7 +126,7 @@ async function fakePhantom() {
       const { nonce, payload } = encryptPhantomPayload({ public_key: wallet.publicKey, session }, shared);
       return respond(u.searchParams.get("redirect_link")!, { phantom_encryption_public_key: base58Encode(phPub), nonce, data: payload });
     },
-    async signTransaction(url: string, tamper?: "add-instruction" | "fee-payer" | "signature" | "wrong-key" | "reject"): Promise<string> {
+    async signTransaction(url: string, tamper?: "add-instruction" | "fee-payer" | "signature" | "wrong-key" | "reject" | "lighthouse" | "lighthouse-new-writable"): Promise<string> {
       const u = new URL(url);
       expect(u.origin + u.pathname).toBe("https://phantom.com/ul/v1/signTransaction");
       const body = decryptPhantomPayload(u.searchParams.get("payload")!, u.searchParams.get("nonce")!, shared!) as { transaction: string; session: string };
@@ -146,6 +148,18 @@ async function fakePhantom() {
         const other = await sha("someone-else");
         const ixs = t.parsed.instructions.map((ix) => ({ programId: ix.programId, accounts: ix.accounts.map((i) => ({ pubkey: t.parsed.accountKeys[i]!, isSigner: i < t.parsed.numSigners, isWritable: true })), data: ix.data }));
         msg = compileLegacyMessage(other, ixs, t.parsed.recentBlockhash);
+        sigs = Array.from({ length: msg[0]! }, () => new Uint8Array(64));
+      } else if (tamper === "lighthouse" || tamper === "lighthouse-new-writable") {
+        // 실제 Phantom처럼 Lighthouse 명령을 덧붙여 서명(#117). new-writable은 쓰기 가능한 새 계정을 참조(규칙 밖)
+        const d = decompileLegacyMessage(msg);
+        const extra =
+          tamper === "lighthouse"
+            ? [
+                { programId: LIGHTHOUSE_PROGRAM_ID, accounts: [{ pubkey: d.feePayer, isSigner: false, isWritable: false }], data: Uint8Array.of(5, 0, 1, 2) },
+                { programId: LIGHTHOUSE_PROGRAM_ID, accounts: [], data: Uint8Array.of(15, 0, 1) },
+              ]
+            : [{ programId: LIGHTHOUSE_PROGRAM_ID, accounts: [{ pubkey: "SysvarC1ock11111111111111111111111111111111", isSigner: false, isWritable: true }], data: Uint8Array.of(5, 0, 1, 2) }];
+        msg = compileLegacyMessage(d.feePayer, [...d.instructions, ...extra], d.recentBlockhash);
         sigs = Array.from({ length: msg[0]! }, () => new Uint8Array(64));
       }
       const parsedKeys = parseTransaction(serializeTransaction(sigs, msg)).parsed.accountKeys;
@@ -435,6 +449,7 @@ describe("Phantom signTransaction: only the vault-built transaction is accepted 
 
   for (const [tamper, err] of [
     ["add-instruction", /내용을 바꿔/],
+    ["lighthouse-new-writable", /내용을 바꿔.*쓰기 가능한 새 계정/],
     ["fee-payer", /내용을 바꿔|서명자가 아닙니다/],
     ["signature", /검증되지 않습니다/],
     ["wrong-key", /풀지 못했습니다/],
@@ -546,7 +561,69 @@ describe("Phantom signTransaction: only the vault-built transaction is accepted 
     expect(c.f.submitted).toEqual([]);
   });
 
-  it("order via Phantom: delegate key signs, Phantom adds the fee-payer signature, the server re-check passes", async () => {
+  it("order via Phantom with Lighthouse (#117): Phantom signs first and adds Lighthouse, the delegate key signs M' only after the second passkey, the server re-check passes", async () => {
+    const c = await connected();
+    const a = approvalFor(c.key, "apv_lh_ph");
+    c.f.api.setApproval(a);
+    const url = await startPhantomOrder(a, orderDeps(c), c.d);
+    // 기다리는 요청에 위임 키 서명을 두지 않는다(지갑보다 먼저 서명하지 않음)
+    const p = (await c.d.store.loadPending())!;
+    expect(JSON.stringify(p.purpose)).not.toMatch(/delegate_signature/);
+    const back = returned(await c.ph.signTransaction(url, "lighthouse"));
+    const unlocks: string[] = [];
+    const r = await finishPhantomReturn(back.requestId, back.params, c.ret({ unlock: async () => (unlocks.push("passkey"), PRF.slice()) }));
+    expect(unlocks).toEqual(["passkey"]);
+    expect(r.kind === "phoenix-order" && r.result.send.status).toBe("sent");
+    const tx = parseTransaction(base64ToBytes(c.f.submitted[0]!));
+    expect(tx.parsed.instructions.length).toBe(5);
+    expect(await verifySolanaSignature(c.ph.address, tx.message, tx.signatures[0]!)).toBe(true);
+    expect(await verifySolanaSignature(c.key.publicKey, tx.message, tx.signatures[1]!)).toBe(true);
+  });
+
+  it("order via Phantom: if the stored request was changed (another slot), the rebuilt order does not match the one started and the delegate key does not sign (#117 review)", async () => {
+    const c = await connected();
+    const a = approvalFor(c.key, "apv_lh_hash");
+    c.f.api.setApproval(a);
+    const url = await startPhantomOrder(a, orderDeps(c), c.d);
+    const p = (await c.d.store.loadPending())!;
+    if (p.purpose.kind !== "phoenix-order") throw new Error("unexpected");
+    expect(p.purpose.message_sha256).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+    await c.d.store.savePending({ ...p, purpose: { ...p.purpose, slot: String(Number(p.purpose.slot) + 1000) } });
+    const back = returned(await c.ph.signTransaction(url, "lighthouse"));
+    await expect(finishPhantomReturn(back.requestId, back.params, c.ret())).rejects.toThrow(/시작할 때 만든 주문과 다릅니다/);
+    expect(c.f.submitted).toEqual([]);
+    // 해시가 없는 예전 형식의 요청도 쓰지 않는다
+    // (받은 응답은 요청에 붙은 채 남아 있다. 그 기록을 다시 읽어 해시만 뺀다)
+    const kept = (await c.d.store.loadPending())!;
+    const old = { ...p.purpose };
+    delete old.message_sha256;
+    await c.d.store.savePending({ ...kept, purpose: old });
+    await expect(finishPhantomReturn(back.requestId, null, c.ret())).rejects.toThrow(/예전 형식/);
+    expect(c.f.submitted).toEqual([]);
+  });
+
+  it("order via Phantom: a second passkey with another PRF opens neither the session nor the delegate key; nothing is sent and the request stays", async () => {
+    const c = await connected();
+    const a = approvalFor(c.key, "apv_lh_prf");
+    c.f.api.setApproval(a);
+    const url = await startPhantomOrder(a, orderDeps(c), c.d);
+    const back = returned(await c.ph.signTransaction(url, "lighthouse"));
+    await expect(finishPhantomReturn(back.requestId, back.params, c.ret({ unlock: async () => OTHER_PRF.slice() }))).rejects.toThrow(/풀지 못했습니다/);
+    expect(c.f.submitted).toEqual([]);
+    expect((await c.d.store.loadPending())!.id).toBe(back.requestId);
+  });
+
+  it("delegate via Phantom with Lighthouse (#117): accepted within the rule and submitted with Phantom's message", async () => {
+    const { ph, d, key, f, ret } = await connected();
+    const url = await startPhantomDelegate("delegate", key, f.api, d, PRF.slice());
+    const back = returned(await ph.signTransaction(url, "lighthouse"));
+    expect(await finishPhantomReturn(back.requestId, back.params, ret())).toMatchObject({ kind: "phoenix-delegate", send: { status: "sent" } });
+    const tx = parseTransaction(base64ToBytes(f.submitted[0]!));
+    expect(tx.parsed.instructions.length).toBe(5);
+    expect(await verifySolanaSignature(ph.address, tx.message, tx.signatures[0]!)).toBe(true);
+  });
+
+  it("order via Phantom: Phantom signs first, the delegate key signs after the return, the server re-check passes", async () => {
     const { ph, d, name, key, table, f, ret } = await connected();
     const a = approvalFor(key);
     f.api.setApproval(a);

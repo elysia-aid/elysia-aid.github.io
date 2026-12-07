@@ -1,14 +1,20 @@
 import { describe, expect, it } from "vitest";
 import {
   COMPUTE_BUDGET_PROGRAM_ID,
+  LIGHTHOUSE_PROGRAM_ID,
   PHOENIX_DISCRIMINATORS,
   base58Decode,
   base58Encode,
   base64ToBytes,
+  buildPhoenixDelegateMessage,
   bytesToBase64,
   compileLegacyMessage,
+  decompileLegacyMessage,
   importPacificaSecret,
+  parseLegacyMessage,
   parseTransaction,
+  verifySignedTransaction,
+  verifySolanaSignature,
   phoenixClientOrderId,
   phoenixHandoffChallenge,
   pubkeyBytes,
@@ -19,7 +25,7 @@ import {
   type PhoenixSendResponse,
 } from "@elysia-aid/shared";
 import { discoverWalletStandard, signMainWalletTransaction, type MainWallet } from "../src/solana/wallet-standard.js";
-import { walletTransactionRequest, walletTransactionSignature } from "../src/solana/main-wallet.js";
+import { describeChange, walletTransactionRequest, walletTransactionSignature } from "../src/solana/main-wallet.js";
 import {
   approveOrder,
   createDelegateHandoff,
@@ -68,8 +74,25 @@ async function fakeTable(): Promise<PhoenixMainnetTable> {
   };
 }
 
-/** 트랜잭션 서명을 하는 Wallet Standard 지갑 흉내. tamper: 메시지를 바꿔 서명 / 서명을 깨뜨림 */
-async function fakeTxWallet(opts: { tamper?: "message" | "signature"; noTx?: boolean } = {}) {
+/**
+ * Phantom처럼 Lighthouse 명령을 덧붙인다(#117). ok: Assert 2개(실측 명령 3 → 5와 같은 모양).
+ * writable: 두 번째 계정(주문이면 위임 키)을 쓰기 가능으로 참조(규칙 밖), new-writable: 쓰기 가능한 새 계정을 참조(규칙 밖)
+ */
+function addLighthouse(msg: Uint8Array, kind: "ok" | "writable" | "new-writable"): Uint8Array {
+  const d = decompileLegacyMessage(msg);
+  const keys = parseLegacyMessage(msg).accountKeys;
+  const assertOn = (pubkey: string, isWritable: boolean) => ({ programId: LIGHTHOUSE_PROGRAM_ID, accounts: [{ pubkey, isSigner: false, isWritable }], data: Uint8Array.of(5, 0, 1, 2) });
+  const extra =
+    kind === "ok"
+      ? [assertOn(d.feePayer, false), { programId: LIGHTHOUSE_PROGRAM_ID, accounts: [], data: Uint8Array.of(15, 0, 1) }]
+      : kind === "writable"
+        ? [assertOn(keys[1]!, true)]
+        : [assertOn("SysvarC1ock11111111111111111111111111111111", true)];
+  return compileLegacyMessage(d.feePayer, [...d.instructions, ...extra], d.recentBlockhash);
+}
+
+/** 트랜잭션 서명을 하는 Wallet Standard 지갑 흉내. tamper: 메시지를 바꿔 서명 / 서명을 깨뜨림 / Lighthouse 덧붙임(규칙 안·밖) */
+async function fakeTxWallet(opts: { tamper?: "message" | "signature" | "lighthouse" | "lighthouse-writable" | "lighthouse-new-writable"; noTx?: boolean } = {}) {
   const s = await importPacificaSecret(hex(MAIN_SECRET));
   const account = { address: s.publicKey, publicKey: base58Decode(s.publicKey), chains: ["solana:mainnet"], features: ["solana:signMessage", ...(opts.noTx ? [] : ["solana:signTransaction"])] };
   const seen: Uint8Array[] = [];
@@ -88,9 +111,13 @@ async function fakeTxWallet(opts: { tamper?: "message" | "signature"; noTx?: boo
         expect(t.signatures.every((x) => x.every((b) => b === 0))).toBe(true);
         let msg = t.message;
         if (opts.tamper === "message") msg = compileLegacyMessage(s.publicKey, [{ programId: "ComputeBudget111111111111111111111111111111", accounts: [], data: Uint8Array.of(3, 1, 0, 0, 0, 0, 0, 0, 0) }], t.parsed.recentBlockhash);
+        if (opts.tamper === "lighthouse") msg = addLighthouse(msg, "ok");
+        if (opts.tamper === "lighthouse-writable") msg = addLighthouse(msg, "writable");
+        if (opts.tamper === "lighthouse-new-writable") msg = addLighthouse(msg, "new-writable");
         const sig = new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, s.privateKey, new Uint8Array(msg)));
         if (opts.tamper === "signature") sig[0]! ^= 1;
-        const sigs = opts.tamper === "message" ? [sig] : t.signatures.map((x, i) => (t.parsed.accountKeys[i] === s.publicKey ? sig : x));
+        const keys = parseLegacyMessage(msg).accountKeys;
+        const sigs = opts.tamper === "message" ? [sig] : t.signatures.map((x, i) => (keys[i] === s.publicKey ? sig : x));
         return [{ signedTransaction: serializeTransaction(sigs, msg) }];
       },
     };
@@ -191,8 +218,10 @@ describe("main wallet transaction signing (#100)", () => {
   it("takes only the wallet's own signature over the exact message; a changed message or bad signature is refused", async () => {
     const { w, address, seen } = await fakeTxWallet();
     const msg = compileLegacyMessage(address, [{ programId: await sha("prog"), accounts: [], data: Uint8Array.of(1) }], await sha("bh"));
-    const sig = await signMainWalletTransaction(w, msg);
-    expect(sig.length).toBe(64);
+    const signed = await signMainWalletTransaction(w, msg);
+    expect(signed.signature.length).toBe(64);
+    expect(signed.message).toEqual(msg);
+    expect(signed.added).toBe(0);
     expect(seen.length).toBe(1);
     for (const [tamper, err] of [["message", /내용을 바꿔/], ["signature", /검증되지 않습니다/]] as const) {
       const t = await fakeTxWallet({ tamper });
@@ -219,6 +248,45 @@ describe("main wallet transaction signing (#100)", () => {
     await expect(walletTransactionSignature(msg, address, await tampering.w.signTransaction!(req))).rejects.toThrow(/내용을 바꿔/);
     const stranger = await sha("not-a-signer");
     expect(() => walletTransactionRequest(msg, stranger)).toThrow(/서명자가 아닙니다/);
+  });
+
+  it("Lighthouse added by the wallet (#117): accepted within the shared rule, signature checked over the wallet's message; anything else is refused with what changed", async () => {
+    const { address } = await fakeTxWallet();
+    const msg = compileLegacyMessage(address, [{ programId: await sha("prog"), accounts: [{ pubkey: await sha("acct"), isSigner: false, isWritable: true }], data: Uint8Array.of(1) }], await sha("bh"));
+    const lh = await fakeTxWallet({ tamper: "lighthouse" });
+    // 허용은 호출하는 쪽이 명시한다(기본은 바이트 완전 일치)
+    await expect(signMainWalletTransaction(lh.w, msg)).rejects.toThrow(/바뀐 메시지를 받지 않음: 허용된 Lighthouse 추가 2개: AssertAccountInfo, AssertSysvarClock/);
+    // 추가 0개라도 바이트가 다르면(계정 순서만 바꿈) 기본은 거부, 허용 옵션이면 같은 의미라 통과
+    const ours = compileLegacyMessage(address, [{ programId: await sha("prog"), accounts: [{ pubkey: await sha("a1"), isSigner: false, isWritable: true }, { pubkey: await sha("a2"), isSigner: false, isWritable: true }], data: Uint8Array.of(1) }], await sha("bh"));
+    const p = parseLegacyMessage(ours);
+    const reordered = ours.slice();
+    // 계정 키 두 개(1번·2번)의 자리를 바꾸고 명령의 계정 번호도 맞춘다(같은 의미, 다른 바이트)
+    const keyAt = (i: number) => 4 + 32 * i;
+    reordered.set(ours.subarray(keyAt(2), keyAt(3)), keyAt(1));
+    reordered.set(ours.subarray(keyAt(1), keyAt(2)), keyAt(2));
+    const ixAccounts = keyAt(p.accountKeys.length) + 32 + 1 + 1 + 1;
+    reordered[ixAccounts] = 2;
+    reordered[ixAccounts + 1] = 1;
+    const swapSigner = async (m: Uint8Array) => {
+      const s = await importPacificaSecret(hex(MAIN_SECRET));
+      const sig = new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, s.privateKey, new Uint8Array(m)));
+      return serializeTransaction([sig], m);
+    };
+    expect(parseLegacyMessage(reordered).instructions[0]!.accounts.map((i) => parseLegacyMessage(reordered).accountKeys[i])).toEqual(p.instructions[0]!.accounts.map((i) => p.accountKeys[i]));
+    await expect(walletTransactionSignature(ours, address, await swapSigner(reordered))).rejects.toThrow(/바뀐 메시지를 받지 않음: 계정 순서·인코딩 바뀜/);
+    expect((await walletTransactionSignature(ours, address, await swapSigner(reordered), { allowWalletAdditions: true })).added).toBe(0);
+    const signed = await signMainWalletTransaction(lh.w, msg, { allowWalletAdditions: true });
+    expect(signed.added).toBe(2);
+    expect(signed.message).not.toEqual(msg);
+    expect(parseLegacyMessage(signed.message).instructions.map((i) => i.programId).slice(-2)).toEqual([LIGHTHOUSE_PROGRAM_ID, LIGHTHOUSE_PROGRAM_ID]);
+    expect(await verifySolanaSignature(address, signed.message, signed.signature)).toBe(true);
+    expect(describeChange(msg, signed.message)).toMatch(/허용된 Lighthouse 추가 2개: AssertAccountInfo, AssertSysvarClock/);
+    // 쓰기 가능한 새 계정을 참조하는 Lighthouse(규칙 밖)는 거부하고 이유를 보여 준다
+    const bad = await fakeTxWallet({ tamper: "lighthouse-new-writable" });
+    await expect(signMainWalletTransaction(bad.w, msg, { allowWalletAdditions: true })).rejects.toThrow(/내용을 바꿔.*쓰기 가능한 새 계정/);
+    // 우선 수수료 명령으로 바꾼 메시지: 무엇이 다른지 보여 준다
+    const tampering = await fakeTxWallet({ tamper: "message" });
+    await expect(signMainWalletTransaction(tampering.w, msg)).rejects.toThrow(/내용을 바꿔.*명령 내용·순서 바뀜|내용을 바꿔.*ComputeBudget/);
   });
 });
 
@@ -387,6 +455,54 @@ describe("Phoenix delegate key and order approval (#100)", () => {
     await expect(approveOrder(a, base(f3.api, tampering.w))).rejects.toThrow(/내용을 바꿔/);
     expect(f3.calls).toEqual(["context"]);
     expect(f3.api.submitted).toEqual([]);
+  });
+
+  it("approve with a wallet that adds Lighthouse (#117): the wallet signs first, the delegate key signs the wallet's message M', the server re-check passes", async () => {
+    const table = await fakeTable();
+    const { w, address, seen } = await fakeTxWallet({ tamper: "lighthouse" });
+    const key = await newKey(address, 1);
+    const { api, calls } = fakeApi(table, () => traderData(address, key.publicKey, 1));
+    const a = approvalFor(key, {}, "apv_lh1");
+    api.setApproval(a);
+    const r = await approveOrder(a, { api, wallet: w, key, table, ledger: async () => [], addLedger: async () => {}, unlock: async () => PRF.slice(), binding: BINDING, now: () => NOW });
+    expect(r.send.status).toBe("sent");
+    expect(calls).toEqual(["context", "submit"]);
+    // 지갑에는 서명 칸이 빈 M만 갔다(위임 키 서명은 지갑 뒤)
+    expect(seen.length).toBe(1);
+    const tx = parseTransaction(base64ToBytes(api.submitted[0]!));
+    // 명령 3 → 5(Compute Budget 2 + Phoenix 1 + Lighthouse 2)
+    expect(tx.parsed.instructions.map((i) => i.programId).slice(-2)).toEqual([LIGHTHOUSE_PROGRAM_ID, LIGHTHOUSE_PROGRAM_ID]);
+    expect(tx.parsed.instructions.length).toBe(5);
+    expect(tx.parsed.accountKeys.slice(0, 2)).toEqual([address, key.publicKey]);
+    // 두 서명 모두 지갑이 서명한 메시지(M')에 대한 것이다
+    expect(await verifySolanaSignature(address, tx.message, tx.signatures[0]!)).toBe(true);
+    expect(await verifySolanaSignature(key.publicKey, tx.message, tx.signatures[1]!)).toBe(true);
+    expect(await verifySolanaSignature(key.publicKey, parseTransaction(seen[0]!).message, tx.signatures[1]!)).toBe(false);
+  });
+
+  it("approve refuses a wallet whose Lighthouse makes the delegate key writable (#117): the delegate key does not sign, nothing is sent", async () => {
+    const table = await fakeTable();
+    const { w, address } = await fakeTxWallet({ tamper: "lighthouse-writable" });
+    const key = await newKey(address, 1);
+    const { api, calls } = fakeApi(table, () => traderData(address, key.publicKey, 1));
+    const a = approvalFor(key, {}, "apv_lh2");
+    api.setApproval(a);
+    await expect(approveOrder(a, { api, wallet: w, key, table, ledger: async () => [], addLedger: async () => {}, unlock: async () => PRF.slice(), binding: BINDING, now: () => NOW })).rejects.toThrow(/내용을 바꿔.*계정 권한 바뀜/);
+    expect(calls).toEqual(["context"]);
+    expect(api.submitted).toEqual([]);
+  });
+
+  it("delegate with a wallet that adds Lighthouse (signTransaction fallback, #117): sent with the wallet's message, same rule as the server", async () => {
+    const table = await fakeTable();
+    const { w, address } = await fakeTxWallet({ tamper: "lighthouse" });
+    const key = await newKey(address, 2);
+    const { api } = fakeApi(table, () => null);
+    expect((await runDelegate(planDelegate("delegate", key), key, w, api)).status).toBe("sent");
+    const tx = parseTransaction(base64ToBytes(api.submitted[0]!));
+    expect(tx.parsed.instructions.length).toBe(5);
+    const { message } = buildPhoenixDelegateMessage({ authority: address, trader_pda_index: 2, new_position_authority: key.publicKey, recent_blockhash: await sha("bh-delegate") });
+    const v = await verifySignedTransaction(api.submitted[0]!, { message, signers: [address] }, [], { allowWalletAdditions: true });
+    expect(v.ok && v.walletAdded).toBe(2);
   });
 
   it("delegate and revoke: the vault builds DelegateTrader, the main wallet signs it; probe R1·R2 reads the trader account", async () => {

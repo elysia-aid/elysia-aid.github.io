@@ -272,7 +272,8 @@ export async function deletePhantomSession(dbName?: string): Promise<void> {
 
 /**
  * Phantom에 보내 놓고 응답을 기다리는 요청(이슈 #104). 페이지를 떠났다 돌아와도 이어 가려고 DEVICE_STORE에 둔다.
- * 비밀값은 없다(트랜잭션을 다시 만들 공개 값, 위임 키 서명, 요청 nonce). 한 번에 하나만 두고, 처리하면 지운다.
+ * 비밀값은 없다(트랜잭션을 다시 만들 공개 값, 요청 nonce). 위임 키 서명은 두지 않는다(#117: 지갑이 먼저 서명하고 돌아온 뒤 위임 키가 서명한다).
+ * 한 번에 하나만 두고, 처리하면 지운다.
  */
 const PHANTOM_PENDING = "phantom_pending";
 
@@ -294,8 +295,11 @@ export type PhantomPendingPurpose =
       approval: unknown;
       recent_blockhash: string;
       slot: string;
-      /** 금고 위임 키 서명(base64). 메인 지갑 서명 없이는 쓸 수 없다 */
-      delegate_signature: string;
+      /**
+       * 시작할 때 금고가 만든 주문 메시지(M)의 SHA-256(base64, 비밀값 아님). 돌아와서 다시 만든 M과 같아야 위임 키로 서명한다
+       * (#117 리뷰 1회차: 예전에는 시작 때의 위임 키 서명이 이 고정 역할을 했다). 없으면(예전 기록) 쓰지 않는다
+       */
+      message_sha256?: string;
     };
 
 export interface PhantomPendingRequest {

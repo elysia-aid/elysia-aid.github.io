@@ -10,6 +10,7 @@ import {
   buildPhoenixOrderMessage,
   bytesToBase64,
   checkPhoenixLimits,
+  checkWalletAdditions,
   emptySignature,
   isSolanaPubkey,
   microToUsdc,
@@ -31,6 +32,7 @@ import {
 import { b64u, randomBytes } from "../b64.js";
 import { ed25519Supported } from "../pacifica/agent-key.js";
 import { signMainWalletTransaction, walletTransactionRequest, type MainWallet } from "../solana/wallet-standard.js";
+import type { WalletSigned } from "../solana/main-wallet.js";
 import type { PhoenixLedgerEntry, StoredPhoenixDelegateKey } from "../store.js";
 import type { PhoenixApi, PhoenixHandoffApi } from "./api.js";
 import { openPhoenixPrivateKey, sealPhoenixPrivateKey, type PhoenixKeyBinding } from "./sealed-key.js";
@@ -41,6 +43,8 @@ import { openPhoenixPrivateKey, sealPhoenixPrivateKey, type PhoenixKeyBinding } 
  * 금고가 서명하는 것은 두 가지뿐이다(사용자 결정 3번):
  * - 위임 키로: shared buildPhoenixOrderMessage가 만든 Phoenix IOC 주문(지정가 한도 필수) 하나짜리 트랜잭션.
  * - 메인 지갑에 요청: 같은 주문 트랜잭션의 수수료 지불자 서명, 그리고 DelegateTrader(위임 설정·해지) 하나짜리 트랜잭션.
+ *   지갑(Phantom)이 덧붙이는 Lighthouse 보호 명령은 shared checkWalletAdditions 규칙 안에서만 받는다(#117). 그래서 주문은 지갑이 먼저 서명하고
+ *   위임 키는 지갑이 서명한 메시지(M')에 서명한다.
  * 담보 이동·스왑·에스크로·Permission·빌더 수수료 경로는 만들지 않는다.
  *
  * 승인 화면은 금고가 params에서 직접 만든다(규칙 3). 서버가 준 승인 요청은 금고가 가진 값(메인 지갑, 위임 키, 트레이더 계정 번호)과
@@ -112,8 +116,9 @@ export async function runDelegate(plan: DelegatePlan, key: StoredPhoenixDelegate
   const prep = await api.delegatePrepare({ authority: key.authority, trader_pda_index: key.trader_pda_index, new_position_authority: plan.newPositionAuthority });
   const { message, traderAccount } = buildPhoenixDelegateMessage({ authority: key.authority, trader_pda_index: key.trader_pda_index, new_position_authority: plan.newPositionAuthority, recent_blockhash: prep.recent_blockhash });
   if (traderAccount !== plan.traderAccount) throw new Error("트레이더 계정이 화면에 보인 값과 다릅니다.");
-  const sig = await signMainWalletTransaction(wallet, message);
-  return api.delegateSubmit(prep.flow_id, bytesToBase64(serializeTransaction([sig], message)));
+  // 지갑이 Lighthouse 명령을 덧붙였으면 그 메시지(M')로 보낸다(규칙 안의 추가만, 서버가 같은 규칙으로 재검증, #117)
+  const signed = await signMainWalletTransaction(wallet, message, { allowWalletAdditions: true });
+  return api.delegateSubmit(prep.flow_id, bytesToBase64(serializeTransaction([signed.signature], signed.message)));
 }
 
 // ── PC에서 위임하기(사용자 결정 2026-12-07: 위임 설정은 PC에서) ──────────
@@ -201,8 +206,8 @@ export async function runHandoff(code: string, v: PhoenixHandoffView, expected: 
     const sigBytes = await wallet.signAndSendTransaction(walletTransactionRequest(message, wallet.address));
     return api.reported(code, base58Encode(sigBytes));
   }
-  const sig = await signMainWalletTransaction(wallet, message);
-  return api.submit(code, bytesToBase64(serializeTransaction([sig], message)));
+  const signed = await signMainWalletTransaction(wallet, message, { allowWalletAdditions: true });
+  return api.submit(code, bytesToBase64(serializeTransaction([signed.signature], signed.message)));
 }
 
 /** 읽기 탐침 R1·R2(서버가 RPC에서 받아 준 트레이더 계정 데이터로 금고가 판단) */
@@ -332,8 +337,9 @@ export async function withApprovalLock<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /**
- * 주문 승인: 생체 인증(PRF)으로 위임 키 봉투 풀기 → 상한 재확인과 금고 사용량 예약 → 체인 값 받기 → R1 확인 → 금고가 트랜잭션을 만듦 → 위임 키 서명
- * → 메인 지갑 서명(메시지 그대로인지 확인) → 스스로 재검증 → 서버 전송. 어느 단계든 실패하면 보내지 않는다.
+ * 주문 승인: 생체 인증(PRF)으로 위임 키 봉투 풀기 → 상한 재확인과 금고 사용량 예약 → 체인 값 받기 → R1 확인 → 금고가 트랜잭션(M)을 만듦
+ * → (메인 지갑(가)이면) 메인 지갑 서명(M 그대로이거나 Lighthouse만 덧붙인 M'인지 확인, #117) → 위임 키가 지갑이 서명한 메시지에 서명
+ * → 스스로 재검증 → 서버 전송. 어느 단계든 실패하면 보내지 않는다.
  * 사용량은 서명 전에 예약하고 실패해도 되돌리지 않는다(막는 쪽). 서버가 승인 요청을 여러 건 보내도 하루 상한을 넘지 않는다.
  */
 export async function approveOrder(raw: unknown, d: ApproveDeps): Promise<ApproveResult> {
@@ -347,17 +353,21 @@ export async function precheckOrder(raw: unknown, d: Pick<ApproveDeps, "key" | "
   if (before.problems.length) throw new Error(before.problems.join(" "));
 }
 
-/** 준비 단계 결과: 위임 키 서명까지 끝난 주문(메인 지갑 서명은 아직) */
+/**
+ * 준비 단계 결과: 금고가 만든 주문 메시지(M)와 방금 생체 인증으로 푼 위임 키. 아직 아무도 서명하지 않았다.
+ * 서명 순서(#117): 메인 지갑이 먼저(지갑이 Lighthouse 명령을 덧붙여 M'가 될 수 있다) → 금고가 M'를 checkWalletAdditions로 검사 → 위임 키가 M'에 서명.
+ */
 export interface PreparedOrder {
   approval: PhoenixOrderApproval;
   ctx: PhoenixChainContext;
   built: ReturnType<typeof buildPhoenixOrderMessage>;
-  delegateSig: Uint8Array;
+  /** 생체 인증(PRF) 뒤에 푼 추출 불가 위임 키. 이 승인 한 번에만 쓴다 */
+  signingKey: CryptoKey;
 }
 
 /**
- * 준비 단계(approveOrder와 Phantom 딥링크 경로가 함께 쓴다): 검토 → 위임 키 봉투 풀기(prf) → 재검토·사용량 예약 → 체인 값 → R1 → 트랜잭션 만들기 → 위임 키 서명.
- * prf는 호출자가 방금 생체 인증으로 받은 값이다(딥링크 경로는 같은 인증으로 Phantom 세션도 푼다).
+ * 준비 단계(approveOrder와 Phantom 딥링크 경로가 함께 쓴다): 검토 → 위임 키 봉투 풀기(prf) → 재검토·사용량 예약 → 체인 값 → R1 → 트랜잭션 만들기.
+ * 위임 키 서명은 하지 않는다(메인 지갑 서명 뒤 finishOrder에서). prf는 호출자가 방금 생체 인증으로 받은 값이다(딥링크 경로는 같은 인증으로 Phantom 세션도 푼다).
  */
 export async function prepareOrder(raw: unknown, d: Omit<ApproveDeps, "wallet" | "unlock">, prf: BufferSource): Promise<PreparedOrder> {
   await precheckOrder(raw, d);
@@ -378,27 +388,37 @@ export async function prepareOrder(raw: unknown, d: Omit<ApproveDeps, "wallet" |
   const built = buildPhoenixOrderMessage(a, ctx, d.table);
   if (built.amounts.capMicro !== review.notionalMicro) throw new Error("상한 금액이 화면 값과 다릅니다.");
   if (built.feePayerMode !== phoenixFeePayerMode(a, d.table)) throw new Error("수수료 방식이 검토한 값과 다릅니다.");
-  const delegateSig = await signSolanaMessage(signingKey, built.message);
-  return { approval: a, ctx, built, delegateSig };
+  return { approval: a, ctx, built, signingKey };
 }
 
 /**
- * 마무리 단계: 서명자별 칸 채우기 → 스스로 재검증 → 서버 전송.
- * 위임 키 = 금고, 메인 지갑(가) = walletSig(검증된 지갑 서명), 대납 키(다) = 비워 둠(서버가 재검증 뒤 채운다).
+ * 마무리 단계: (메인 지갑(가)이면) 지갑이 서명한 메시지 M'를 다시 검사 → 위임 키가 M'에 서명 → 서명자별 칸 채우기 → 스스로 재검증 → 서버 전송.
+ * 위임 키 = 금고, 메인 지갑(가) = wallet(walletTransactionSignature로 검증한 M'와 서명), 대납 키(다) = 비워 둠(서버가 재검증 뒤 채운다).
+ * 위임 키(나)·대납(다)은 지갑 서명이 없으므로 M 그대로 서명한다.
  */
-export async function finishOrder(p: PreparedOrder, walletSig: Uint8Array | null, d: Pick<ApproveDeps, "api" | "key">): Promise<ApproveResult> {
+export async function finishOrder(p: PreparedOrder, wallet: WalletSigned | null, d: Pick<ApproveDeps, "api" | "key">): Promise<ApproveResult> {
   const { approval: a, built, ctx } = p;
+  const walletPays = built.feePayerMode === "main_wallet";
+  if (walletPays !== !!wallet) throw new Error(walletPays ? "메인 지갑 서명이 없습니다. 보내지 않습니다." : "이 주문에는 메인 지갑 서명을 쓰지 않습니다.");
+  let message = built.message;
+  if (wallet) {
+    // 위임 키로 서명하기 직전에 같은 규칙으로 한 번 더 본다(지갑이 덧붙인 Lighthouse 명령만 허용)
+    const c = checkWalletAdditions(built.message, wallet.message);
+    if (!c.ok) throw new Error(`지갑이 트랜잭션 내용을 바꿔 서명했습니다(${c.problems.join(", ")}). 위임 키로 서명하지 않습니다.`);
+    message = wallet.message;
+  }
+  const delegateSig = await signSolanaMessage(p.signingKey, message);
   const sigs: (Uint8Array | null)[] = [];
   for (const s of built.signers) {
-    if (s === d.key.publicKey) sigs.push(p.delegateSig);
-    else if (built.feePayerMode === "main_wallet" && s === d.key.authority && walletSig) sigs.push(walletSig);
+    if (s === d.key.publicKey) sigs.push(delegateSig);
+    else if (walletPays && s === d.key.authority && wallet) sigs.push(wallet.signature);
     else if (built.feePayerMode === "sponsor" && s === a.fee_payer) sigs.push(emptySignature());
     else sigs.push(null);
   }
   if (sigs.some((s) => s === null)) throw new Error("서명자 목록이 예상과 다릅니다.");
-  const tx = bytesToBase64(serializeTransaction(sigs as Uint8Array[], built.message));
-  const self = await verifySignedTransaction(tx, built, built.feePayerMode === "sponsor" ? [a.fee_payer] : []);
-  if (!self.ok) throw new Error(`금고 자체 검증 실패(${self.reason}). 보내지 않습니다.`);
+  const tx = bytesToBase64(serializeTransaction(sigs as Uint8Array[], message));
+  const self = await verifySignedTransaction(tx, built, built.feePayerMode === "sponsor" ? [a.fee_payer] : [], { allowWalletAdditions: walletPays });
+  if (!self.ok) throw new Error(`금고 자체 검증 실패(${self.reason}${self.detail ? `: ${self.detail}` : ""}). 보내지 않습니다.`);
   const send = await d.api.submit(a.approval_id, tx);
   return { send, slot: ctx.slot, lastValidSlot: built.lastValidSlot };
 }
@@ -415,6 +435,7 @@ async function approveOrderLocked(raw: unknown, d: ApproveDeps): Promise<Approve
   await precheckOrder(raw, d);
   const p = await prepareOrder(raw, d, await d.unlock());
   if (p.built.feePayerMode !== mode) throw new Error("수수료 방식이 검토한 값과 다릅니다.");
-  const walletSig = p.built.feePayerMode === "main_wallet" && d.wallet ? await signMainWalletTransaction(d.wallet, p.built.message) : null;
-  return finishOrder(p, walletSig, d);
+  // 메인 지갑이 먼저 서명한다(#117). 위임 키는 finishOrder에서 지갑이 서명한 메시지를 검사한 뒤 서명한다
+  const walletSigned = p.built.feePayerMode === "main_wallet" && d.wallet ? await signMainWalletTransaction(d.wallet, p.built.message, { allowWalletAdditions: true }) : null;
+  return finishOrder(p, walletSigned, d);
 }
