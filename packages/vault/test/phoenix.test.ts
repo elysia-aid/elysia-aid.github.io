@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  COMPUTE_BUDGET_PROGRAM_ID,
   PHOENIX_DISCRIMINATORS,
   base58Decode,
   base58Encode,
@@ -299,7 +300,9 @@ describe("Phoenix delegate key and order approval (#100)", () => {
     expect(calls).toEqual(["context", "submit"]);
     const tx = parseTransaction(base64ToBytes(api.submitted[0]!));
     expect(tx.parsed.accountKeys.slice(0, 2)).toEqual([address, key.publicKey]);
-    expect(tx.parsed.instructions.length).toBe(1);
+    // 우선 수수료(Compute Budget) 2개 + Phoenix 주문 1개(#114)
+    expect(tx.parsed.instructions.length).toBe(3);
+    expect(tx.parsed.instructions.slice(0, 2).map((i) => i.programId)).toEqual([COMPUTE_BUDGET_PROGRAM_ID, COMPUTE_BUDGET_PROGRAM_ID]);
     expect(await loadPhoenixLedger(name)).toEqual([{ approval_id: "apv_phx1", day: "2026-12-07", notional_micro: "75000000" }]);
   });
 

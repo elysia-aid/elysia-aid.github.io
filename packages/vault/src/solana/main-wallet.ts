@@ -1,4 +1,4 @@
-import { base58Encode, bytesEqual, emptySignature, parseLegacyMessage, parseTransaction, serializeTransaction, verifyPacificaSignature, verifySolanaSignature } from "@elysia-aid/shared";
+import { COMPUTE_BUDGET_PROGRAM_ID, base58Encode, bytesEqual, emptySignature, parseLegacyMessage, parseTransaction, serializeTransaction, verifyPacificaSignature, verifySolanaSignature } from "@elysia-aid/shared";
 
 /**
  * 메인 솔라나 지갑 서명 인터페이스(#84, #100). 연결 방식(Wallet Standard 확장, Phantom 딥링크 #104 등)은 이 인터페이스만 구현한다.
@@ -81,7 +81,7 @@ export async function walletTransactionSignature(message: Uint8Array, address: s
   } catch {
     throw new Error("지갑이 돌려준 트랜잭션을 읽을 수 없습니다(버전 있는 트랜잭션 등). 이 서명은 쓰지 않습니다.");
   }
-  if (!bytesEqual(back.message, message)) throw new Error("지갑이 트랜잭션 내용을 바꿔 서명했습니다(명령 추가 등). 이 서명은 쓰지 않습니다.");
+  if (!bytesEqual(back.message, message)) throw new Error(`지갑이 트랜잭션 내용을 바꿔 서명했습니다(${describeChange(message, back.message)}). 이 서명은 쓰지 않습니다.`);
   const sig = back.signatures[slot]!;
   if (!(await verifySolanaSignature(address, message, sig))) throw new Error("지갑 서명이 계정 공개키로 검증되지 않습니다. 이 서명은 쓰지 않습니다.");
   return sig;
@@ -93,4 +93,23 @@ export async function signMainWalletTransaction(wallet: MainWallet, message: Uin
   const request = walletTransactionRequest(message, wallet.address);
   const signed = await wallet.signTransaction(request.slice());
   return walletTransactionSignature(message, wallet.address, signed);
+}
+
+/** 지갑이 무엇을 바꿨는지 사람이 알 수 있게 짧게 설명한다(값은 공개 프로그램 ID·개수뿐) */
+export function describeChange(ours: Uint8Array, theirs: Uint8Array): string {
+  try {
+    const a = parseLegacyMessage(ours);
+    const b = parseLegacyMessage(theirs);
+    const parts: string[] = [];
+    if (a.accountKeys[0] !== b.accountKeys[0]) parts.push("수수료 지불자 바뀜");
+    if (a.recentBlockhash !== b.recentBlockhash) parts.push("블록해시 바뀜");
+    if (a.instructions.length !== b.instructions.length) parts.push(`명령 수 ${a.instructions.length} → ${b.instructions.length}`);
+    const count = (m: typeof a) => m.instructions.reduce((acc, ix) => acc.set(ix.programId, (acc.get(ix.programId) ?? 0) + 1), new Map<string, number>());
+    const ca = count(a);
+    const added = [...count(b)].filter(([p, n]) => n > (ca.get(p) ?? 0)).map(([p]) => (p === COMPUTE_BUDGET_PROGRAM_ID ? "ComputeBudget(우선 수수료)" : `${p.slice(0, 8)}…`));
+    if (added.length) parts.push(`추가된 프로그램: ${added.join(", ")}`);
+    return parts.length ? parts.join(", ") : "명령 내용 바뀜";
+  } catch {
+    return "버전 있는 트랜잭션 등 형식 바뀜";
+  }
 }

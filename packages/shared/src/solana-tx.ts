@@ -111,6 +111,26 @@ export interface SolanaInstruction {
 }
 
 /**
+ * Compute Budget 명령(우선 수수료). 지갑(Phantom 등)은 이 명령이 없는 트랜잭션에 우선 수수료 명령을 스스로 덧붙여 서명한다.
+ * 그러면 금고가 만든 메시지와 바이트가 달라져 서명을 쓸 수 없다(실거래 시험 2026-12-07). 그래서 금고가 처음부터 넣는다.
+ * SetComputeUnitLimit = [2, u32 LE], SetComputeUnitPrice = [3, u64 LE](CU당 micro-lamports). 계정 없음.
+ */
+export function computeBudgetInstructions(unitLimit: number, microLamportsPerUnit: bigint): SolanaInstruction[] {
+  if (!Number.isInteger(unitLimit) || unitLimit <= 0 || unitLimit > 1_400_000) throw new Error("compute unit limit out of range");
+  if (microLamportsPerUnit < 0n || microLamportsPerUnit > 100_000_000n) throw new Error("compute unit price out of range");
+  const limit = new Uint8Array(5);
+  limit[0] = 2;
+  new DataView(limit.buffer).setUint32(1, unitLimit, true);
+  const price = new Uint8Array(9);
+  price[0] = 3;
+  new DataView(price.buffer).setBigUint64(1, microLamportsPerUnit, true);
+  return [
+    { programId: COMPUTE_BUDGET_PROGRAM_ID, accounts: [], data: limit },
+    { programId: COMPUTE_BUDGET_PROGRAM_ID, accounts: [], data: price },
+  ];
+}
+
+/**
  * 레거시 메시지를 만든다. 계정 순서는 결정적이다: 수수료 지불자 → 쓰기 서명자 → 읽기 서명자 → 쓰기 → 읽기,
  * 각 묶음 안에서는 처음 나온 순서. 같은 입력이면 금고와 서버가 같은 바이트를 만든다.
  */

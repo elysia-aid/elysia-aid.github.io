@@ -8,6 +8,7 @@ import {
   bytesEqual,
   bytesToBase64,
   compileLegacyMessage,
+  computeBudgetInstructions,
   findProgramAddress,
   isSolanaPubkey,
   parseTransaction,
@@ -458,10 +459,19 @@ export function buildPhoenixOrderMessage(approval: PhoenixOrderApproval, ctx: Ph
       reduceOnly: a.params.reduce_only,
     },
   });
-  const message = compileLegacyMessage(a.fee_payer, [ix], c.recent_blockhash);
+  const message = compileLegacyMessage(a.fee_payer, [...computeBudgetInstructions(PHOENIX_ORDER_CU_LIMIT, PHOENIX_CU_PRICE_MICRO_LAMPORTS), ix], c.recent_blockhash);
   const signers = a.fee_payer === a.delegate ? [a.fee_payer] : [a.fee_payer, a.delegate];
   return { message, signers, feePayerMode, traderAccount, market, amounts, lastValidSlot: lastValidSlot.toString() };
 }
+
+/**
+ * 우선 수수료(Compute Budget). 지갑이 스스로 덧붙이지 않게 금고가 넣는다(solana-tx.ts computeBudgetInstructions).
+ * 값은 고정(금고와 서버가 같은 바이트를 만들어야 한다): 주문 1,000,000 CU, 위임 200,000 CU, CU당 10,000 micro-lamports.
+ * 최대 우선 수수료 = 주문 0.00001 SOL, 위임 0.000002 SOL(기본 서명 수수료 별도). 상품 팀 빌더는 시뮬레이션으로 한도를 정하지만 우리는 시뮬레이션 없이 넉넉히 둔다.
+ */
+export const PHOENIX_ORDER_CU_LIMIT = 1_000_000;
+export const PHOENIX_DELEGATE_CU_LIMIT = 200_000;
+export const PHOENIX_CU_PRICE_MICRO_LAMPORTS = 10_000n;
 
 export interface PhoenixDelegateArgs {
   authority: string;
@@ -475,7 +485,7 @@ export interface PhoenixDelegateArgs {
 export function buildPhoenixDelegateMessage(d: PhoenixDelegateArgs): { message: Uint8Array; traderAccount: string } {
   const traderAccount = phoenixTraderAccount(d.authority, d.trader_pda_index);
   const ix = phoenixDelegateInstruction(d.authority, traderAccount, d.new_position_authority);
-  return { message: compileLegacyMessage(d.authority, [ix], d.recent_blockhash), traderAccount };
+  return { message: compileLegacyMessage(d.authority, [...computeBudgetInstructions(PHOENIX_DELEGATE_CU_LIMIT, PHOENIX_CU_PRICE_MICRO_LAMPORTS), ix], d.recent_blockhash), traderAccount };
 }
 
 // ── 서버 재검증(Solana판 parseAndCompare) ────────────────────────────

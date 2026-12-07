@@ -1,3 +1,4 @@
+import { COMPUTE_BUDGET_PROGRAM_ID } from "../src/solana-tx.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -163,8 +164,10 @@ test("phoenix: 주문 메시지는 수수료 지불자=메인 지갑, 서명자=
   const p = parseLegacyMessage(built.message);
   assert.equal(p.numSigners, 2);
   assert.deepEqual(p.accountKeys.slice(0, 2), [approval.authority, approval.delegate]);
-  assert.equal(p.instructions.length, 1);
-  const ix = p.instructions[0]!;
+  // 앞의 두 명령은 우선 수수료(Compute Budget, 지갑이 스스로 덧붙이지 않게), 그다음 Phoenix 명령 하나
+  assert.equal(p.instructions.length, 3);
+  assert.deepEqual(p.instructions.slice(0, 2).map((i) => [i.programId, i.accounts.length, i.data[0]]), [[COMPUTE_BUDGET_PROGRAM_ID, 0, 2], [COMPUTE_BUDGET_PROGRAM_ID, 0, 3]]);
+  const ix = p.instructions[2]!;
   assert.equal(ix.programId, PHOENIX_PROGRAM_ID);
   const keys = ix.accounts.map((i) => p.accountKeys[i]);
   const t = FAKE_PHOENIX_TABLE;
@@ -269,9 +272,11 @@ test("phoenix: 위임 설정 메시지는 지갑이 유일한 서명자이고 De
   const p = parseLegacyMessage(message);
   assert.equal(p.numSigners, 1);
   assert.equal(p.accountKeys[0], w);
-  assert.equal(p.instructions.length, 1);
-  assert.deepEqual([...p.instructions[0]!.data], [...PHOENIX_DISCRIMINATORS.delegateTrader]);
-  assert.deepEqual(p.instructions[0]!.accounts.map((i) => p.accountKeys[i]), [PHOENIX_PROGRAM_ID, PHOENIX_LOG_AUTHORITY, PHOENIX_GLOBAL_CONFIGURATION, w, traderAccount, d]);
+  // 앞의 두 명령은 우선 수수료(Compute Budget, 지갑이 스스로 덧붙이지 않게), 그다음 Phoenix 명령 하나
+  assert.equal(p.instructions.length, 3);
+  assert.deepEqual(p.instructions.slice(0, 2).map((i) => [i.programId, i.accounts.length, i.data[0]]), [[COMPUTE_BUDGET_PROGRAM_ID, 0, 2], [COMPUTE_BUDGET_PROGRAM_ID, 0, 3]]);
+  assert.deepEqual([...p.instructions[2]!.data], [...PHOENIX_DISCRIMINATORS.delegateTrader]);
+  assert.deepEqual(p.instructions[2]!.accounts.map((i) => p.accountKeys[i]), [PHOENIX_PROGRAM_ID, PHOENIX_LOG_AUTHORITY, PHOENIX_GLOBAL_CONFIGURATION, w, traderAccount, d]);
 });
 
 function traderData(o: { authority: string; positionAuthority: string; bits: number; pda: number; sub?: number }): Uint8Array {
