@@ -92,7 +92,7 @@ export function welcomeView(go: (route: string) => void, env: WelcomeEnv): HTMLE
  */
 export function stage1HomeView(go: (route: string) => void, venue: "upbit" | "mexc", readiness: HTMLElement | false): HTMLElement[] {
   return [
-    h("header", { class: "top" }, h("h1", {}, "AID 금고"), h("button", { class: "link", onclick: () => go("#/settings") }, "설정")),
+    h("header", { class: "top" }, h("h1", {}, "AID 금고"), h("button", { class: "link settings-link", onclick: () => go("#/settings") }, "설정")),
     h(
       "section",
       { class: "card" },

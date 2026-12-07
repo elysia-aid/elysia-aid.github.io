@@ -119,11 +119,16 @@ export const stepDefs = (server: boolean, mock: boolean, venue: VaultExchange, u
   },
 ];
 
-/** 단계 목록: 지난 단계 ✓, 지금 단계는 하는 일·왜·저장 위치를 펼친다. */
+/**
+ * 단계 목록: 지난 단계 ✓, 지금 단계는 하는 일·왜·저장 위치를 펼친다.
+ * 맨 위 칸 나뉜 진행 막대(li.step-bar)는 눈으로 보는 표시라 화면 읽기에서 숨긴다(단계 정보는 아래 목록이 전한다).
+ * 막대를 ol 안에 두는 까닭: 저장 뒤 ol.stepper를 통째로 바꿔 그리므로(startOnboarding) 막대도 함께 바뀌게.
+ */
 export function stepper(defs: StepDef[], step: number): HTMLElement {
   return h(
     "ol",
     { class: "stepper", "aria-label": "등록 단계" },
+    h("li", { class: "step-bar", "aria-hidden": "true" }, ...defs.map((_, i) => h("span", { class: i + 1 < step ? "done" : i + 1 === step ? "now" : "" }))),
     ...defs.map((d, i) => {
       const k = i + 1;
       const state = k < step ? "done" : k === step ? "now" : "todo";

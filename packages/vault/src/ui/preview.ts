@@ -113,7 +113,7 @@ const onboardingFrame = (step: number, title: string, ...body: (Node | string | 
 ];
 
 function approvalScreen(req: ExchangeApprovalRequest, done: boolean): Node[] {
-  const timer = h("dd", {}, done ? "-" : "2분 59초 남음");
+  const timer = h("dd", { class: "time-left" }, done ? "-" : "2분 59초 남음");
   return [
     // 미리보기 링크를 받은 사람이 실제 승인으로 오해하지 않게 제목과 내용 위에 "예시"를 밝힌다
     h("header", { class: "top" }, h("h1", {}, "승인 요청 (예시)"), h("button", { class: "link" }, "목록")),
@@ -249,12 +249,12 @@ export const SCREENS: Screen[] = [
     slug: "home",
     title: "홈 (준비 완료 · 연결된 AI)",
     build: (now) => [
-      h("header", { class: "top" }, h("h1", {}, "AID 금고"), h("button", { class: "link" }, "설정")),
+      h("header", { class: "top" }, h("h1", {}, "AID 금고"), h("button", { class: "link settings-link" }, "설정")),
       h(
         "section",
         { class: "card" },
         h("h2", {}, "대기 중 승인"),
-        h("button", { class: "list-item" }, h("div", {}, `${EX} · ${approvalSummary(sampleOrder(now))}`), h("div", { class: "muted small" }, "2분 59초 남음")),
+        h("button", { class: "list-item" }, h("div", {}, `${EX} · ${approvalSummary(sampleOrder(now))}`), h("div", { class: "muted small time-left" }, "2분 59초 남음")),
       ),
       readinessView(sampleStatus(), previewApi, noop, noop),
       buildFooter(),
@@ -267,7 +267,7 @@ export const SCREENS: Screen[] = [
     slug: "replaced",
     title: "끊김 카드",
     build: () => [
-      h("header", { class: "top" }, h("h1", {}, "AID 금고"), h("button", { class: "link" }, "설정")),
+      h("header", { class: "top" }, h("h1", {}, "AID 금고"), h("button", { class: "link settings-link" }, "설정")),
       replacedCard("2026. 11. 28. 오후 3:00:00에 다른 곳(Chrome on Mac)에서 같은 계정으로 로그인했습니다. 한 계정에는 금고 앱 하나만 연결되므로 이 폰의 연결이 끊겼고, 지금은 알림과 승인 요청을 받지 못합니다.", noop),
     ],
   },

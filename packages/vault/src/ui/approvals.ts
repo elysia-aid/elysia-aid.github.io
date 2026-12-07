@@ -36,14 +36,14 @@ export async function pendingCard(api: VaultApi, go: (r: string) => void): Promi
       box.append(
         h("button", { class: "list-item", id: `limits-${l.id}`, onclick: () => go(`#/limits/${encodeURIComponent(l.id)}`) },
           h("div", {}, "AI가 금고 한도를 보려고 합니다"),
-          h("div", { class: left > 0 ? "muted small" : "bad small" }, fmtRemaining(left))),
+          h("div", { class: left > 0 ? "muted small time-left" : "bad small time-left" }, fmtRemaining(left))),
       );
     }
     for (const a of items) {
       box.append(
         h("button", { class: "list-item", onclick: () => go(`#/approval/${encodeURIComponent(a.approval_id)}`) },
           h("div", {}, a.exchange === "upbit" ? `${venueName("upbit")} · ${approvalSummary(a)}` : approvalSummary(a)),
-          h("div", { class: remaining(a) > 0 ? "muted small" : "bad small" }, fmtRemaining(remaining(a)))),
+          h("div", { class: remaining(a) > 0 ? "muted small time-left" : "bad small time-left" }, fmtRemaining(remaining(a)))),
       );
     }
   } catch (e) {
@@ -248,7 +248,7 @@ export async function renderApproval(root: HTMLElement, id: string, record: Vaul
   if (!a) return mount(root, h("section", { class: "card" }, h("p", {}, "요청이 없거나 이미 처리되었습니다."), h("button", { onclick: () => go("#/") }, "목록")));
   const req = a;
 
-  const timer = h("dd", {}, fmtRemaining(remaining(req)));
+  const timer = h("dd", { class: "time-left" }, fmtRemaining(remaining(req)));
   const approveBtn = h("button", {}, "생체 인증 후 승인");
   // 승인 세션(D13): 현물 주문이고 세션이 살아 있으면 탭으로 승인한다. 출금은 언제나 생체 인증.
   const sessionBtn = h("button", { hidden: true });
@@ -277,7 +277,7 @@ export async function renderApproval(root: HTMLElement, id: string, record: Vaul
   const tick = setInterval(() => {
     if (!root.contains(timer)) return clearInterval(tick);
     timer.textContent = fmtRemaining(remaining(req));
-    timer.className = remaining(req) > 0 ? "" : "bad";
+    timer.className = remaining(req) > 0 ? "time-left" : "time-left bad";
     renderMode();
   }, 1000);
   renderMode();

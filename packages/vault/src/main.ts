@@ -212,7 +212,7 @@ async function render(): Promise<void> {
   mount(
     app,
     h("header", { class: "top" }, h("h1", {}, "AID 금고"),
-      h("div", {}, api.mode === "demo" && h("span", { class: "badge" }, "데모 모드"), " ", h("button", { class: "link", onclick: () => go("#/settings") }, "설정"))),
+      h("div", {}, api.mode === "demo" && h("span", { class: "badge" }, "데모 모드"), " ", h("button", { class: "link settings-link", onclick: () => go("#/settings") }, "설정"))),
     sessionBand(() => void render()),
     // iPhone Safari 탭에서 연 금고: 홈 화면 앱과 저장소가 따로라는 것을 알린다(잘못 연 경우 안내). 다른 기기는 표시하지 않는다.
     deviceKind() === "ios" && installGuide("ios", isStandalone(), true),
