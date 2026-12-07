@@ -20,3 +20,8 @@ export * from "./pacifica.js";
 export * from "./pacifica-agent.js";
 export * from "./oracle-feed.js";
 export * from "./pyth.js";
+export * from "./solana-tx.js";
+export * from "./phoenix.js";
+export * from "./phoenix-table.js";
+export * from "./phoenix-api.js";
+export * from "./phantom-relay-api.js";

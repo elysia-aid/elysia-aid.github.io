@@ -93,6 +93,11 @@ export async function renderSettings(
       h("h2", {}, "Pacifica 거래 전용 키(테스트넷)"),
       h("p", { class: "muted small" }, "메인 솔라나 지갑을 연결하고, 출금·이체 권한 없는 거래 전용 키를 만들어 권한을 확인합니다. 개발·테스트 모드 전용입니다."),
       h("button", { class: "secondary", onclick: () => go("#/pacifica-agent") }, "열기")),
+    // Phoenix 메인넷 소액 수동 거래(#100): 서버에 연결된 기기에서만. 서버가 닫혀 있으면 화면이 이유를 보여 준다
+    record && SERVER_MODE() && device && h("section", { class: "card" },
+      h("h2", {}, "Phoenix 수동 거래(메인넷)"),
+      h("p", { class: "muted small" }, "메인 솔라나 지갑을 연결하고, 이 금고의 위임 키로 Phoenix 소액 주문을 주문마다 승인합니다(실제 자금). 운영자가 열어 둔 서버에서만 쓸 수 있습니다."),
+      h("button", { class: "secondary", id: "open-phoenix", onclick: () => go("#/phoenix") }, "열기")),
     // 기술 진단 정보(PRF, origin, 저장소 유지 등)는 평소에는 접어 둔다. 문제가 생기면 운영자가 이 화면 캡처를 받는다.
     h("section", { class: "card", id: "troubleshoot" },
       h("h2", {}, "문제 해결"),

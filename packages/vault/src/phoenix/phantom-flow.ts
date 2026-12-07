@@ -1,0 +1,515 @@
+import {
+  PhoenixChainContext,
+  PhoenixOrderApproval,
+  base64ToBytes,
+  buildPhoenixDelegateMessage,
+  buildPhoenixOrderMessage,
+  bytesToBase64,
+  parseLegacyMessage,
+  phoenixFeePayerMode,
+  serializeTransaction,
+  verifySolanaSignature,
+  PhantomRedirectParams,
+  type PhoenixMainnetTable,
+  type PhoenixSendResponse,
+} from "@elysia-aid/shared";
+import { walletTransactionRequest, walletTransactionSignature } from "../solana/main-wallet.js";
+import {
+  PhantomError,
+  checkResponseNonce,
+  decodeConnectResponse,
+  decodeSignTransactionResponse,
+  newPhantomRequestId,
+  phantomConnectUrl,
+  phantomDisconnectUrl,
+  phantomRedirectLink,
+  phantomSignTransactionUrl,
+} from "../solana/phantom-deeplink.js";
+import { connectedSession, newConnectingSession, openPhantomSession, phantomSessionExpired, type OpenedPhantomSession, type StoredPhantomSession } from "../solana/phantom-session.js";
+import type { PhantomRelayApi } from "../solana/phantom-relay-api.js";
+import {
+  addPhantomCandidates,
+  addPhantomSeenNonce,
+  claimPhantomPending,
+  deletePhantomPending,
+  dropPhantomCandidates,
+  expirePhantomPending,
+  deletePhantomSession,
+  loadPhantomPending,
+  loadPhantomSeenNonces,
+  loadPhantomSession,
+  savePhantomPending,
+  savePhantomSession,
+  type PhantomPendingPurpose,
+  type PhantomPendingRequest,
+  type StoredPhoenixDelegateKey,
+} from "../store.js";
+import type { PhoenixApi } from "./api.js";
+import { finishOrder, planDelegate, precheckOrder, prepareOrder, reviewOrder, withApprovalLock, type ApproveDeps, type ApproveResult } from "./flow.js";
+import type { PhoenixKeyBinding } from "./sealed-key.js";
+
+/**
+ * 폰 금고 ↔ Phantom 딥링크(이슈 #104). 사용자 결정 2026-12-07: 폰 지갑 연결은 Phantom 딥링크, 주문 수수료는 메인 지갑(Phantom)이 함께 서명.
+ *
+ * 흐름(페이지를 떠났다 돌아오므로 Promise가 이어지지 않는다 — main-wallet.ts의 두 단계 함수를 쓴다):
+ *   1. 시작(생체 인증 1회): 금고가 트랜잭션을 **스스로 만들고**, 서명 칸이 빈 트랜잭션을 Phantom 세션 키로 암호화해 Phantom으로 보낸다.
+ *      돌아와서 다시 만들 값(공개 값)과 요청 nonce를 "기다리는 요청"으로 저장하고, 요청 ID를 서버 중계에 등록한다.
+ *   2. 돌아옴: (a) 같은 앱으로 바로 돌아오면(Android 등) 주소의 쿼리에서, (b) iPhone 홈 화면 앱이면 Safari가 서버에 맡긴 것을 기기 토큰으로 받는다.
+ *   3. 마무리(생체 인증 1회): 세션을 풀어 응답을 복호화 → 요청 ID·nonce 확인 → 금고가 트랜잭션을 **다시 만들어** 돌아온 메시지와 바이트까지 비교
+ *      (명령 추가·수수료 지불자 변경 등은 거부) → 지갑 서명을 공개키로 검증 → 조립·자체 검증 → 서버 전송.
+ * 돌아온 응답은 믿지 않는 후보다(사용자 결정 (다) 2026-12-07): 검사(nonce·복호화·바이트 비교·서명)에서 떨어진 후보는 버리고 요청은 남긴다.
+ * 통과한 후보가 있을 때만 기다리는 요청을 원자적으로 가져가(1회) 전송한다. 쓴 응답 nonce는 기록해 다시 쓰지 않는다.
+ * 요청이 만료되면 지우고, 주문이면 예약한 하루 사용량을 돌려준다(기록은 금액 0으로 남겨 같은 승인에 다시 서명하지 않는다).
+ *
+ * 쓰는 곳: Phoenix DelegateTrader(위임 설정·해지), Phoenix 주문의 수수료 지불자 서명. 트레이더 계정 만들기·입금은 #100이 만들지 않아 여기서도 만들지 않는다.
+ */
+
+/** 기다리는 요청 유효 시간(서버 중계와 같다) */
+export const PHANTOM_PENDING_TTL_MS = 10 * 60_000;
+
+export interface PhantomStore {
+  loadSession(): Promise<StoredPhantomSession | null>;
+  saveSession(s: StoredPhantomSession): Promise<void>;
+  deleteSession(): Promise<void>;
+  loadPending(): Promise<PhantomPendingRequest | null>;
+  savePending(p: PhantomPendingRequest): Promise<void>;
+  deletePending(): Promise<void>;
+  /** id가 같을 때만 원자적으로 지우고 true(1회만 가져가기, 탭 사이 경합 방지) */
+  claimPending(id: string): Promise<boolean>;
+  /** 받은 응답(검사 전)을 기다리는 요청에 붙인다. 요청이 없거나 다르면 null */
+  addCandidates(id: string, add: readonly unknown[]): Promise<PhantomPendingRequest | null>;
+  /** 검사에서 떨어진 응답을 뺀다(요청은 남긴다) */
+  dropCandidates(id: string, drop: readonly unknown[]): Promise<void>;
+  /** 만료된 요청을 지우고 주문이면 예약 사용량을 돌려준다(한 트랜잭션) */
+  expirePending(id: string, now: number): Promise<{ expired: boolean; refunded: string | null }>;
+  seenNonces(): Promise<string[]>;
+  addSeenNonce(n: string): Promise<void>;
+}
+
+export function idbPhantomStore(dbName?: string): PhantomStore {
+  return {
+    loadSession: () => loadPhantomSession(dbName),
+    saveSession: (s) => savePhantomSession(s, dbName),
+    deleteSession: () => deletePhantomSession(dbName),
+    loadPending: () => loadPhantomPending(dbName),
+    savePending: (p) => savePhantomPending(p, dbName),
+    deletePending: () => deletePhantomPending(dbName),
+    claimPending: (id) => claimPhantomPending(id, dbName),
+    addCandidates: (id, add) => addPhantomCandidates(id, add, dbName),
+    dropCandidates: (id, drop) => dropPhantomCandidates(id, drop, dbName),
+    expirePending: (id, now) => expirePhantomPending(id, now, dbName),
+    seenNonces: () => loadPhantomSeenNonces(dbName),
+    addSeenNonce: (n) => addPhantomSeenNonce(n, dbName),
+  };
+}
+
+export interface PhantomDeps {
+  store: PhantomStore;
+  binding: PhoenixKeyBinding;
+  /** 금고 출처+경로(돌아올 주소의 바탕, 예: https://elysia-aid.github.io/). Phantom app_url은 이 출처 */
+  base: string;
+  /** 서버 중계(iPhone 홈 화면 앱). 없으면 등록하지 않는다(바로 돌아오는 경우만 된다) */
+  relay: PhantomRelayApi | null;
+  now: () => number;
+}
+
+/** 저장된 세션의 표시용 상태 */
+export function phantomStatus(s: StoredPhantomSession | null, now: number): { state: "none" } | { state: "connecting" | "expired" } | { state: "connected"; address: string; expires_at: string } {
+  if (!s) return { state: "none" };
+  if (phantomSessionExpired(s, now)) return { state: "expired" };
+  if (s.state === "connecting" || !s.address) return { state: "connecting" };
+  return { state: "connected", address: s.address, expires_at: s.expires_at };
+}
+
+async function newPending(d: PhantomDeps, method: PhantomPendingRequest["method"], sessionId: string, requestNonce: string | null, purpose: PhantomPendingPurpose, relay: boolean): Promise<PhantomPendingRequest> {
+  const id = relay ? await registerRequest(d) : newPhantomRequestId();
+  const now = d.now();
+  return {
+    id,
+    method,
+    session_id: sessionId,
+    request_nonce: requestNonce,
+    relayed: relay && !!d.relay,
+    created_at: new Date(now).toISOString(),
+    expires_at: new Date(now + PHANTOM_PENDING_TTL_MS).toISOString(),
+    purpose,
+  };
+}
+
+/** 연결 시작: 새 X25519 키를 봉인해 두고 Phantom connect 주소를 돌려준다(호출자가 그 주소로 이동한다). prf는 방금 받은 생체 인증 결과 */
+export async function startPhantomConnect(d: PhantomDeps, prf: BufferSource): Promise<string> {
+  // 서명을 기다리는 요청(위임·주문)이 있으면 막는다: 다시 연결하면 그 응답을 받을 수 없게 된다(주문이면 예약한 사용량만 남는다)
+  await guardNewRequest(d);
+  const waiting = await d.store.loadPending();
+  if (waiting && waiting.method === "signTransaction") {
+    throw new Error("Phantom 서명을 기다리는 요청이 있습니다. 먼저 마무리하거나 홈의 \"Phantom 응답 기다리는 중\"에서 버린 뒤 다시 연결하세요.");
+  }
+  const { stored, dappPublicKey } = await newConnectingSession(prf, d.binding, d.now());
+  const pending = await newPending(d, "connect", stored.id, null, { kind: "connect" }, true);
+  const url = phantomConnectUrl({ dappPublicKey, appUrl: new URL(d.base).origin, redirectLink: phantomRedirectLink(d.base, pending.id) });
+  // 이전 세션은 새 연결로 바꾼다(한 번에 하나)
+  await d.store.saveSession(stored);
+  await d.store.savePending(pending);
+  return url;
+}
+
+/** 연결된 세션을 푼다. 만료·없음·연결 중이면 예외 */
+async function openConnected(d: PhantomDeps, prf: BufferSource): Promise<OpenedPhantomSession & { sharedKey: Uint8Array; session: string; pub: { address: string } }> {
+  const s = await d.store.loadSession();
+  if (!s) throw new Error("Phantom이 연결돼 있지 않습니다. 먼저 연결하세요.");
+  const o = await openPhantomSession(s, prf, d.binding, d.now());
+  if (o.pub.state !== "connected" || !o.sharedKey || !o.session || !o.pub.address) throw new Error("Phantom 연결이 끝나지 않았습니다. 다시 연결하세요.");
+  return o as OpenedPhantomSession & { sharedKey: Uint8Array; session: string; pub: { address: string } };
+}
+
+/**
+ * 요청 ID를 만들고 서버 중계에 등록한다. 등록이 안 되면(서버 오류·가득 참) iPhone 홈 화면 앱에서는 응답을 받을 길이 없으므로
+ * 그 뒤 단계(주문이면 사용량 예약·위임 키 서명)로 가지 않도록 **가장 먼저** 부른다. 서버는 같은 기기의 이전 등록을 이 것으로 바꾼다.
+ */
+async function registerRequest(d: PhantomDeps): Promise<string> {
+  const id = newPhantomRequestId();
+  if (d.relay) await d.relay.register(id);
+  return id;
+}
+
+/** 금고가 만든 메시지에 대해 Phantom signTransaction 요청을 만들고 기다리는 요청으로 저장한다. id는 registerRequest로 미리 등록한 것 */
+async function requestSignature(d: PhantomDeps, id: string, o: OpenedPhantomSession & { sharedKey: Uint8Array; session: string; pub: { address: string } }, message: Uint8Array, purpose: PhantomPendingPurpose): Promise<string> {
+  // 지갑에는 서명 칸이 모두 빈 트랜잭션만 보낸다(금고 위임 키 서명은 넘기지 않는다). 지갑이 서명자가 아니면 여기서 예외
+  const transaction = walletTransactionRequest(message, o.pub.address);
+  const { url, nonce } = phantomSignTransactionUrl({ dappPublicKey: o.dappPublicKey, sharedKey: o.sharedKey, session: o.session, redirectLink: phantomRedirectLink(d.base, id), transaction });
+  const now = d.now();
+  await d.store.savePending({
+    id,
+    method: "signTransaction",
+    session_id: o.pub.id,
+    request_nonce: nonce,
+    relayed: !!d.relay,
+    created_at: new Date(now).toISOString(),
+    expires_at: new Date(now + PHANTOM_PENDING_TTL_MS).toISOString(),
+    purpose,
+  });
+  return url;
+}
+
+/**
+ * Phantom으로 Phoenix 위임 설정·해지: 금고가 DelegateTrader 트랜잭션을 만들고(메인 지갑 = 서명자·수수료 지불자) Phantom 서명을 요청한다.
+ * 부르기 전에 화면이 위임 내용(planDelegate)을 보여 주고, prf는 그 뒤 생체 인증으로 받는다.
+ */
+export async function startPhantomDelegate(kind: "delegate" | "revoke", key: StoredPhoenixDelegateKey, api: PhoenixApi, d: PhantomDeps, prf: BufferSource): Promise<string> {
+  await guardNewRequest(d);
+  const o = await openConnected(d, prf);
+  if (o.pub.address !== key.authority) throw new Error("Phantom에 연결된 지갑이 위임 키를 만든 지갑과 다릅니다.");
+  const plan = planDelegate(kind, key);
+  const prep = await api.delegatePrepare({ authority: key.authority, trader_pda_index: key.trader_pda_index, new_position_authority: plan.newPositionAuthority });
+  const { message, traderAccount } = buildPhoenixDelegateMessage({ authority: key.authority, trader_pda_index: key.trader_pda_index, new_position_authority: plan.newPositionAuthority, recent_blockhash: prep.recent_blockhash });
+  if (traderAccount !== plan.traderAccount) throw new Error("트레이더 계정이 화면에 보인 값과 다릅니다.");
+  const id = await registerRequest(d);
+  return requestSignature(d, id, o, message, {
+    kind: "phoenix-delegate",
+    plan_kind: kind,
+    flow_id: prep.flow_id,
+    authority: key.authority,
+    trader_pda_index: key.trader_pda_index,
+    new_position_authority: plan.newPositionAuthority,
+    recent_blockhash: prep.recent_blockhash,
+  });
+}
+
+/**
+ * Phantom으로 Phoenix 주문 승인(수수료 = 메인 지갑): approveOrder와 같은 준비 단계(검토 → 생체 인증 → 사용량 예약 → 체인 값 → R1 → 트랜잭션 → 위임 키 서명)를 거친 뒤
+ * 메인 지갑 서명만 Phantom에 요청한다. 같은 생체 인증으로 위임 키 봉투와 Phantom 세션을 함께 푼다.
+ * 주의: 체인 유효 시간(받은 슬롯 + 150, 약 1분) 안에 Phantom에서 서명하고 돌아와 마무리해야 한다. 늦으면 체인이 거부한다(돈은 움직이지 않는다).
+ */
+export async function startPhantomOrder(raw: unknown, deps: Omit<ApproveDeps, "wallet">, d: PhantomDeps): Promise<string> {
+  return withApprovalLock(async () => {
+    const parsed = PhoenixOrderApproval.safeParse(raw);
+    if (!parsed.success) throw new Error("승인 요청 모양이 올바르지 않습니다.");
+    if (phoenixFeePayerMode(parsed.data, deps.table) !== "main_wallet") throw new Error("이 주문은 메인 지갑 서명이 필요 없습니다. 바로 승인하세요.");
+    await precheckOrder(raw, deps);
+    // 기다리는 주문 요청이 있으면 생체 인증 전에 막는다(만료된 것은 정리하고 예약 사용량을 돌려준다)
+    await guardNewRequest(d);
+    const prf = await deps.unlock();
+    // 세션을 먼저 확인한다(세션이 없거나 다른 지갑이면 사용량을 예약하지 않는다)
+    const o = await openConnected(d, prf);
+    if (o.pub.address !== deps.key.authority) throw new Error("Phantom에 연결된 지갑이 위임 키를 만든 지갑과 다릅니다.");
+    // 중계 등록을 사용량 예약보다 먼저 한다: 등록이 실패하면 아무것도 예약하지 않는다
+    const id = await registerRequest(d);
+    const p = await prepareOrder(raw, deps, prf);
+    if (p.built.feePayerMode !== "main_wallet") throw new Error("수수료 방식이 검토한 값과 다릅니다.");
+    return requestSignature(d, id, o, p.built.message, {
+      kind: "phoenix-order",
+      approval: raw,
+      recent_blockhash: p.ctx.recent_blockhash,
+      slot: p.ctx.slot,
+      delegate_signature: bytesToBase64(p.delegateSig),
+    });
+  });
+}
+
+/**
+ * 해제: 금고 기록을 먼저 지운다(그 뒤로 이 세션으로는 아무것도 요청하지 않는다). prf가 있고 세션이 살아 있으면
+ * Phantom에도 disconnect를 보낼 주소를 돌려준다(없으면 null — 금고 쪽 해제만으로 충분하다).
+ */
+export async function disconnectPhantom(d: PhantomDeps, prf: BufferSource | null): Promise<string | null> {
+  const s = await d.store.loadSession();
+  // 주문 서명을 기다리는 요청은 덮어쓰지 않는다: 금고 쪽 해제만 하고, 그 요청은 만료되면 정리돼 예약 사용량을 돌려준다
+  const { pending } = await sweepPhantomPending(d.store, d.now());
+  if (pending?.purpose.kind === "phoenix-order") {
+    await d.store.deleteSession();
+    return null;
+  }
+  let url: string | null = null;
+  if (s && prf && s.state === "connected" && !phantomSessionExpired(s, d.now())) {
+    try {
+      const o = await openConnected(d, prf);
+      const id = newPhantomRequestId();
+      url = phantomDisconnectUrl({ dappPublicKey: o.dappPublicKey, sharedKey: o.sharedKey, session: o.session, redirectLink: phantomRedirectLink(d.base, id) }).url;
+      const now = d.now();
+      await d.store.savePending({
+        id,
+        method: "disconnect",
+        session_id: o.pub.id,
+        request_nonce: null,
+        relayed: false,
+        created_at: new Date(now).toISOString(),
+        expires_at: new Date(now + PHANTOM_PENDING_TTL_MS).toISOString(),
+        purpose: { kind: "disconnect" },
+      });
+    } catch {
+      url = null;
+    }
+  }
+  await d.store.deleteSession();
+  if (!url) await d.store.deletePending();
+  return url;
+}
+
+/**
+ * 중계로 온 응답 받기(iPhone 홈 화면 앱). 받은 값은 서버에서 지워지므로 바로 기다리는 요청에 붙여 둔다(마무리 전에 앱이 꺼져도 남게).
+ * 기다리는 요청이 없거나 아직 새 응답이 없으면 null
+ */
+export async function takeRelayedResponse(d: PhantomDeps): Promise<{ requestId: string; params: PhantomRedirectParams[] } | null> {
+  const p = await d.store.loadPending();
+  if (!p || !p.relayed || !d.relay) return null;
+  const r = await d.relay.take(p.id);
+  if (r.status !== "ready") return null;
+  await d.store.addCandidates(p.id, r.params);
+  return { requestId: p.id, params: r.params };
+}
+
+/**
+ * 만료된 기다리는 요청을 정리한다(주문이면 예약한 하루 사용량을 돌려준다, 사용자 결정 (다) 2026-12-07). 남은(만료 전) 요청과 돌려준 승인 ID
+ */
+export async function sweepPhantomPending(store: PhantomStore, now: number): Promise<{ pending: PhantomPendingRequest | null; refunded: string | null }> {
+  const p = await store.loadPending();
+  if (!p) return { pending: null, refunded: null };
+  if (Date.parse(p.expires_at) > now) return { pending: p, refunded: null };
+  const r = await store.expirePending(p.id, now);
+  return { pending: r.expired ? null : await store.loadPending(), refunded: r.refunded };
+}
+
+/** 새 요청을 시작하기 전: 만료된 요청은 정리하고, 사용량을 예약한 주문 요청이 기다리는 중이면 막는다(덮어쓰면 예약만 남는다) */
+async function guardNewRequest(d: PhantomDeps): Promise<void> {
+  const { pending } = await sweepPhantomPending(d.store, d.now());
+  if (pending?.purpose.kind === "phoenix-order") {
+    throw new Error(`Phantom 주문 서명을 기다리는 요청이 있습니다. 먼저 마무리하세요. 마무리하지 않으면 ${new Date(pending.expires_at).toLocaleTimeString()}에 정리되고 예약한 사용량을 돌려줍니다.`);
+  }
+}
+
+export type PhantomReturnResult =
+  | { kind: "connected"; address: string }
+  | { kind: "disconnected" }
+  | { kind: "phoenix-delegate"; plan_kind: "delegate" | "revoke"; send: PhoenixSendResponse }
+  | { kind: "phoenix-order"; result: ApproveResult };
+
+export interface PhantomReturnDeps extends PhantomDeps {
+  /** 생체 인증 → 이 금고 패스키의 PRF(Phantom 세션을 푼다) */
+  unlock: () => Promise<BufferSource>;
+  api: PhoenixApi;
+  key: StoredPhoenixDelegateKey | null;
+  table: PhoenixMainnetTable | null;
+  ledger: ApproveDeps["ledger"];
+}
+
+function expectFeePayer(message: Uint8Array, feePayer: string): void {
+  if (parseLegacyMessage(message).accountKeys[0] !== feePayer) throw new Error("수수료 지불자가 예상과 다릅니다. 쓰지 않습니다.");
+}
+
+/** 쓸 수 있는 응답이 아직 없다(요청은 남아 있다 — 진짜 응답을 기다리거나 Phantom에서 다시 서명한다) */
+export class PhantomNoUsableResponse extends Error {}
+
+/**
+ * 돌아온 응답 마무리(사용자 결정 (다) 2026-12-07). requestId는 돌아온 주소(또는 중계)의 요청 ID, params는 새로 받은 응답(바로 돌아온 1개,
+ * 중계에서 받은 여러 개, 또는 null — 이미 붙여 둔 응답만 다시 시도).
+ * - 받은 응답은 먼저 기다리는 요청에 붙여 둔다. 기다리는 요청과 ID가 같아야 하고, 만료됐으면 정리한다(주문이면 예약 사용량을 돌려준다).
+ * - 맡기기는 인증이 없으므로 받은 응답을 믿지 않는다. 모양·nonce(요청 nonce·이미 받은 nonce와 다름)·복호화(공유 키 인증)·
+ *   금고가 다시 만든 메시지와의 바이트 비교(명령·계정·blockhash·수수료 지불자)·지갑 서명 검증을 모두 통과한 응답만 쓴다.
+ *   떨어진 응답은 버리고 **요청은 남겨** 진짜 응답을 계속 받는다. Phantom "거절"·오류 응답도 확인할 수 없으므로 요청을 지우지 않는다.
+ * - 통과한 응답이 있으면 그때 기다리는 요청을 원자적으로 가져가고(claim, 1회용) 보낸다.
+ */
+export async function finishPhantomReturn(requestId: string, params: PhantomRedirectParams | readonly PhantomRedirectParams[] | null, d: PhantomReturnDeps): Promise<PhantomReturnResult> {
+  // 같은 페이지에서 두 번 눌러도 하나만 진행한다(둘 다 기다리는 요청을 읽은 뒤 각자 생체 인증하는 것을 막는다)
+  if (returnBusy) throw new Error("이미 마무리하는 중입니다. 잠시 기다리세요.");
+  returnBusy = true;
+  try {
+    return await finishPhantomReturnOnce(requestId, params === null ? [] : Array.isArray(params) ? params : [params as PhantomRedirectParams], d);
+  } finally {
+    returnBusy = false;
+  }
+}
+
+let returnBusy = false;
+
+type Usable = { nonce: string; data: string; phantom_encryption_public_key?: string };
+
+async function finishPhantomReturnOnce(requestId: string, incoming: readonly PhantomRedirectParams[], d: PhantomReturnDeps): Promise<PhantomReturnResult> {
+  let pending = await d.store.loadPending();
+  if (!pending || pending.id !== requestId) throw new Error("이 응답에 맞는 요청이 이 금고에 없습니다(이미 처리했거나 다른 요청입니다). 쓰지 않습니다.");
+  if (incoming.length) pending = (await d.store.addCandidates(pending.id, incoming)) ?? pending;
+  if (Date.parse(pending.expires_at) <= d.now()) {
+    const r = await d.store.expirePending(pending.id, d.now());
+    throw new Error(`Phantom 요청이 만료됐습니다. 처음부터 다시 하세요.${r.refunded ? " 이 주문에 예약했던 하루 사용량은 돌려줬습니다." : ""}`);
+  }
+  const purpose = pending.purpose;
+  if (purpose.kind === "disconnect") {
+    // 해제는 금고 쪽에서 이미 끝났다(세션 삭제). Phantom 응답은 알림일 뿐이라 무엇이 오든 요청만 정리한다
+    await d.store.claimPending(pending.id);
+    return { kind: "disconnected" };
+  }
+  const stored = await d.store.loadSession();
+  if (!stored || stored.id !== pending.session_id) throw new Error("요청을 보낸 Phantom 세션이 이 금고에 없습니다(해제했거나 새로 연결했습니다). 이 요청은 만료되면 정리됩니다.");
+  const key = d.key;
+  if (purpose.kind !== "connect") {
+    if (pending.method !== "signTransaction") throw new Error("서명 요청이 아닙니다.");
+    if (!key) throw new Error("이 금고에 Phoenix 위임 키가 없습니다.");
+    if (stored.address !== key.authority) throw new Error("Phantom에 연결된 지갑이 위임 키를 만든 지갑과 다릅니다.");
+  }
+  if (purpose.kind === "phoenix-delegate") {
+    const expectedNew = purpose.plan_kind === "delegate" ? key!.publicKey : key!.authority;
+    if (purpose.authority !== key!.authority || purpose.trader_pda_index !== key!.trader_pda_index || purpose.new_position_authority !== expectedNew) {
+      throw new Error("위임 요청 기록이 이 금고의 위임 키와 맞지 않습니다. 쓰지 않습니다.");
+    }
+  }
+
+  // 생체 인증 전 거르기: 모양·nonce가 틀린 응답은 버린다. 오류(거절) 응답은 확인할 수 없으므로 알리기만 하고 버린다
+  const seen = await d.store.seenNonces();
+  const usable: Usable[] = [];
+  const dropped: unknown[] = [];
+  const reasons: string[] = [];
+  let errorCode: string | null = null;
+  for (const raw of pending.candidates ?? []) {
+    const p = PhantomRedirectParams.safeParse(raw);
+    if (!p.success || !("nonce" in p.data) && !("errorCode" in p.data)) {
+      dropped.push(raw);
+      reasons.push("값이 없는 응답");
+      continue;
+    }
+    if ("errorCode" in p.data) {
+      dropped.push(raw);
+      errorCode = p.data.errorCode;
+      continue;
+    }
+    if (!("nonce" in p.data)) continue;
+    const u = p.data as Usable;
+    try {
+      checkResponseNonce(u.nonce, pending.request_nonce, seen);
+      if (usable.some((x) => x.nonce === u.nonce)) throw new Error("같은 nonce의 응답이 이미 있습니다.");
+      usable.push(u);
+    } catch (e) {
+      dropped.push(raw);
+      reasons.push(errorText(e));
+    }
+  }
+  if (dropped.length) await d.store.dropCandidates(pending.id, dropped);
+  if (!usable.length) {
+    if (errorCode !== null) {
+      const why = errorCode === "4001" ? "Phantom에서 요청을 거절했다는" : `Phantom 오류(코드 ${errorCode})`;
+      throw new PhantomError(errorCode, `${why} 응답을 받았습니다. 이 응답은 확인할 수 없어(다른 곳에서 넣었을 수 있음) 요청은 남겨 두었습니다. ${purpose.kind === "phoenix-order" ? "Phantom에서 다시 서명하거나, 만료(10분)를 기다리면 정리되고 예약했던 하루 사용량을 돌려줍니다." : "Phantom에서 다시 서명하거나 이 요청을 버리세요."}`);
+    }
+    throw new PhantomNoUsableResponse(`아직 쓸 수 있는 Phantom 응답이 없습니다${reasons.length ? `(버린 응답: ${reasons.join(" / ")})` : ""}. 요청은 남겨 두었습니다.`);
+  }
+
+  // 생체 인증. 취소하면 요청과 받은 응답은 그대로 남는다(다시 누를 수 있다)
+  const prf = await d.unlock();
+  const opened = await openPhantomSession(stored, prf, d.binding, d.now());
+
+  /** 응답 하나를 검사한다. 통과하면 보낼 일을 돌려준다(아직 보내지 않음). 떨어지면 예외 */
+  const tryAll = async <T>(check: (c: Usable) => Promise<T>): Promise<{ c: Usable; out: T }> => {
+    const failed: Usable[] = [];
+    const why: string[] = [];
+    for (const c of usable) {
+      try {
+        return { c, out: await check(c) };
+      } catch (e) {
+        failed.push(c);
+        why.push(errorText(e));
+      }
+    }
+    await d.store.dropCandidates(pending!.id, failed);
+    throw new PhantomNoUsableResponse(`받은 응답 ${failed.length}개가 이 요청과 맞지 않아 버렸습니다(${why.join(" / ")}). 요청은 남겨 두었습니다. 진짜 응답을 기다리거나 Phantom에서 다시 서명하세요.`);
+  };
+  /** 통과한 응답으로 기다리는 요청을 1회 가져간다. 다른 창이 먼저 가져갔으면 보내지 않는다 */
+  const claim = async (c: Usable) => {
+    if (!(await d.store.claimPending(pending!.id))) throw new Error("이 요청은 다른 창에서 이미 처리했습니다. 쓰지 않습니다.");
+    await d.store.addSeenNonce(c.nonce);
+  };
+
+  if (purpose.kind === "connect") {
+    if (pending.method !== "connect" || opened.pub.state !== "connecting") throw new Error("연결 요청이 아닙니다.");
+    const { c, out: r } = await tryAll(async (c) => decodeConnectResponse(c, opened.dappSecretKey));
+    await claim(c);
+    await d.store.saveSession(await connectedSession(opened, r, prf, d.binding, d.now()));
+    return { kind: "connected", address: r.address };
+  }
+
+  if (opened.pub.state !== "connected" || !opened.sharedKey || !opened.pub.address) throw new Error("서명 요청이 아닙니다.");
+  const sharedKey = opened.sharedKey;
+  const k = key!;
+  /** 금고가 다시 만든 메시지와 바이트까지 같고 지갑 서명이 검증되는 응답만 */
+  const walletSigFor = (message: Uint8Array) => (c: Usable) => walletTransactionSignature(message, k.authority, decodeSignTransactionResponse(c, sharedKey));
+
+  if (purpose.kind === "phoenix-delegate") {
+    // 금고가 같은 값으로 메시지를 다시 만든다(돌아온 응답의 메시지를 믿지 않는다)
+    const { message } = buildPhoenixDelegateMessage({ authority: k.authority, trader_pda_index: k.trader_pda_index, new_position_authority: purpose.new_position_authority, recent_blockhash: purpose.recent_blockhash });
+    expectFeePayer(message, k.authority);
+    const { c, out: sig } = await tryAll(walletSigFor(message));
+    await claim(c);
+    const send = await d.api.delegateSubmit(purpose.flow_id, bytesToBase64(serializeTransaction([sig], message)));
+    return { kind: "phoenix-delegate", plan_kind: purpose.plan_kind, send };
+  }
+
+  // phoenix-order
+  return withApprovalLock(async () => {
+    const a = PhoenixOrderApproval.parse(purpose.approval);
+    // 시작할 때 예약한 사용량이 있어야 한다(이 금고가 시작한 승인). 상한 검사는 자기 예약을 빼고 다시 한다
+    const ledger = await d.ledger();
+    const mine = ledger.find((e) => e.approval_id === a.approval_id);
+    if (!mine) throw new Error("이 금고가 시작한 승인이 아닙니다. 쓰지 않습니다.");
+    const others = ledger.filter((e) => e.approval_id !== a.approval_id);
+    const review = reviewOrder(a, k, d.table, others, d.now());
+    if (!review || review.problems.length) throw new Error(review?.problems.join(" ") ?? "승인 요청 모양이 올바르지 않습니다.");
+    if (mine.notional_micro !== review.notionalMicro.toString()) throw new Error("예약한 사용량이 화면 값과 다릅니다.");
+    const ctx = PhoenixChainContext.parse({ recent_blockhash: purpose.recent_blockhash, slot: purpose.slot });
+    const built = buildPhoenixOrderMessage(a, ctx, d.table);
+    if (built.feePayerMode !== "main_wallet") throw new Error("수수료 방식이 메인 지갑이 아닙니다.");
+    expectFeePayer(built.message, k.authority);
+    let delegateSig: Uint8Array;
+    try {
+      delegateSig = base64ToBytes(purpose.delegate_signature);
+    } catch {
+      throw new Error("위임 키 서명 기록이 올바르지 않습니다.");
+    }
+    if (!(await verifySolanaSignature(k.publicKey, built.message, delegateSig))) throw new Error("위임 키 서명이 다시 만든 주문과 맞지 않습니다. 쓰지 않습니다.");
+    const { c, out: walletSig } = await tryAll(walletSigFor(built.message));
+    // 가져간 뒤에만 보낸다: 그 뒤로는 이 주문 예약을 돌려주지 않는다(만료 정리는 남아 있는 요청에만 한다)
+    await claim(c);
+    const result = await finishOrder({ approval: a, ctx, built, delegateSig }, walletSig, { api: d.api, key: k });
+    return { kind: "phoenix-order" as const, result };
+  });
+}
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+export { PhantomError };

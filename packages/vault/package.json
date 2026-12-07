@@ -17,6 +17,8 @@
   },
   "dependencies": {
     "@elysia-aid/shared": "workspace:*",
+    "@noble/ciphers": "2.4.0",
+    "@noble/curves": "1.2.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

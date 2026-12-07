@@ -1,0 +1,165 @@
+import { z } from "zod";
+import { ApprovalId } from "./approval.js";
+import { PhoenixOrderApproval, phoenixTraderAccount } from "./phoenix.js";
+import { bytesToBase64, isSolanaPubkey } from "./solana-tx.js";
+import { AccountFlowId, AccountOptionsResponse, AuthenticationResponseBody } from "./vault-api.js";
+
+/**
+ * 금고 ↔ 서버 Phoenix 수동 주문 API(이슈 #100). 인증은 다른 금고 API와 같이 Bearer 기기 토큰이다.
+ * 서버는 트랜잭션을 만들지 않는다. blockhash·슬롯·트레이더 계정 데이터(공개 데이터)를 RPC에서 받아 전달하고,
+ * 금고가 서명한 트랜잭션을 다시 만들어 비교한 뒤 보낸다.
+ */
+export const PHOENIX_VAULT_API = {
+  /** 열림 여부와 이유, 연결(위임) 정보, 상한과 오늘 쓴 양 */
+  info: "/vault/phoenix/info",
+  /** 읽기 탐침: 트레이더 계정 데이터 앞부분(공개 데이터) */
+  probe: "/vault/phoenix/probe",
+  /** 위임 설정·해지: blockhash를 받고(서버가 기록), 메인 지갑이 서명한 트랜잭션을 보낸다 */
+  delegatePrepare: "/vault/phoenix/delegate/prepare",
+  delegateSubmit: "/vault/phoenix/delegate/submit",
+  /**
+   * PC에서 위임하기(사용자 결정 2026-12-07): 폰 금고가 위임 내용을 정해 1회용 코드를 받는다. PC는 코드로만 지갑 서명을 붙인다.
+   * 코드는 기기 토큰만으로 받지 못한다(리뷰 3회차, 사용자 결정 (가)): options에서 위임 내용을 묶은 challenge를 받고,
+   * 이 계정 패스키 assertion(서명 origin = 금고, UV 필수)을 서버가 확인한 뒤에만 delegateHandoff가 코드를 준다.
+   */
+  delegateHandoffOptions: "/vault/phoenix/delegate/handoff/options",
+  delegateHandoff: "/vault/phoenix/delegate/handoff",
+  pending: "/vault/phoenix/orders/pending",
+  context: (id: string) => `/vault/phoenix/orders/${encodeURIComponent(id)}/context`,
+  submit: (id: string) => `/vault/phoenix/orders/${encodeURIComponent(id)}/submit`,
+  reject: (id: string) => `/vault/phoenix/orders/${encodeURIComponent(id)}/reject`,
+} as const;
+
+const Pubkey = z.string().refine(isSolanaPubkey, "solana public key");
+const PdaIndex = z.number().int().min(0).max(255);
+/** base64 트랜잭션(레거시 트랜잭션 최대 1232바이트 → base64 1644자) */
+const TxBase64 = z.string().min(4).max(1700).regex(/^[A-Za-z0-9+/]+={0,2}$/);
+/** 트레이더 계정 데이터 앞부분(서버가 256바이트까지만 보낸다) */
+const AccountBase64 = z.string().max(400).regex(/^[A-Za-z0-9+/]*={0,2}$/);
+const Slot = z.string().regex(/^(0|[1-9]\d{0,18})$/);
+const Blockhash = Pubkey;
+
+export const PhoenixLink = z.strictObject({
+  authority: Pubkey,
+  delegate: Pubkey,
+  trader_pda_index: PdaIndex,
+  delegated_at: z.string(),
+});
+export type PhoenixLink = z.infer<typeof PhoenixLink>;
+
+export const PhoenixInfoResponse = z.strictObject({
+  enabled: z.boolean(),
+  /** real = 실제 모드(AID_MODE=production). 금고는 이 값과 상관없이 메인넷·실제 자금으로 표시한다 */
+  mode: z.enum(["real", "test"]),
+  /** 닫혀 있는 이유(운영자 설정). 표시용 */
+  reasons: z.array(z.string().max(200)).max(10),
+  link: PhoenixLink.nullable(),
+  /** 이 서버가 승인 요청에 넣는 수수료 방식. 금고는 표시용으로만 쓰고 실제 판단은 승인 요청의 fee_payer로 한다 */
+  fee_payer_mode: z.enum(["main_wallet", "delegate", "sponsor"]),
+  max_order_usdc: z.string(),
+  max_daily_usdc: z.string(),
+  used_today_usdc: z.string(),
+});
+export type PhoenixInfoResponse = z.infer<typeof PhoenixInfoResponse>;
+
+export const PhoenixProbeRequest = z.strictObject({ authority: Pubkey, trader_pda_index: PdaIndex });
+export type PhoenixProbeRequest = z.infer<typeof PhoenixProbeRequest>;
+export const PhoenixProbeResponse = z.strictObject({ trader_account: AccountBase64.nullable() });
+export type PhoenixProbeResponse = z.infer<typeof PhoenixProbeResponse>;
+
+export const PhoenixDelegatePrepareRequest = z.strictObject({
+  authority: Pubkey,
+  trader_pda_index: PdaIndex,
+  /** 새 위임 키. 해지는 authority 자신 */
+  new_position_authority: Pubkey,
+});
+export type PhoenixDelegatePrepareRequest = z.infer<typeof PhoenixDelegatePrepareRequest>;
+export const PhoenixDelegatePrepareResponse = z.strictObject({ flow_id: z.string().regex(/^pdl_[A-Za-z0-9]{1,40}$/), recent_blockhash: Blockhash });
+export type PhoenixDelegatePrepareResponse = z.infer<typeof PhoenixDelegatePrepareResponse>;
+export const PhoenixDelegateSubmitRequest = z.strictObject({ flow_id: z.string().regex(/^pdl_[A-Za-z0-9]{1,40}$/), transaction: TxBase64 });
+export type PhoenixDelegateSubmitRequest = z.infer<typeof PhoenixDelegateSubmitRequest>;
+
+/**
+ * PC 위임 화면 API(기기 토큰 없음, 1회용 코드가 인증). 코드로 할 수 있는 일은 폰 금고가 정한 위임 설정·해지 하나에
+ * 메인 지갑 서명을 붙여 보내는 것뿐이다(메시지는 서버가 다시 만들어 비교하고, 지갑 서명 없이는 아무것도 바뀌지 않는다).
+ */
+export const PHOENIX_HANDOFF_API = {
+  view: (code: string) => `/vault/phoenix-pc/${encodeURIComponent(code)}`,
+  prepare: (code: string) => `/vault/phoenix-pc/${encodeURIComponent(code)}/prepare`,
+  submit: (code: string) => `/vault/phoenix-pc/${encodeURIComponent(code)}/submit`,
+} as const;
+
+/** 1회용 코드: 32바이트 무작위 base64url */
+export const PhoenixHandoffCode = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+
+/** 코드 발급 1단계: 위임 내용(PhoenixDelegatePrepareRequest와 같은 모양) */
+export const PhoenixHandoffOptionsRequest = PhoenixDelegatePrepareRequest;
+export type PhoenixHandoffOptionsRequest = PhoenixDelegatePrepareRequest;
+/** nonce: 서버가 고른 32바이트 무작위(base64url). challenge = phoenixHandoffChallenge(nonce, 위임 내용) */
+export const PhoenixHandoffOptionsResponse = z.strictObject({
+  flow_id: AccountFlowId,
+  options: AccountOptionsResponse.shape.options,
+  nonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+});
+export type PhoenixHandoffOptionsResponse = z.infer<typeof PhoenixHandoffOptionsResponse>;
+/** 코드 발급 2단계: 패스키 assertion */
+export const PhoenixHandoffVerifyRequest = z.strictObject({ flow_id: AccountFlowId, response: AuthenticationResponseBody });
+export type PhoenixHandoffVerifyRequest = z.infer<typeof PhoenixHandoffVerifyRequest>;
+
+export const PHOENIX_HANDOFF_CHALLENGE_DOMAIN = "elysia-aid/phoenix-handoff/v1";
+
+/**
+ * 위임 내용을 묶은 패스키 challenge(base64url SHA-256).
+ * 입력: 도메인 문자열, 서버 nonce, 메인 지갑, 트레이더 계정 주소, 계정(portfolio) 번호, 새 위임 키.
+ * 서버는 flow에 이 값을 두고 assertion을 검증하고, 금고는 패스키를 부르기 전에 자기 위임 내용으로 다시 계산해 서버가 준 challenge와 같은지 본다
+ * (서버가 다른 위임 내용에 사용자 서명을 받아 가지 못하게).
+ */
+export async function phoenixHandoffChallenge(nonce: string, c: PhoenixHandoffOptionsRequest, subtle: SubtleCrypto = globalThis.crypto.subtle): Promise<string> {
+  const content = PhoenixHandoffOptionsRequest.parse(c);
+  const traderAccount = phoenixTraderAccount(content.authority, content.trader_pda_index);
+  const input = new TextEncoder().encode(
+    JSON.stringify([PHOENIX_HANDOFF_CHALLENGE_DOMAIN, nonce, content.authority, traderAccount, content.trader_pda_index, content.new_position_authority]),
+  );
+  const digest = new Uint8Array(await subtle.digest("SHA-256", input));
+  return bytesToBase64(digest).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+export const PhoenixHandoffResponse = z.strictObject({ code: PhoenixHandoffCode, expires_at: z.string() });
+export type PhoenixHandoffResponse = z.infer<typeof PhoenixHandoffResponse>;
+export const PhoenixHandoffView = z.strictObject({
+  kind: z.enum(["delegate", "revoke"]),
+  authority: Pubkey,
+  trader_pda_index: PdaIndex,
+  new_position_authority: Pubkey,
+  expires_at: z.string(),
+});
+export type PhoenixHandoffView = z.infer<typeof PhoenixHandoffView>;
+export const PhoenixHandoffPrepareResponse = z.strictObject({ recent_blockhash: Blockhash });
+export type PhoenixHandoffPrepareResponse = z.infer<typeof PhoenixHandoffPrepareResponse>;
+export const PhoenixHandoffSubmitRequest = z.strictObject({ transaction: TxBase64 });
+export type PhoenixHandoffSubmitRequest = z.infer<typeof PhoenixHandoffSubmitRequest>;
+
+export const PhoenixSendResponse = z.strictObject({
+  status: z.enum(["sent", "rejected_by_server", "exchange_error"]),
+  tx_signature: z.string().max(100).optional(),
+  detail: z.string().max(500).optional(),
+});
+export type PhoenixSendResponse = z.infer<typeof PhoenixSendResponse>;
+
+export const PhoenixPendingResponse = z.strictObject({ approvals: z.array(PhoenixOrderApproval).max(20) });
+export type PhoenixPendingResponse = z.infer<typeof PhoenixPendingResponse>;
+
+export const PhoenixOrderContextResponse = z.strictObject({
+  recent_blockhash: Blockhash,
+  slot: Slot,
+  trader_account: AccountBase64.nullable(),
+});
+export type PhoenixOrderContextResponse = z.infer<typeof PhoenixOrderContextResponse>;
+
+export const PhoenixOrderSubmitRequest = z.strictObject({ approval_id: ApprovalId, transaction: TxBase64 });
+export type PhoenixOrderSubmitRequest = z.infer<typeof PhoenixOrderSubmitRequest>;
+
+export const PhoenixRejectRequest = z.strictObject({
+  reason: z.enum(["user_rejected", "limit_exceeded", "invalid_request", "probe_failed"]),
+  detail: z.string().max(200).optional(),
+});
+export type PhoenixRejectRequest = z.infer<typeof PhoenixRejectRequest>;

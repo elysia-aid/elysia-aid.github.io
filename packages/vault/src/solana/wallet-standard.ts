@@ -1,4 +1,7 @@
-import { base58Encode, verifyPacificaSignature } from "@elysia-aid/shared";
+import { base58Encode } from "@elysia-aid/shared";
+import type { MainWallet, MainWalletConnector } from "./main-wallet.js";
+
+export type { MainWallet, MainWalletConnector } from "./main-wallet.js";
 
 /**
  * 사용자 메인 솔라나 지갑 연결(이슈 #84, 사용자 결정 2026-12-06 1번: 이번에는 Wallet Standard만).
@@ -6,28 +9,11 @@ import { base58Encode, verifyPacificaSignature } from "@elysia-aid/shared";
  * - 메인 지갑 개인키는 금고에 두지 않는다(규칙 5). 금고는 지갑에 "이 바이트에 서명해 달라"고 요청만 한다.
  * - 외부 스크립트·라이브러리 없이 Wallet Standard 이벤트 규약만 구현한다(규칙 7, CSP 유지).
  *   https://github.com/wallet-standard/wallet-standard (app-ready / register-wallet 이벤트, standard:connect, solana:signMessage)
- * - 연결 방식은 MainWalletConnector 인터페이스로 나눈다. 폰 홈 화면 PWA에서 쓸 연결(Phantom 딥링크, Solana Mobile Wallet Adapter)은
- *   후속 이슈다: 같은 인터페이스를 구현하면 화면·흐름을 바꾸지 않고 붙일 수 있다.
+ * - 연결 방식은 MainWalletConnector 인터페이스(main-wallet.ts, 계약 문서 포함)로 나눈다. 폰 지갑 앱 연결(Phantom 딥링크)은
+ *   #104에서 같은 인터페이스를 구현한다: 화면·흐름을 바꾸지 않고 붙일 수 있다.
  * - 지갑 객체는 확장 프로그램이 넣은 값이라 믿지 않는다: 모양을 검사하고, 지갑 이름은 textContent로만 보여 주고, 아이콘은 그리지 않는다.
- *   지갑이 돌려준 서명은 금고가 계정 공개키로 다시 검증한다(signMainWalletMessage).
+ *   지갑이 돌려준 서명은 금고가 계정 공개키로 다시 검증한다(main-wallet.ts).
  */
-
-/** 연결된 메인 지갑 계정 */
-export interface MainWallet {
-  /** 지갑 이름(표시용, 믿지 않는 값) */
-  readonly walletName: string;
-  /** 계정 주소(base58) = Pacifica 계정 */
-  readonly address: string;
-  /** 지갑에 바이트 서명을 요청한다. 돌려받은 값은 검증 전이다(signMainWalletMessage가 검증한다) */
-  signMessage(message: Uint8Array): Promise<{ signedMessage: Uint8Array; signature: Uint8Array }>;
-}
-
-/** 지갑 연결 수단 하나(Wallet Standard 지갑 하나, 나중에는 딥링크 등) */
-export interface MainWalletConnector {
-  readonly kind: "wallet-standard";
-  readonly name: string;
-  connect(): Promise<MainWallet>;
-}
 
 // ── Wallet Standard 규약(필요한 부분만) ─────────────────────────────
 
@@ -53,6 +39,12 @@ const APP_READY = "wallet-standard:app-ready";
 const REGISTER_WALLET = "wallet-standard:register-wallet";
 const CONNECT = "standard:connect";
 const SIGN_MESSAGE = "solana:signMessage";
+const SIGN_TRANSACTION = "solana:signTransaction";
+const SOLANA_MAINNET = "solana:mainnet";
+
+interface SignTransactionFeature {
+  signTransaction(...inputs: { account: StdAccount; transaction: Uint8Array; chain?: string }[]): Promise<readonly { signedTransaction: Uint8Array }[]>;
+}
 
 function isObj(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object";
@@ -90,6 +82,8 @@ function connectorFor(w: StdWallet): MainWalletConnector {
       const account = (isObj(res) && Array.isArray(res.accounts) ? res.accounts : []).find(usableAccount);
       if (!account) throw new Error("지갑이 메시지 서명을 할 수 있는 솔라나 계정을 주지 않았습니다.");
       const address = account.address;
+      const txFeature = (w.features as Record<string, unknown>)[SIGN_TRANSACTION];
+      const canSignTx = isObj(txFeature) && typeof txFeature.signTransaction === "function" && (account.features === undefined || account.features.includes(SIGN_TRANSACTION));
       return {
         walletName: name,
         address,
@@ -99,6 +93,16 @@ function connectorFor(w: StdWallet): MainWalletConnector {
           if (!isObj(first) || !(first.signedMessage instanceof Uint8Array) || !(first.signature instanceof Uint8Array)) throw new Error("지갑의 서명 응답 모양이 올바르지 않습니다.");
           return { signedMessage: first.signedMessage, signature: first.signature };
         },
+        ...(canSignTx
+          ? {
+              async signTransaction(transaction: Uint8Array) {
+                const out = await (txFeature as unknown as SignTransactionFeature).signTransaction({ account, transaction, chain: SOLANA_MAINNET });
+                const first = Array.isArray(out) ? out[0] : undefined;
+                if (!isObj(first) || !(first.signedTransaction instanceof Uint8Array)) throw new Error("지갑의 트랜잭션 서명 응답 모양이 올바르지 않습니다.");
+                return first.signedTransaction;
+              },
+            }
+          : {}),
       };
     },
   };
@@ -156,17 +160,5 @@ export function discoverWalletStandard(win: Window, onChange: (connectors: MainW
   };
 }
 
-/**
- * 메인 지갑으로 문자열(UTF-8)에 서명하고, 금고가 결과를 검증한다(규칙 3: 금고가 만든 바이트에만 서명).
- * - 지갑이 돌려준 signedMessage는 보낸 바이트와 정확히 같아야 한다(접두어를 붙이거나 바꾼 메시지는 받지 않는다).
- * - 서명은 계정 공개키로 Ed25519 검증한다. 돌려주는 값은 base58 서명이다.
- */
-export async function signMainWalletMessage(wallet: MainWallet, message: string): Promise<string> {
-  const bytes = new TextEncoder().encode(message);
-  const { signedMessage, signature } = await wallet.signMessage(bytes.slice());
-  if (signedMessage.length !== bytes.length || signedMessage.some((b, i) => b !== bytes[i])) throw new Error("지갑이 다른 메시지에 서명했습니다. 이 서명은 쓰지 않습니다.");
-  if (signature.length !== 64) throw new Error("지갑 서명 길이가 올바르지 않습니다.");
-  const sig = base58Encode(signature);
-  if (!(await verifyPacificaSignature(wallet.address, message, sig))) throw new Error("지갑 서명이 계정 공개키로 검증되지 않습니다. 이 서명은 쓰지 않습니다.");
-  return sig;
-}
+// 서명 검증은 연결 방식과 상관없이 main-wallet.ts에 있다(기존 import 경로 유지용 재내보내기)
+export { signMainWalletMessage, signMainWalletTransaction, walletTransactionRequest, walletTransactionSignature } from "./main-wallet.js";

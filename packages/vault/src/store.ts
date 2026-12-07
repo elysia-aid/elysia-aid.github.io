@@ -1,4 +1,6 @@
 import { VaultRecord } from "./envelope.js";
+import type { SealedPhoenixKey } from "./phoenix/sealed-key.js";
+import { isStoredPhantomSession, type StoredPhantomSession } from "./solana/phantom-session.js";
 
 /** IndexedDB에 금고 레코드 1개를 둔다(기기별 금고, 서버에는 암호문도 두지 않음 — D3). */
 const DB_NAME = "aid-vault";
@@ -163,6 +165,290 @@ export async function loadPacificaAgentKey(dbName?: string): Promise<StoredPacif
 
 export async function deletePacificaAgentKey(dbName?: string): Promise<void> {
   await tx("readwrite", (s) => s.delete(PACIFICA_AGENT_KEY), dbName);
+}
+
+/**
+ * Phoenix 위임 키(position authority, 이슈 #100). 메인넷 소액 수동 주문 전용이다.
+ * 개인키는 **금고 패스키 봉투 안에만** 있다(phoenix/sealed-key.ts, 운영 결정 2026-12-07): 여기에는 암호문(sealed)과 공개 정보만 둔다.
+ * Pacifica agent 키(테스트넷, 봉투 밖 추출 불가 키)와 다른 칸·다른 방식이다.
+ * 이 키로 서명하는 것은 금고가 스스로 만든 Phoenix IOC 주문뿐이고(shared buildPhoenixOrderMessage), 주문마다 생체 인증으로 풀어서 한다.
+ */
+const PHOENIX_DELEGATE_KEY = "phoenix_delegate_key";
+export interface StoredPhoenixDelegateKey {
+  id: string;
+  /** 패스키 봉투로 봉인한 개인키 */
+  sealed: SealedPhoenixKey;
+  /** 공개키(base58) = Phoenix position authority */
+  publicKey: string;
+  /** 메인 지갑(트레이더 계정 주인, base58) */
+  authority: string;
+  /** 이 상품 전용 트레이더 계정 번호(pda index) */
+  trader_pda_index: number;
+  network: "mainnet";
+  created_at: string;
+}
+
+const B64U = /^[A-Za-z0-9_-]+$/;
+function isSealedPhoenixKey(s: unknown): s is SealedPhoenixKey {
+  if (!s || typeof s !== "object") return false;
+  const o = s as Record<string, unknown>;
+  return o.v === 1 && typeof o.iv === "string" && B64U.test(o.iv) && typeof o.ct === "string" && B64U.test(o.ct) && typeof o.credential_id === "string" && B64U.test(o.credential_id);
+}
+
+export async function savePhoenixDelegateKey(k: StoredPhoenixDelegateKey, dbName?: string): Promise<void> {
+  // 개인키 CryptoKey(봉투 밖 키)는 저장하지 않는다
+  if ("privateKey" in k || !isSealedPhoenixKey(k.sealed)) throw new Error("위임 키는 패스키 봉투로 봉인한 형태로만 저장합니다.");
+  if (k.network !== "mainnet") throw new Error("Phoenix 위임 키 칸이 올바르지 않습니다.");
+  await tx("readwrite", (s) => s.put(k, PHOENIX_DELEGATE_KEY), dbName);
+}
+
+/** 봉인된 형태만 읽는다. 예전 형태(봉투 밖 추출 불가 키)는 없는 것으로 본다(새로 만들어 다시 위임한다) */
+export async function loadPhoenixDelegateKey(dbName?: string): Promise<StoredPhoenixDelegateKey | null> {
+  const raw = (await tx("readonly", (s) => s.get(PHOENIX_DELEGATE_KEY), dbName)) as Record<string, unknown> | undefined;
+  return raw &&
+    !("privateKey" in raw) &&
+    isSealedPhoenixKey(raw.sealed) &&
+    typeof raw.id === "string" &&
+    typeof raw.publicKey === "string" &&
+    typeof raw.authority === "string" &&
+    Number.isInteger(raw.trader_pda_index) &&
+    raw.network === "mainnet"
+    ? (raw as unknown as StoredPhoenixDelegateKey)
+    : null;
+}
+
+export async function deletePhoenixDelegateKey(dbName?: string): Promise<void> {
+  await tx("readwrite", (s) => s.delete(PHOENIX_DELEGATE_KEY), dbName);
+}
+
+/**
+ * 금고가 서명한 Phoenix 주문 기록(하루 상한을 서버와 따로 금고가 센다, #100). 키가 아니라 DEVICE_STORE에 둔다.
+ * 승인 ID별로 한 번만 센다. 30일 지난 기록은 지운다.
+ */
+const PHOENIX_LEDGER = "phoenix_ledger";
+export interface PhoenixLedgerEntry {
+  approval_id: string;
+  /** UTC 날짜 YYYY-MM-DD */
+  day: string;
+  /** 명목가(마이크로 USDC, 10진수 문자열) */
+  notional_micro: string;
+}
+
+export async function loadPhoenixLedger(dbName?: string): Promise<PhoenixLedgerEntry[]> {
+  const raw = (await tx("readonly", (s) => s.get(PHOENIX_LEDGER), dbName, DEVICE_STORE)) as unknown;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (e): e is PhoenixLedgerEntry =>
+      !!e && typeof e === "object" && typeof e.approval_id === "string" && /^\d{4}-\d{2}-\d{2}$/.test(e.day) && typeof e.notional_micro === "string" && /^\d{1,20}$/.test(e.notional_micro),
+  );
+}
+
+export async function addPhoenixLedgerEntry(e: PhoenixLedgerEntry, today: string, dbName?: string): Promise<void> {
+  const cutoff = new Date(Date.parse(`${today}T00:00:00Z`) - 30 * 86_400_000).toISOString().slice(0, 10);
+  const list = (await loadPhoenixLedger(dbName)).filter((x) => x.day >= cutoff && x.approval_id !== e.approval_id);
+  list.push(e);
+  await tx("readwrite", (s) => s.put(list, PHOENIX_LEDGER), dbName, DEVICE_STORE);
+}
+
+/**
+ * Phantom 딥링크 세션(이슈 #104). 딥링크 암호화용 X25519 비밀키와 Phantom session은 패스키 봉투 안에만 있다(solana/phantom-session.ts).
+ * 키에 준하는 값이라 STORE에 둔다(금고를 지우면 함께 지워진다). 한 번에 하나만 둔다.
+ */
+const PHANTOM_SESSION = "phantom_session";
+
+export async function savePhantomSession(s: StoredPhantomSession, dbName?: string): Promise<void> {
+  if (!isStoredPhantomSession(s) || "dapp_secret_key" in s) throw new Error("Phantom 세션은 패스키 봉투로 봉인한 형태로만 저장합니다.");
+  await tx("readwrite", (st) => st.put(s, PHANTOM_SESSION), dbName);
+}
+
+export async function loadPhantomSession(dbName?: string): Promise<StoredPhantomSession | null> {
+  const raw = (await tx("readonly", (s) => s.get(PHANTOM_SESSION), dbName)) as unknown;
+  return isStoredPhantomSession(raw) ? raw : null;
+}
+
+export async function deletePhantomSession(dbName?: string): Promise<void> {
+  await tx("readwrite", (s) => s.delete(PHANTOM_SESSION), dbName);
+}
+
+/**
+ * Phantom에 보내 놓고 응답을 기다리는 요청(이슈 #104). 페이지를 떠났다 돌아와도 이어 가려고 DEVICE_STORE에 둔다.
+ * 비밀값은 없다(트랜잭션을 다시 만들 공개 값, 위임 키 서명, 요청 nonce). 한 번에 하나만 두고, 처리하면 지운다.
+ */
+const PHANTOM_PENDING = "phantom_pending";
+
+export type PhantomPendingPurpose =
+  | { kind: "connect" }
+  | { kind: "disconnect" }
+  | {
+      kind: "phoenix-delegate";
+      plan_kind: "delegate" | "revoke";
+      flow_id: string;
+      authority: string;
+      trader_pda_index: number;
+      new_position_authority: string;
+      recent_blockhash: string;
+    }
+  | {
+      kind: "phoenix-order";
+      /** 서버가 준 승인 요청 원본(돌아와서 금고가 트랜잭션을 다시 만든다) */
+      approval: unknown;
+      recent_blockhash: string;
+      slot: string;
+      /** 금고 위임 키 서명(base64). 메인 지갑 서명 없이는 쓸 수 없다 */
+      delegate_signature: string;
+    };
+
+export interface PhantomPendingRequest {
+  /** 요청 ID(redirect_link 쿼리·서버 중계 열쇠) */
+  id: string;
+  method: "connect" | "signTransaction" | "disconnect";
+  /** 이 요청을 보낸 Phantom 세션 id */
+  session_id: string;
+  /** 금고가 이 요청에 쓴 nonce(base58). connect는 null */
+  request_nonce: string | null;
+  /** 서버 중계에 등록했는지(iPhone 홈 화면 앱에서 Safari로 돌아오는 경우 받는다) */
+  relayed: boolean;
+  created_at: string;
+  expires_at: string;
+  purpose: PhantomPendingPurpose;
+  /** 받았지만 아직 쓰지 않은 응답(검사 전, 암호문). 사용자 결정 (다): 검사에서 떨어진 응답은 버리고 요청은 남긴다 */
+  candidates?: unknown[];
+}
+
+export async function savePhantomPending(p: PhantomPendingRequest, dbName?: string): Promise<void> {
+  await tx("readwrite", (s) => s.put(p, PHANTOM_PENDING), dbName, DEVICE_STORE);
+}
+
+export async function loadPhantomPending(dbName?: string): Promise<PhantomPendingRequest | null> {
+  const raw = (await tx("readonly", (s) => s.get(PHANTOM_PENDING), dbName, DEVICE_STORE)) as PhantomPendingRequest | undefined;
+  return raw && typeof raw.id === "string" && typeof raw.method === "string" && typeof raw.session_id === "string" && raw.purpose && typeof raw.purpose.kind === "string" ? raw : null;
+}
+
+export async function deletePhantomPending(dbName?: string): Promise<void> {
+  await tx("readwrite", (s) => s.delete(PHANTOM_PENDING), dbName, DEVICE_STORE);
+}
+
+/**
+ * 기다리는 요청을 1회만 가져간다: 한 readwrite 트랜잭션 안에서 id가 같을 때만 지우고 true. 다른 탭이 먼저 가져갔거나
+ * 다른 요청이면 false(같은 저장소를 쓰는 두 탭이 같은 응답을 둘 다 쓰지 못하게)
+ */
+export async function claimPhantomPending(id: string, dbName?: string): Promise<boolean> {
+  return deviceUpdate(dbName, [PHANTOM_PENDING], ([cur], s) => {
+    if (!isPendingWithId(cur, id)) return false;
+    s.delete(PHANTOM_PENDING);
+    return true;
+  });
+}
+
+/**
+ * 한 DEVICE_STORE readwrite 트랜잭션 안에서 keys를 차례로 읽고 fn을 부른다. fn이 같은 트랜잭션에서 쓰고 지우므로
+ * 다른 탭의 가져가기·만료 처리와 섞이지 않는다(읽고 쓰는 사이에 다른 트랜잭션이 끼지 않는다).
+ */
+async function deviceUpdate<T>(dbName: string | undefined, keys: string[], fn: (values: unknown[], s: IDBObjectStore) => T): Promise<T> {
+  const db = await openDb(dbName);
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const t = db.transaction(DEVICE_STORE, "readwrite");
+      const s = t.objectStore(DEVICE_STORE);
+      const values: unknown[] = [];
+      let out: T;
+      const next = (i: number) => {
+        if (i === keys.length) {
+          try {
+            out = fn(values, s);
+          } catch (e) {
+            t.abort();
+            reject(e);
+          }
+          return;
+        }
+        const g = s.get(keys[i]!);
+        g.onsuccess = () => {
+          values.push(g.result);
+          next(i + 1);
+        };
+      };
+      next(0);
+      t.oncomplete = () => resolve(out);
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(t.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+function isPendingWithId(v: unknown, id: string): v is PhantomPendingRequest {
+  return !!v && typeof v === "object" && (v as { id?: unknown }).id === id;
+}
+
+/** 기다리는 요청에 모아 둘 수 있는 받은 응답 수(서버 맡기기 상한 5 + 바로 돌아온 1) */
+export const PHANTOM_MAX_CANDIDATES = 6;
+
+/**
+ * 받은 응답(아직 검사 전)을 기다리는 요청에 붙여 둔다(사용자 결정 (다) 2026-12-07). 서버 중계는 받으면 지우므로,
+ * 마무리 전에 앱이 꺼져도 다시 시도할 수 있게 금고에 둔다. 같은 값은 한 번만, 최대 PHANTOM_MAX_CANDIDATES개(오래된 것부터 버림).
+ * 요청이 없거나 다른 요청이면 아무것도 하지 않고 null, 아니면 붙인 뒤의 요청.
+ */
+export async function addPhantomCandidates(id: string, add: readonly unknown[], dbName?: string): Promise<PhantomPendingRequest | null> {
+  return deviceUpdate(dbName, [PHANTOM_PENDING], ([cur], s) => {
+    if (!isPendingWithId(cur, id)) return null;
+    const list = [...(cur.candidates ?? [])];
+    for (const c of add) if (!list.some((x) => JSON.stringify(x) === JSON.stringify(c))) list.push(c);
+    const next: PhantomPendingRequest = { ...cur, candidates: list.slice(-PHANTOM_MAX_CANDIDATES) };
+    s.put(next, PHANTOM_PENDING);
+    return next;
+  });
+}
+
+/** 검사에서 떨어진 응답을 기다리는 요청에서 뺀다(요청은 남긴다). 요청이 없거나 다른 요청이면 아무것도 하지 않는다 */
+export async function dropPhantomCandidates(id: string, drop: readonly unknown[], dbName?: string): Promise<void> {
+  await deviceUpdate(dbName, [PHANTOM_PENDING], ([cur], s) => {
+    if (!isPendingWithId(cur, id)) return;
+    const gone = new Set(drop.map((x) => JSON.stringify(x)));
+    s.put({ ...cur, candidates: (cur.candidates ?? []).filter((x) => !gone.has(JSON.stringify(x))) }, PHANTOM_PENDING);
+  });
+}
+
+/**
+ * 만료된 기다리는 요청을 지운다. 주문 요청이면 예약한 하루 사용량도 같은 트랜잭션에서 돌려준다
+ * (사용자 결정 2026-12-07: "요청이 만료되면 예약한 하루 사용량을 돌려주세요").
+ * 기록은 지우지 않고 금액만 0으로 둔다: 같은 승인 ID에 다시 서명하지 않는다는 1회 가드(flow.ts "이미 서명을 시도했습니다")는 남긴다(막는 쪽).
+ * 금고는 기다리는 요청을 가져간(claim) 뒤에만 주문을 보내므로, 요청이 남아 있는 동안 그 주문은 보낸 적이 없다.
+ * 또 만료(10분)는 주문 트랜잭션의 체인 유효 시간(약 1분)보다 길어, Phantom이 서명한 트랜잭션은 이미 체인에 들어갈 수 없다.
+ * 만료되지 않았거나 다른 요청이면 아무것도 하지 않는다. 돌려준 승인 ID(주문이 아니면 null)와 지웠는지를 돌려준다.
+ */
+export async function expirePhantomPending(id: string, now: number, dbName?: string): Promise<{ expired: boolean; refunded: string | null }> {
+  return deviceUpdate(dbName, [PHANTOM_PENDING, PHOENIX_LEDGER], ([cur, ledger], s) => {
+    if (!isPendingWithId(cur, id) || !(Date.parse(cur.expires_at) <= now)) return { expired: false, refunded: null };
+    s.delete(PHANTOM_PENDING);
+    const p = cur.purpose;
+    const approvalId = p.kind === "phoenix-order" && p.approval && typeof p.approval === "object" ? (p.approval as { approval_id?: unknown }).approval_id : undefined;
+    if (typeof approvalId !== "string" || !Array.isArray(ledger)) return { expired: true, refunded: null };
+    let refunded = false;
+    const next = ledger.map((e) => {
+      if (!(e && typeof e === "object" && (e as { approval_id?: unknown }).approval_id === approvalId)) return e;
+      if ((e as { notional_micro?: unknown }).notional_micro !== "0") refunded = true;
+      return { ...(e as object), notional_micro: "0" };
+    });
+    if (!refunded) return { expired: true, refunded: null };
+    s.put(next, PHOENIX_LEDGER);
+    return { expired: true, refunded: approvalId };
+  });
+}
+
+/** 이미 받은 Phantom 응답 nonce(최근 50개). 같은 응답을 다시 넣는 것을 막는다 */
+const PHANTOM_SEEN_NONCES = "phantom_seen_nonces";
+
+export async function loadPhantomSeenNonces(dbName?: string): Promise<string[]> {
+  const raw = (await tx("readonly", (s) => s.get(PHANTOM_SEEN_NONCES), dbName, DEVICE_STORE)) as unknown;
+  return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : [];
+}
+
+export async function addPhantomSeenNonce(nonce: string, dbName?: string): Promise<void> {
+  const list = (await loadPhantomSeenNonces(dbName)).filter((x) => x !== nonce);
+  list.push(nonce);
+  await tx("readwrite", (s) => s.put(list.slice(-50), PHANTOM_SEEN_NONCES), dbName, DEVICE_STORE);
 }
 
 export async function requestPersist(): Promise<boolean | null> {

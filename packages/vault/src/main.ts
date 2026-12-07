@@ -26,12 +26,34 @@ import { refuseIfFramed } from "./frame-guard.js";
 import { renderPacificaAgent } from "./ui/pacifica-agent.js";
 import { renderConsent } from "./ui/consent.js";
 import { pacificaAgentAvailable } from "./pacifica/agent-flow.js";
+import { phoenixPendingCard, renderPhoenix } from "./ui/phoenix.js";
+import { HttpPhoenixApi, HttpPhoenixHandoffApi } from "./phoenix/api.js";
+import { renderPhoenixPc } from "./ui/phoenix-pc.js";
+import { parseHandoffHash } from "./phoenix/flow.js";
+import { PHANTOM_REQUEST_PARAM, readPhantomRedirect } from "./solana/phantom-deeplink.js";
+import { HttpPhantomRelayApi } from "./solana/phantom-relay-api.js";
+import { phantomPendingCard, phantomRedirectRoute, renderPhantomRelayDrop, renderPhantomReturn } from "./ui/phantom-return.js";
+import { loadPhantomPending } from "./store.js";
 
 const app = document.getElementById("app")!;
 let record: VaultRecord | null = null;
 /** 서버 모드에서만 쓴다: 기기 토큰(페어링으로 받음) */
 let device: DeviceLink | null = null;
 const api = createApi(() => device);
+/** Phoenix 수동 주문 API(#100). 서버 모드에서만 쓴다 */
+const phoenixApi = new HttpPhoenixApi(__SERVER_ORIGIN__, () => device?.token ?? null);
+/** Phantom 응답 중계(#104). 서버 모드에서만 쓴다 */
+const phantomRelay = new HttpPhantomRelayApi(__SERVER_ORIGIN__, () => device?.token ?? null);
+
+/**
+ * Phantom이 돌려보낸 주소(?phantom_req=…&nonce=…&data=…)는 앱을 열 때 한 번만 읽고 주소에서 지운다(기록·다시 열기에 남지 않게).
+ * 이 저장소에 같은 요청이 있으면 그 응답으로 마무리하고, 없으면(iPhone에서 홈 화면 앱 대신 Safari로 열림) 풀지 않고 서버 중계에 맡긴다.
+ */
+let phantomRedirect = readPhantomRedirect(location.search);
+/** Phantom에서 돌아왔는데 응답 모양·길이가 맞지 않아 읽지 못한 경우: 조용히 넘기지 않고 알린다 */
+let phantomUnreadable = !phantomRedirect && new URLSearchParams(location.search).has(PHANTOM_REQUEST_PARAM);
+if (new URLSearchParams(location.search).has(PHANTOM_REQUEST_PARAM)) history.replaceState(null, "", `${location.pathname}${location.hash}`);
+let phantomDirect: ReturnType<typeof readPhantomRedirect> = null;
 
 function go(route: string): void {
   if (location.hash === route) void render();
@@ -63,11 +85,36 @@ function resyncPushOnNewToken(): void {
 async function render(): Promise<void> {
   // 진단 화면은 금고·서버 상태와 무관하게 열린다(로그인 없이, 레코드 읽기 오류에도).
   if (location.hash === "#/diag-key") return renderDiagKey(app);
+  if (phantomRedirect && SERVER_MODE()) {
+    const r = phantomRedirect;
+    phantomRedirect = null;
+    const pending = await loadPhantomPending().catch(() => null);
+    if (phantomRedirectRoute(r.requestId, pending) === "relay") return renderPhantomRelayDrop(app, r.requestId, r.params, __SERVER_ORIGIN__);
+    phantomDirect = r;
+    history.replaceState(null, "", `${location.pathname}#/phantom-return`);
+  }
+  if (phantomUnreadable && SERVER_MODE()) {
+    phantomUnreadable = false;
+    return mount(
+      app,
+      h("h1", {}, "Phantom 응답"),
+      h("div", { class: "card", id: "phantom-unreadable" },
+        h("p", {}, "Phantom이 돌려준 값을 읽지 못했습니다(형식이 다르거나 너무 깁니다). 아무것도 서명·전송하지 않았습니다."),
+        h("p", { class: "muted small" }, "기다리는 요청은 그대로 남아 있습니다. Phantom에서 다시 서명해 돌아오거나, 위임·연결 요청이면 금고 앱에서 그 요청을 버리고 처음부터 다시 하세요. 주문 요청은 버릴 수 없고, 10분 뒤 정리되면서 예약했던 하루 사용량을 돌려줍니다."),
+        h("button", { onclick: () => go("#/") }, "홈으로")),
+    );
+  }
   // 미리보기(예시 데이터): 금고 레코드·기기 토큰·서버 환경을 읽기 전에 보낸다(저장·서버 호출 없음, ui/preview.ts)
   if (/^#\/preview(\/|$)/.test(location.hash)) return renderPreview(app, location.hash, go);
   // AI 커넥터 연결 동의(#93): 금고 레코드·기기 연결과 무관하게 연다(PC 브라우저처럼 금고가 없는 곳, 레코드 읽기 오류에도)
   const consent = location.hash.match(/^#\/consent\/([A-Za-z0-9_-]{43})$/);
   if (consent && SERVER_MODE()) return renderConsent(app, consent[1]!);
+  // PC에서 Phoenix 위임하기(#100, 사용자 결정 2026-12-07): 폰 금고가 준 1회용 주소. 금고 레코드·기기 연결 없이 연다
+  if (location.hash.startsWith("#/phoenix-pc/") && SERVER_MODE()) {
+    const pcLink = parseHandoffHash(location.hash);
+    if (!pcLink) return mount(app, h("section", { class: "card" }, h("p", { class: "bad" }, "주소가 올바르지 않습니다. 폰 금고가 보여 준 주소를 끝까지 그대로 여세요.")));
+    return renderPhoenixPc(app, pcLink.code, pcLink.expected, new HttpPhoenixHandoffApi(__SERVER_ORIGIN__));
+  }
   try {
     record = await loadRecord();
     device = SERVER_MODE() ? await loadDevice() : null;
@@ -104,6 +151,21 @@ async function render(): Promise<void> {
 
   // Pacifica agent 키(테스트넷, #84): 개발·테스트 모드에서만 연다(화면 안에서도 다시 확인)
   if (route === "#/pacifica-agent" && pacificaAgentAvailable()) return renderPacificaAgent(app, go, record);
+  // Phoenix 메인넷 소액 수동 거래(#100): 서버에 연결된 기기에서만. 열림 여부는 화면이 서버에 묻는다
+  if (route === "#/phoenix" && SERVER_MODE() && device) return renderPhoenix(app, go, record, phoenixApi, { phantom: { relay: phantomRelay } });
+  // Phantom에서 돌아온 응답 마무리(#104): 바로 돌아온 응답(phantomDirect) 또는 서버 중계에서 받는다
+  if (route === "#/phantom-return" && SERVER_MODE() && device) {
+    const direct = phantomDirect;
+    phantomDirect = null;
+    return renderPhantomReturn(app, go, record, phoenixApi, phantomRelay, direct);
+  }
+  // 바로 돌아온 응답이 있는데 이 기기가 서버에 연결돼 있지 않으면 조용히 버리지 않고 알린다
+  if (route === "#/phantom-return" && phantomDirect) {
+    phantomDirect = null;
+    return mount(app, h("section", { class: "card", id: "phantom-no-device" },
+      h("p", { class: "bad" }, "이 기기가 서버에 연결돼 있지 않아 Phantom 응답을 마무리할 수 없습니다. 아무것도 서명·전송하지 않았습니다."),
+      h("button", { onclick: () => go("#/") }, "홈으로")));
+  }
 
   const m = route.match(/^#\/approval\/(.+)$/);
   if (m) return renderApproval(app, decodeURIComponent(m[1]!), record, api, go);
@@ -124,6 +186,8 @@ async function render(): Promise<void> {
         })
       : await pendingCard(api, go),
     SERVER_MODE() && device && (await readinessCard(api, go, () => void render())),
+    SERVER_MODE() && device && (await phoenixPendingCard(phoenixApi, go)),
+    SERVER_MODE() && device && (await phantomPendingCard(go)),
     api instanceof DemoVaultApi && demoCard(api, () => void render(), record.meta.exchange ?? "mexc"),
     vaultCheckCard(record),
     buildFooter(),
