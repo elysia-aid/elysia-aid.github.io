@@ -835,7 +835,7 @@ export function startOnboarding(root: HTMLElement, done: () => void, mode: "new"
         server && octx ? h("h3", {}, "남은 일 2가지") : "",
         server && octx ? h("p", { class: "small" }, h("strong", {}, "1. 알림 켜기."), " 승인 요청이 오면 바로 알 수 있습니다.") : "",
         server && octx ? pushBox(octx.api) : "",
-        server && octx ? h("p", { class: "small" }, h("strong", {}, "2. AI 앱 연결."), " Claude 같은 AI 앱에 커넥터를 추가해야 AI가 요청을 보낼 수 있습니다. PC에서 합니다.") : "",
+        server && octx ? h("p", { class: "small" }, h("strong", {}, "2. AI 앱 연결."), " Claude 같은 AI 앱에 플러그인(elysia AID)을 추가해야 AI가 요청을 보낼 수 있습니다. PC에서 합니다.") : "",
         server && octx ? h("button", { onclick: () => (location.hash = "#/connect-ai") }, "AI 연결 방법 보기") : "",
         server && octx && !mock && !d.readKeyDone ? h("p", { class: "muted small" }, "1단계를 건너뛰었습니다: 설정 → \"잔고 보기 전용 키\"를 등록하면 AI가 잔고·출금 상태를 확인할 수 있습니다.") : "",
         h("button", { class: server && octx ? "secondary" : undefined, onclick: done }, server && octx ? "나중에 하기 (홈으로)" : "완료"),

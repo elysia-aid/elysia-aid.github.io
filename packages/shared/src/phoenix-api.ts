@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ApprovalId } from "./approval.js";
-import { PhoenixOrderApproval, phoenixTraderAccount } from "./phoenix.js";
+import { PHOENIX_TRADER_PDA_INDEX, PhoenixOrderApproval, phoenixTraderAccount } from "./phoenix.js";
 import { bytesToBase64, isSolanaPubkey } from "./solana-tx.js";
 import { AccountFlowId, AccountOptionsResponse, AuthenticationResponseBody } from "./vault-api.js";
 
@@ -31,7 +31,14 @@ export const PHOENIX_VAULT_API = {
 } as const;
 
 const Pubkey = z.string().refine(isSolanaPubkey, "solana public key");
-const PdaIndex = z.number().int().min(0).max(255);
+/** 서버 기록(예전에 만든 연결)을 읽을 때만 쓴다 */
+const AnyPdaIndex = z.number().int().min(0).max(255);
+/** 새 요청(탐침·위임·PC 위임)은 0번 계정만 받는다(#123, PHOENIX_TRADER_PDA_INDEX). 타입은 number로 두고 값만 막는다 */
+const PdaIndex = z
+  .number()
+  .int()
+  // 반환 타입을 적어 둔다(추론된 타입 술어로 타입이 0으로 좁아지지 않게)
+  .refine((v): boolean => v === PHOENIX_TRADER_PDA_INDEX, "Phoenix는 지금 지갑당 트레이더 계정 0번만 지원합니다");
 /** base64 트랜잭션(레거시 트랜잭션 최대 1232바이트 → base64 1644자) */
 const TxBase64 = z.string().min(4).max(1700).regex(/^[A-Za-z0-9+/]+={0,2}$/);
 /** 트레이더 계정 데이터 앞부분(서버가 256바이트까지만 보낸다) */
@@ -42,7 +49,8 @@ const Blockhash = Pubkey;
 export const PhoenixLink = z.strictObject({
   authority: Pubkey,
   delegate: Pubkey,
-  trader_pda_index: PdaIndex,
+  // 예전 기록(0이 아닌 번호)도 읽는다. 그 연결로는 주문 요청을 만들지 않는다(서버 create가 거부)
+  trader_pda_index: AnyPdaIndex,
   delegated_at: z.string(),
 });
 export type PhoenixLink = z.infer<typeof PhoenixLink>;

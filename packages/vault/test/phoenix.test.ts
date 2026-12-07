@@ -293,14 +293,14 @@ describe("main wallet transaction signing (#100)", () => {
 describe("Phoenix delegate key and order approval (#100)", () => {
   it("delegate key lives only inside the passkey envelope: stored sealed, opened non-extractable only with this vault's PRF", async () => {
     const { address } = await fakeTxWallet();
-    const k = await newPhoenixDelegateKey(address, 3, PRF, BINDING, new Date(NOW));
+    const k = await newPhoenixDelegateKey(address, 0, PRF, BINDING, new Date(NOW));
     // 저장 형태에 개인키 CryptoKey가 없다(봉투 밖에 두지 않음)
     expect("privateKey" in k).toBe(false);
     expect(k.sealed).toMatchObject({ v: 1, credential_id: BINDING.credential_id });
     const name = dbName();
     await savePhoenixDelegateKey(k, name);
     const loaded = (await loadPhoenixDelegateKey(name))!;
-    expect(loaded).toMatchObject({ publicKey: k.publicKey, authority: address, trader_pda_index: 3, network: "mainnet" });
+    expect(loaded).toMatchObject({ publicKey: k.publicKey, authority: address, trader_pda_index: 0, network: "mainnet" });
     // 같은 PRF로 풀면 추출 불가 서명 키이고, 저장된 공개키로 검증된다
     const opened = await openPhoenixPrivateKey(loaded, PRF, BINDING);
     expect(opened.extractable).toBe(false);
@@ -309,19 +309,37 @@ describe("Phoenix delegate key and order approval (#100)", () => {
     await expect(openPhoenixPrivateKey(loaded, new Uint8Array(32).fill(8), BINDING)).rejects.toThrow(/풀지 못했습니다/);
     await expect(openPhoenixPrivateKey(loaded, PRF, { ...BINDING, user_id: "usr_other" })).rejects.toThrow(/풀지 못했습니다/);
     await expect(openPhoenixPrivateKey(loaded, PRF, { ...BINDING, credential_id: "cred_other" })).rejects.toThrow(/봉인되지 않았습니다/);
-    await expect(openPhoenixPrivateKey({ ...loaded, trader_pda_index: 4 }, PRF, BINDING)).rejects.toThrow(/풀지 못했습니다/);
-    const other = await newKey(address, 3);
+    await expect(openPhoenixPrivateKey({ ...loaded, trader_pda_index: 1 }, PRF, BINDING)).rejects.toThrow(/풀지 못했습니다/);
+    const other = await newKey(address, 0);
     await expect(openPhoenixPrivateKey({ ...loaded, sealed: other.sealed }, PRF, BINDING)).rejects.toThrow(/풀지 못했습니다/);
     // 봉투 밖 키(예전 형태)는 저장하지 않고, 저장돼 있어도 읽지 않는다
     const plain = (await crypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign"])) as CryptoKeyPair;
     await expect(savePhoenixDelegateKey({ ...k, privateKey: plain.privateKey } as unknown as StoredPhoenixDelegateKey, name)).rejects.toThrow(/봉인한 형태로만/);
-    await expect(newPhoenixDelegateKey(address, 256, PRF, BINDING)).rejects.toThrow(/0~255/);
+    // 트레이더 계정은 0번만(#123: Phoenix는 지갑당 계정 0번만 지원)
+    for (const pda of [1, 2, 255, 256, -1]) await expect(newPhoenixDelegateKey(address, pda, PRF, BINDING)).rejects.toThrow(/0번/);
+  });
+
+  it("trader account other than 0 is refused (#123): review blocks the order, delegate and PC delegation do not start", async () => {
+    const table = await fakeTable();
+    const { w, address } = await fakeTxWallet();
+    const key = await newKey(address, 0);
+    // 예전에 1번으로 만든 키와 그 키의 요청(서로는 맞지만 0번이 아님)
+    const oldKey = { ...key, trader_pda_index: 1 };
+    const rev = reviewOrder(approvalFor(oldKey), oldKey, table, [], NOW)!;
+    expect(rev.problems.join()).toMatch(/트레이더 계정 번호 1.*0번/);
+    const { api, calls } = fakeApi(table, () => null);
+    await expect(runDelegate(planDelegate("delegate", oldKey), oldKey, w, api)).rejects.toThrow(/0번/);
+    await expect(createDelegateHandoff("delegate", oldKey, api, async () => expect.fail("no passkey"))).rejects.toThrow(/0번/);
+    expect(calls).toEqual([]);
+    // PC 주소 조각도 0번만 읽는다
+    expect(parseHandoffHash(`#/phoenix-pc/${"A".repeat(43)}/${key.publicKey}/1`)).toBeNull();
+    expect(parseHandoffHash(`#/phoenix-pc/${"A".repeat(43)}/${key.publicKey}/0`)).not.toBeNull();
   });
 
   it("review shows real mode · mainnet and refuses requests that do not match this vault's key, the table or the vault's own daily count", async () => {
     const table = await fakeTable();
     const { address } = await fakeTxWallet();
-    const key = await newKey(address, 1);
+    const key = await newKey(address, 0);
     const a = approvalFor(key);
     const ok = reviewOrder(a, key, table, [], NOW)!;
     expect(ok.problems).toEqual([]);
@@ -345,8 +363,8 @@ describe("Phoenix delegate key and order approval (#100)", () => {
   it("approve: passkey first, then chain values, R1, vault-built tx signed by the delegate key and the main wallet → the server re-check passes", async () => {
     const table = await fakeTable();
     const { w, address } = await fakeTxWallet();
-    const key = await newKey(address, 1);
-    const { api, calls } = fakeApi(table, () => traderData(address, key.publicKey, 1));
+    const key = await newKey(address, 0);
+    const { api, calls } = fakeApi(table, () => traderData(address, key.publicKey, 0));
     const a = approvalFor(key);
     api.setApproval(a);
     const name = dbName();
@@ -377,7 +395,7 @@ describe("Phoenix delegate key and order approval (#100)", () => {
   it("approve: one at a time, the daily count is reserved before signing, and the same request is not signed twice", async () => {
     const table = await fakeTable();
     const { w, address } = await fakeTxWallet();
-    const key = await newKey(address, 1);
+    const key = await newKey(address, 0);
     const name = dbName();
     const deps = (api: PhoenixApi, wait: () => Promise<void> = async () => {}) => ({
       api,
@@ -394,11 +412,11 @@ describe("Phoenix delegate key and order approval (#100)", () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     const a1 = approvalFor(key, { size: "1", limit_price: "100" }, "apv_c1");
-    const f1 = fakeApi(table, () => traderData(address, key.publicKey, 1));
+    const f1 = fakeApi(table, () => traderData(address, key.publicKey, 0));
     f1.api.setApproval(a1);
     const first = approveOrder(a1, deps(f1.api, () => gate));
     const a2 = approvalFor(key, { size: "1", limit_price: "100" }, "apv_c2");
-    const f2 = fakeApi(table, () => traderData(address, key.publicKey, 1));
+    const f2 = fakeApi(table, () => traderData(address, key.publicKey, 0));
     f2.api.setApproval(a2);
     await expect(approveOrder(a2, deps(f2.api))).rejects.toThrow(/처리하고 있습니다/);
     release();
@@ -406,7 +424,7 @@ describe("Phoenix delegate key and order approval (#100)", () => {
     // 같은 요청을 다시 서명하지 않는다
     await expect(approveOrder(a1, deps(f1.api))).rejects.toThrow(/이미 서명을 시도/);
     // 서명 전 단계에서 실패해도(R1) 예약은 남는다 → 하루 300을 넘는 세 번째·네 번째는 막힌다
-    const bad = fakeApi(table, () => traderData(address, address, 1));
+    const bad = fakeApi(table, () => traderData(address, address, 0));
     const a3 = approvalFor(key, { size: "1", limit_price: "100" }, "apv_c3");
     bad.api.setApproval(a3);
     await expect(approveOrder(a3, deps(bad.api))).rejects.toThrow(/R1/);
@@ -422,7 +440,7 @@ describe("Phoenix delegate key and order approval (#100)", () => {
   it("approve refuses without sending: passkey cancelled, R1 failed (other delegate), wallet changed the transaction", async () => {
     const table = await fakeTable();
     const { w, address } = await fakeTxWallet();
-    const key = await newKey(address, 1);
+    const key = await newKey(address, 0);
     const a = approvalFor(key);
     const base = (api: PhoenixApi, wallet: MainWallet, unlock: () => Promise<BufferSource> = async () => PRF.slice()) => ({
       api,
@@ -436,7 +454,7 @@ describe("Phoenix delegate key and order approval (#100)", () => {
       now: () => NOW,
     });
 
-    const f1 = fakeApi(table, () => traderData(address, key.publicKey, 1));
+    const f1 = fakeApi(table, () => traderData(address, key.publicKey, 0));
     f1.api.setApproval(a);
     await expect(approveOrder(a, base(f1.api, w, async () => { throw new DOMException("x", "NotAllowedError"); }))).rejects.toThrow();
     expect(f1.calls).toEqual([]);
@@ -444,12 +462,12 @@ describe("Phoenix delegate key and order approval (#100)", () => {
     await expect(approveOrder(a, base(f1.api, w, async () => new Uint8Array(32).fill(9)))).rejects.toThrow(/풀지 못했습니다/);
     expect(f1.calls).toEqual([]);
 
-    const f2 = fakeApi(table, () => traderData(address, address, 1));
+    const f2 = fakeApi(table, () => traderData(address, address, 0));
     f2.api.setApproval(a);
     await expect(approveOrder(a, base(f2.api, w))).rejects.toThrow(/R1/);
     expect(f2.calls).toEqual(["context"]);
 
-    const f3 = fakeApi(table, () => traderData(address, key.publicKey, 1));
+    const f3 = fakeApi(table, () => traderData(address, key.publicKey, 0));
     f3.api.setApproval(a);
     const tampering = await fakeTxWallet({ tamper: "message" });
     await expect(approveOrder(a, base(f3.api, tampering.w))).rejects.toThrow(/내용을 바꿔/);
@@ -460,8 +478,8 @@ describe("Phoenix delegate key and order approval (#100)", () => {
   it("approve with a wallet that adds Lighthouse (#117): the wallet signs first, the delegate key signs the wallet's message M', the server re-check passes", async () => {
     const table = await fakeTable();
     const { w, address, seen } = await fakeTxWallet({ tamper: "lighthouse" });
-    const key = await newKey(address, 1);
-    const { api, calls } = fakeApi(table, () => traderData(address, key.publicKey, 1));
+    const key = await newKey(address, 0);
+    const { api, calls } = fakeApi(table, () => traderData(address, key.publicKey, 0));
     const a = approvalFor(key, {}, "apv_lh1");
     api.setApproval(a);
     const r = await approveOrder(a, { api, wallet: w, key, table, ledger: async () => [], addLedger: async () => {}, unlock: async () => PRF.slice(), binding: BINDING, now: () => NOW });
@@ -483,8 +501,8 @@ describe("Phoenix delegate key and order approval (#100)", () => {
   it("approve refuses a wallet whose Lighthouse makes the delegate key writable (#117): the delegate key does not sign, nothing is sent", async () => {
     const table = await fakeTable();
     const { w, address } = await fakeTxWallet({ tamper: "lighthouse-writable" });
-    const key = await newKey(address, 1);
-    const { api, calls } = fakeApi(table, () => traderData(address, key.publicKey, 1));
+    const key = await newKey(address, 0);
+    const { api, calls } = fakeApi(table, () => traderData(address, key.publicKey, 0));
     const a = approvalFor(key, {}, "apv_lh2");
     api.setApproval(a);
     await expect(approveOrder(a, { api, wallet: w, key, table, ledger: async () => [], addLedger: async () => {}, unlock: async () => PRF.slice(), binding: BINDING, now: () => NOW })).rejects.toThrow(/내용을 바꿔.*계정 권한 바뀜/);
@@ -495,12 +513,12 @@ describe("Phoenix delegate key and order approval (#100)", () => {
   it("delegate with a wallet that adds Lighthouse (signTransaction fallback, #117): sent with the wallet's message, same rule as the server", async () => {
     const table = await fakeTable();
     const { w, address } = await fakeTxWallet({ tamper: "lighthouse" });
-    const key = await newKey(address, 2);
+    const key = await newKey(address, 0);
     const { api } = fakeApi(table, () => null);
     expect((await runDelegate(planDelegate("delegate", key), key, w, api)).status).toBe("sent");
     const tx = parseTransaction(base64ToBytes(api.submitted[0]!));
     expect(tx.parsed.instructions.length).toBe(5);
-    const { message } = buildPhoenixDelegateMessage({ authority: address, trader_pda_index: 2, new_position_authority: key.publicKey, recent_blockhash: await sha("bh-delegate") });
+    const { message } = buildPhoenixDelegateMessage({ authority: address, trader_pda_index: 0, new_position_authority: key.publicKey, recent_blockhash: await sha("bh-delegate") });
     const v = await verifySignedTransaction(api.submitted[0]!, { message, signers: [address] }, [], { allowWalletAdditions: true });
     expect(v.ok && v.walletAdded).toBe(2);
   });
@@ -508,7 +526,7 @@ describe("Phoenix delegate key and order approval (#100)", () => {
   it("delegate and revoke: the vault builds DelegateTrader, the main wallet signs it; probe R1·R2 reads the trader account", async () => {
     const table = await fakeTable();
     const { w, address } = await fakeTxWallet();
-    const key = await newKey(address, 2);
+    const key = await newKey(address, 0);
     let acct: string | null = null;
     const { api, calls } = fakeApi(table, () => acct);
     const plan = planDelegate("delegate", key);
@@ -521,7 +539,7 @@ describe("Phoenix delegate key and order approval (#100)", () => {
     expect(calls[0]).toBe(`delegatePrepare:${key.publicKey}`);
 
     expect((await runReadProbe(key, api)).r1.ok).toBe(false);
-    acct = traderData(address, key.publicKey, 2, 0);
+    acct = traderData(address, key.publicKey, 0, 0);
     const p = await runReadProbe(key, api);
     expect(p.r1.ok).toBe(true);
     expect(p.r2.ok).toBe(false);
@@ -530,13 +548,13 @@ describe("Phoenix delegate key and order approval (#100)", () => {
   it("fee (나) delegate pays: approves with no wallet at all (phone), one signer; main-wallet-pays requests still need the wallet", async () => {
     const table = await fakeTable();
     const { address } = await fakeTxWallet();
-    const key = await newKey(address, 1);
+    const key = await newKey(address, 0);
     const deps = (api: PhoenixApi) => ({ api, wallet: null, key, table, ledger: async () => [], addLedger: async () => {}, unlock: async () => PRF.slice(), binding: BINDING, now: () => NOW });
     const a = { ...approvalFor(key, {}, "apv_d1"), fee_payer: key.publicKey };
     const rev = reviewOrder(a, key, table, [], NOW)!;
     expect(rev.problems).toEqual([]);
     expect(rev.lines.find((l) => l[0] === "서명·수수료")![1]).toMatch(/위임 키만/);
-    const f = fakeApi(table, () => traderData(address, key.publicKey, 1));
+    const f = fakeApi(table, () => traderData(address, key.publicKey, 0));
     f.api.setApproval(a);
     expect((await approveOrder(a, deps(f.api))).send.status).toBe("sent");
     const tx = parseTransaction(base64ToBytes(f.api.submitted[0]!));
@@ -545,7 +563,7 @@ describe("Phoenix delegate key and order approval (#100)", () => {
 
     // 메인 지갑이 내는 요청은 지갑 없이 승인하지 않는다(아무것도 부르지 않음)
     const m = approvalFor(key, {}, "apv_d2");
-    const f2 = fakeApi(table, () => traderData(address, key.publicKey, 1));
+    const f2 = fakeApi(table, () => traderData(address, key.publicKey, 0));
     f2.api.setApproval(m);
     await expect(approveOrder(m, deps(f2.api))).rejects.toThrow(/지갑 연결이 필요/);
     expect(f2.calls).toEqual([]);
@@ -555,7 +573,7 @@ describe("Phoenix delegate key and order approval (#100)", () => {
 
   it("PC delegation: the phone fixes the content and gets a one-time link; the PC only adds the main wallet signature, and only for that wallet", async () => {
     const { w, address } = await fakeTxWallet();
-    const key = await newKey(address, 2);
+    const key = await newKey(address, 0);
     const table = await fakeTable();
     const { api, calls } = fakeApi(table, () => null);
     // 패스키 흉내: 받은 challenge를 기록하고 assertion 모양만 돌려준다(검증은 서버 테스트가 한다)
@@ -572,17 +590,17 @@ describe("Phoenix delegate key and order approval (#100)", () => {
     calls.length = 0;
     const h = await createDelegateHandoff("delegate", key, api, passkey);
     expect(calls).toEqual([`delegateHandoffOptions:${key.publicKey}`, "delegateHandoff:cred1"]);
-    expect(asked).toEqual([await phoenixHandoffChallenge("n".repeat(43), { authority: address, trader_pda_index: 2, new_position_authority: key.publicKey })]);
+    expect(asked).toEqual([await phoenixHandoffChallenge("n".repeat(43), { authority: address, trader_pda_index: 0, new_position_authority: key.publicKey })]);
     const url = handoffUrl("https://vault.example/", h.code, h.plan, key.trader_pda_index);
-    expect(url).toBe(`https://vault.example/#/phoenix-pc/${h.code}/${key.publicKey}/2`);
+    expect(url).toBe(`https://vault.example/#/phoenix-pc/${h.code}/${key.publicKey}/0`);
     // PC는 주소 조각(서버로 가지 않음)에서 폰의 기대값을 읽는다
     const link = parseHandoffHash(url.slice(url.indexOf("#")))!;
-    expect(link).toEqual({ code: h.code, expected: { new_position_authority: key.publicKey, trader_pda_index: 2 } });
+    expect(link).toEqual({ code: h.code, expected: { new_position_authority: key.publicKey, trader_pda_index: 0 } });
     expect(parseHandoffHash(`#/phoenix-pc/${h.code}`)).toBeNull();
     expect(parseHandoffHash(`#/phoenix-pc/${h.code}/${key.publicKey}/256`)).toBeNull();
     const expected = link.expected;
 
-    const view = { kind: "delegate" as const, authority: address, trader_pda_index: 2, new_position_authority: key.publicKey, expires_at: "2026-12-07T03:10:00.000Z" };
+    const view = { kind: "delegate" as const, authority: address, trader_pda_index: 0, new_position_authority: key.publicKey, expires_at: "2026-12-07T03:10:00.000Z" };
     expect(describeHandoff(view).find((l) => l[0] === "새 위임 키")![1]).toContain(key.publicKey);
     const submitted: string[] = [];
     const bh = await sha("bh-pc");
@@ -618,7 +636,7 @@ describe("Phoenix delegate key and order approval (#100)", () => {
     // 서버가 위임 키나 계정 번호를 바꿔 끼우면 사람 비교 없이 기계적으로 거부한다(지갑에 서명을 요청하지 않음)
     const attacker = await sha("attacker-key");
     await expect(runHandoff(h.code, { ...view, new_position_authority: attacker }, expected, w, pcApi)).rejects.toThrow(/바꿔 끼웠을/);
-    await expect(runHandoff(h.code, { ...view, trader_pda_index: 3 }, expected, w, pcApi)).rejects.toThrow(/계정 번호/);
+    await expect(runHandoff(h.code, { ...view, trader_pda_index: 1 }, expected, w, pcApi)).rejects.toThrow(/계정 번호/);
     expect(handoffMismatch({ ...view, kind: "revoke", new_position_authority: address }, expected)).toMatch(/다릅니다/);
     // 다른 지갑이면 서명을 요청하지 않는다. 해지인데 새 키가 지갑이 아니면 거부
     await expect(runHandoff(h.code, { ...view, authority: await sha("other-wallet") }, expected, w, pcApi)).rejects.toThrow(/다릅니다/);

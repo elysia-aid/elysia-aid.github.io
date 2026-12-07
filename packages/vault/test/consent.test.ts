@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
- * AI 커넥터 연결 동의 화면(#/consent, #93). 서버 호출(account.js)만 대역으로 바꾸고 화면 흐름을 본다.
+ * AI 플러그인 연결 동의 화면(#/consent, #93). 서버 호출(account.js)만 대역으로 바꾸고 화면 흐름을 본다.
  * 서버가 준 돌아갈 주소 검사는 consent-redirect.test.ts(실제 account.js)에서 본다.
  */
 const calls: string[] = [];

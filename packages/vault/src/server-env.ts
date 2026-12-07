@@ -1,4 +1,4 @@
-import { ServerInfo, VAULT_API, venueDisplayName, type ExchangeKind, type ExchangeVenue } from "@elysia-aid/shared";
+import { ServerInfo, ServerModeInfo, VAULT_API, venueDisplayName, type ExchangeKind, type ExchangeVenue } from "@elysia-aid/shared";
 import { SERVER_MODE } from "./api.js";
 
 /**
@@ -6,19 +6,47 @@ import { SERVER_MODE } from "./api.js";
  * 받지 못하면 null → 실제 거래소처럼 다룬다(모의 편의 기능을 열지 않는 쪽이 안전하다).
  */
 let exchange: ExchangeKind | null = null;
+/** 서버 모드(#124, 표시용). real = 실제 모드. 받지 못하면(이전 서버 포함) null */
+let aidMode: ServerModeInfo["mode"] | null = null;
 let loading: Promise<void> | null = null;
 
 export function loadServerEnv(fetchFn: typeof fetch = fetch): Promise<void> {
   if (!SERVER_MODE()) return Promise.resolve();
+  const get = (path: string) => fetchFn(__SERVER_ORIGIN__ + path, { credentials: "omit", cache: "no-store", redirect: "error" });
   loading ??= (async () => {
-    try {
-      const res = await fetchFn(__SERVER_ORIGIN__ + VAULT_API.info, { credentials: "omit", cache: "no-store", redirect: "error" });
-      if (res.ok) exchange = ServerInfo.parse(await res.json()).exchange;
-    } catch {
-      exchange = null;
-    }
+    await Promise.all([
+      (async () => {
+        try {
+          const res = await get(VAULT_API.info);
+          if (res.ok) exchange = ServerInfo.parse(await res.json()).exchange;
+        } catch {
+          exchange = null;
+        }
+      })(),
+      (async () => {
+        try {
+          const res = await get(VAULT_API.infoMode);
+          if (res.ok) aidMode = ServerModeInfo.parse(await res.json()).mode;
+        } catch {
+          aidMode = null;
+        }
+      })(),
+    ]);
   })();
   return loading;
+}
+
+/** 서버 모드(서버 모드에서만 값이 있다). 표시용: 서명·검사 판단에 쓰지 않는다 */
+export function serverAidMode(): ServerModeInfo["mode"] | null {
+  return SERVER_MODE() ? aidMode : null;
+}
+
+/**
+ * 실제 모드인데 거래소(CEX)는 가상(모의)인 경우(#124): 거래소 관련 화면에 "연습" 표시를 붙인다.
+ * Phoenix(솔라나)는 이 값과 상관없이 늘 메인넷·실제 자금으로 표시한다.
+ */
+export function practiceInRealMode(): boolean {
+  return serverAidMode() === "real" && isMockExchange();
 }
 
 /**

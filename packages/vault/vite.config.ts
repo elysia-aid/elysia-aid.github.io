@@ -1,7 +1,11 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 // @ts-expect-error 같은 폴더의 JS 모듈(빌드 정보, release-manifest.mjs와 공유)
 import { buildInfo, displayCommit } from "./scripts/build-info.mjs";
+// @ts-expect-error 같은 폴더의 JS 모듈(sw.js에 commit 새기기, node 테스트와 공유)
+import { stampServiceWorker } from "./scripts/sw-stamp.mjs";
 
 const sharedSrc = fileURLToPath(new URL("../shared/src/index.ts", import.meta.url));
 
@@ -41,6 +45,22 @@ function csp(origin: string): Plugin {
   };
 }
 
+/**
+ * 새 버전 안내(#124): 빌드 결과의 sw.js에 commit을 새긴다(scripts/sw-stamp.mjs). 새 배포마다 sw.js 내용이 달라져야
+ * 브라우저가 새 서비스 워커를 설치하고 금고 화면이 "새 버전이 있습니다" 띠를 보여 준다. 같은 commit이면 같은 내용이다(재현 빌드 유지).
+ * public/ 파일은 번들을 쓰기 전에 복사되므로 writeBundle에서 바꾼다.
+ */
+function swBuildStamp(commit: string): Plugin {
+  return {
+    name: "vault-sw-build",
+    apply: "build",
+    writeBundle(options) {
+      const file = path.join(options.dir ?? "dist", "sw.js");
+      writeFileSync(file, stampServiceWorker(readFileSync(file, "utf8"), commit));
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "VITE_");
   const origin = serverOrigin(env.VITE_SERVER_ORIGIN);
@@ -55,7 +75,7 @@ export default defineConfig(({ mode }) => {
       // Pacifica 테스트넷 agent 키 화면(#84)은 빌드에 켠 경우에만 들어간다. 기본은 꺼짐(production 빌드에 넣지 않음, 규칙 11)
       __PACIFICA_TESTNET__: JSON.stringify(env.VITE_PACIFICA_TESTNET === "1"),
     },
-    plugins: [csp(origin)],
+    plugins: [csp(origin), swBuildStamp(displayCommit(info))],
     // 폰 테스트용 cloudflared quick tunnel만 허용한다(Vite 기본값은 localhost 외 Host 헤더 차단).
     preview: { allowedHosts: [".trycloudflare.com"] },
     build: {

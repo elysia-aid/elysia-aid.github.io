@@ -5,7 +5,8 @@ import type { VaultApi } from "../api.js";
 import { enablePush, pushSetupText } from "../push.js";
 import { accountLine, chip, type Place } from "./space.js";
 import { connectedAiLine, deviceKind, firstPromptBox, installGuide, type DeviceKind } from "./guide.js";
-import { canRegister, isMockExchange, serverExchange, venueName } from "../server-env.js";
+import { canRegister, isMockExchange, practiceInRealMode, serverExchange, venueName } from "../server-env.js";
+import { practiceTag } from "./mode-band.js";
 import { UPBIT_LIMIT_NOTE } from "../upbit-format.js";
 import { dailyLimitSummary } from "./limits.js";
 import { SERVER_MODE } from "../api.js";
@@ -31,6 +32,7 @@ export function renderWelcome(root: HTMLElement, go: (route: string) => void): v
       prompts: SERVER_MODE() ? serverExchange() : "mock-upbit",
       device: deviceKind(),
       standalone: isStandalone(),
+      practice: practiceInRealMode(),
     }),
   );
 }
@@ -43,6 +45,8 @@ export interface WelcomeEnv {
   prompts: ExchangeKind;
   device: DeviceKind;
   standalone: boolean;
+  /** 실제 모드 서버인데 거래소는 가상(#124): 가상거래소 버튼에 "연습" 표시와 실제 자금 구분 안내를 붙인다 */
+  practice?: boolean;
 }
 
 /** 시작 화면 본문. 환경은 인자로만 받는다(미리보기가 예시 값으로 그린다) */
@@ -63,14 +67,15 @@ export function welcomeView(go: (route: string) => void, env: WelcomeEnv): HTMLE
       { class: "card" },
       h("h2", {}, "이 기기에 금고가 없습니다"),
       h("p", {}, "AI가 만든 출금·거래 요청은 이 금고에서 내용을 확인하고 지문·얼굴 인증으로 승인해야 실행됩니다."),
-      h("button", { id: "start-upbit", onclick: () => go("#/onboarding/upbit"), disabled: !env.upbitOk }, `${upbitName}로 시작하기`),
+      env.practice && h("p", { class: "real-mode-note", id: "real-mode-note" }, "실제 모드 서버입니다. 거래소 연결은 연습용 가상거래소라 실제 돈이 움직이지 않습니다. Phoenix(솔라나) 주문은 켜져 있으면 메인넷 실제 자금입니다."),
+      h("button", { id: "start-upbit", onclick: () => go("#/onboarding/upbit"), disabled: !env.upbitOk }, env.practice && practiceTag(), `${upbitName}로 시작하기`),
       h("p", { class: "muted small" }, "연습용 키와 테스트 지갑을 자동으로 만듭니다. 실제 돈은 움직이지 않습니다. 약 5분 걸립니다."),
       otherNote(env.upbitOk),
       h(
         "details",
         { class: "other", open: !env.upbitOk },
         h("summary", {}, "다른 거래소"),
-        h("button", { id: "start-mexc", class: env.upbitOk ? "secondary" : "", onclick: () => go("#/onboarding/mexc"), disabled: !env.mexcOk }, mexcLabel),
+        h("button", { id: "start-mexc", class: env.upbitOk ? "secondary" : "", onclick: () => go("#/onboarding/mexc"), disabled: !env.mexcOk }, env.practice && env.mock && practiceTag(), mexcLabel),
         otherNote(env.mexcOk),
       ),
       h("button", { class: "secondary", onclick: () => go("#/reregister") }, "재등록 (기기 변경·분실·저장소 삭제)"),
@@ -132,8 +137,11 @@ export function renderReregister(root: HTMLElement, go: (route: string) => void)
   );
 }
 
-/** 금고 확인: 생체 인증으로 열어 주소록·한도를 보여 준다(시크릿은 표시하지 않음). */
-export function vaultCheckCard(record: VaultRecord): HTMLElement {
+/**
+ * 금고 확인: 생체 인증으로 열어 주소록·한도를 보여 준다(시크릿은 표시하지 않음).
+ * practice: 실제 모드 서버인데 거래소는 가상(#124)이면 제목에 "연습" 표시를 붙인다(이 금고는 거래소 키 금고다).
+ */
+export function vaultCheckCard(record: VaultRecord, practice = practiceInRealMode()): HTMLElement {
   const out = h("div", {});
   const btn = h("button", { class: "secondary" }, "금고 열어 확인 (생체 인증)");
   btn.addEventListener("click", async () => {
@@ -162,7 +170,10 @@ export function vaultCheckCard(record: VaultRecord): HTMLElement {
     }
   });
   // 기술 정보(PRF 경로 등)는 설정 → 문제 해결에서 본다
-  return h("section", { class: "card" }, h("h2", {}, "금고"), h("p", { class: "muted small" }, `등록 ${new Date(record.meta.created_at).toLocaleString()}`), btn, out);
+  return h("section", { class: "card", id: "vault-check" }, h("h2", {}, practice && practiceTag(), "금고"),
+    // "연습"은 거래소 키에만 해당한다. Phoenix(실제 자금) 주문 키도 이 금고의 패스키로 보호되므로 가볍게 지우지 않게 알린다(리뷰 1회차)
+    practice && h("p", { class: "muted small", id: "vault-phoenix-note" }, "거래소 키는 연습용이지만, Phoenix 주문 키(실제 자금)도 이 금고의 패스키로 보호됩니다. 금고를 지우거나 재등록하기 전에 확인하세요."),
+    h("p", { class: "muted small" }, `등록 ${new Date(record.meta.created_at).toLocaleString()}`), btn, out);
 }
 
 export function buildFooter(): HTMLElement {

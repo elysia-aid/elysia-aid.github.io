@@ -23,7 +23,7 @@ import {
   phantomRedirectLink,
   phantomSignTransactionUrl,
 } from "../solana/phantom-deeplink.js";
-import { connectedSession, newConnectingSession, openPhantomSession, phantomSessionExpired, type OpenedPhantomSession, type StoredPhantomSession } from "../solana/phantom-session.js";
+import { connectedSession, newConnectingSession, newPhantomSealKey, openPhantomSession, phantomSessionExpired, type OpenedPhantomSession, type StoredPhantomSession } from "../solana/phantom-session.js";
 import type { PhantomRelayApi } from "../solana/phantom-relay-api.js";
 import {
   addPhantomCandidates,
@@ -34,6 +34,7 @@ import {
   dropPhantomCandidates,
   expirePhantomPending,
   deletePhantomSession,
+  loadOrCreatePhantomSealKey,
   loadPhantomPending,
   loadPhantomSeenNonces,
   loadPhantomSession,
@@ -44,21 +45,23 @@ import {
   type StoredPhoenixDelegateKey,
 } from "../store.js";
 import type { PhoenixApi } from "./api.js";
-import { finishOrder, planDelegate, precheckOrder, prepareOrder, reviewOrder, withApprovalLock, type ApproveDeps, type ApproveResult } from "./flow.js";
+import { finishOrder, planDelegate, precheckOrder, reserveOrder, reviewOrder, traderPdaIndexProblem, withApprovalLock, type ApproveDeps, type ApproveResult } from "./flow.js";
 import { openPhoenixPrivateKey, type PhoenixKeyBinding } from "./sealed-key.js";
 
 /**
  * 폰 금고 ↔ Phantom 딥링크(이슈 #104). 사용자 결정 2026-12-07: 폰 지갑 연결은 Phantom 딥링크, 주문 수수료는 메인 지갑(Phantom)이 함께 서명.
  *
  * 흐름(페이지를 떠났다 돌아오므로 Promise가 이어지지 않는다 — main-wallet.ts의 두 단계 함수를 쓴다):
- *   1. 시작(생체 인증 1회): 금고가 트랜잭션을 **스스로 만들고**, 서명 칸이 빈 트랜잭션을 Phantom 세션 키로 암호화해 Phantom으로 보낸다.
+ *   1. 시작(생체 인증 없음, #123): 금고가 트랜잭션을 **스스로 만들고**, 서명 칸이 빈 트랜잭션을 Phantom 세션 키로 암호화해 Phantom으로 보낸다.
  *      돌아와서 다시 만들 값(공개 값)과 요청 nonce를 "기다리는 요청"으로 저장하고, 요청 ID를 서버 중계에 등록한다.
+ *      Phantom 세션은 기기 봉인 키로 푼다(phantom-session.ts). 주문이면 사용량을 여기서 예약하지만 위임 키 봉투는 풀지 않는다(메시지에는 공개키만 든다).
  *   2. 돌아옴: (a) 같은 저장소로 돌아오면(Android 설치 앱, 또는 저장소를 공유하는 Android Chrome 탭) 주소의 쿼리에서 읽고, 그때도 서버 중계에
  *      암호문을 맡긴다(#119 — Chrome 탭으로 돌아와도 금고 앱이 받게), (b) iPhone 홈 화면 앱이면 Safari가 서버에 맡긴 것을 기기 토큰으로 받는다.
  *      기다리는 화면은 몇 초마다 중계를 자동 확인한다(checkPhantomArrival). 새 요청은 이전 요청을 대체한다(주문이면 예약 사용량을 돌려준다).
- *   3. 마무리(생체 인증 1회): 세션을 풀어 응답을 복호화 → 요청 ID·nonce 확인 → 금고가 트랜잭션(M)을 **다시 만들어** 돌아온 메시지(M')와 비교
+ *   3. 마무리: 세션을 풀어 응답을 복호화 → 요청 ID·nonce 확인 → 금고가 트랜잭션(M)을 **다시 만들어** 돌아온 메시지(M')와 비교
  *      (Lighthouse 보호 명령의 규칙 안 추가만 허용, 그 밖의 명령 추가·수수료 지불자 변경 등은 거부, #117) → 지갑 서명을 M'로 검증
- *      → (주문이면) 위임 키를 풀어 M'에 서명 → 조립·자체 검증 → 서버 전송.
+ *      → (주문이면) **여기서 한 번만 생체 인증**해 위임 키를 풀어 M'에 서명 → 조립·자체 검증 → 서버 전송.
+ *      연결·위임 설정/해지·해제의 마무리는 생체 인증이 없다(금고 키로 서명하는 것이 없다. 위임 키를 만들 때 생체 인증 1회는 남는다).
  * 돌아온 응답은 믿지 않는 후보다(사용자 결정 (다) 2026-12-07): 검사(nonce·복호화·바이트 비교·서명)에서 떨어진 후보는 버리고 요청은 남긴다.
  * 통과한 후보가 있을 때만 기다리는 요청을 원자적으로 가져가(1회) 전송한다. 쓴 응답 nonce는 기록해 다시 쓰지 않는다.
  * 요청이 만료되면 지우고, 주문이면 예약한 하루 사용량을 돌려준다(기록은 금액 0으로 남겨 같은 승인에 다시 서명하지 않는다).
@@ -70,6 +73,8 @@ import { openPhoenixPrivateKey, type PhoenixKeyBinding } from "./sealed-key.js";
 export const PHANTOM_PENDING_TTL_MS = 10 * 60_000;
 
 export interface PhantomStore {
+  /** Phantom 세션을 봉인하는 이 기기의 추출 불가 키(없으면 만든다, #123) */
+  sealKey(): Promise<CryptoKey>;
   loadSession(): Promise<StoredPhantomSession | null>;
   saveSession(s: StoredPhantomSession): Promise<void>;
   deleteSession(): Promise<void>;
@@ -92,6 +97,7 @@ export interface PhantomStore {
 
 export function idbPhantomStore(dbName?: string): PhantomStore {
   return {
+    sealKey: () => loadOrCreatePhantomSealKey(() => newPhantomSealKey(), dbName),
     loadSession: () => loadPhantomSession(dbName),
     saveSession: (s) => savePhantomSession(s, dbName),
     deleteSession: () => deletePhantomSession(dbName),
@@ -141,13 +147,17 @@ async function newPending(d: PhantomDeps, method: PhantomPendingRequest["method"
   };
 }
 
-/** 연결 시작: 새 X25519 키를 봉인해 두고 Phantom connect 주소를 돌려준다(호출자가 그 주소로 이동한다). prf는 방금 받은 생체 인증 결과 */
-export async function startPhantomConnect(d: PhantomDeps, prf: BufferSource): Promise<string> {
+/**
+ * 연결 시작: 새 X25519 키를 기기 봉인 키로 봉인해 두고 Phantom connect 주소를 돌려준다(호출자가 그 주소로 이동한다).
+ * 생체 인증을 묻지 않는다(#123): 연결로 할 수 있는 일은 Phantom에 요청을 보내는 것뿐이고, 서명은 Phantom에서 사람이 승인한다.
+ */
+export async function startPhantomConnect(d: PhantomDeps): Promise<string> {
+  const sealKey = await d.store.sealKey();
   // 새 요청은 이전 요청을 대체한다(#119). 서명을 기다리던 요청(위임·주문)은 버리고, 주문이면 예약한 사용량을 돌려준다
   // (다시 연결하면 세션이 바뀌어 그 응답은 어차피 쓸 수 없다)
   const replaced = await replacePreviousRequest(d);
   return noteReplaced(replaced, async () => {
-    const { stored, dappPublicKey } = await newConnectingSession(prf, d.binding, d.now());
+    const { stored, dappPublicKey } = await newConnectingSession(sealKey, d.binding, d.now());
     const pending = await newPending(d, "connect", stored.id, null, { kind: "connect" }, true);
     const url = phantomConnectUrl({ dappPublicKey, appUrl: new URL(d.base).origin, redirectLink: phantomRedirectLink(d.base, pending.id) });
     // 이전 세션은 새 연결로 바꾼다(한 번에 하나)
@@ -157,11 +167,11 @@ export async function startPhantomConnect(d: PhantomDeps, prf: BufferSource): Pr
   });
 }
 
-/** 연결된 세션을 푼다. 만료·없음·연결 중이면 예외 */
-async function openConnected(d: PhantomDeps, prf: BufferSource): Promise<OpenedPhantomSession & { sharedKey: Uint8Array; session: string; pub: { address: string } }> {
+/** 연결된 세션을 기기 봉인 키로 푼다(생체 인증 없음, #123). 만료·없음·연결 중이면 예외 */
+async function openConnected(d: PhantomDeps): Promise<OpenedPhantomSession & { sharedKey: Uint8Array; session: string; pub: { address: string } }> {
   const s = await d.store.loadSession();
   if (!s) throw new Error("Phantom이 연결돼 있지 않습니다. 먼저 연결하세요.");
-  const o = await openPhantomSession(s, prf, d.binding, d.now());
+  const o = await openPhantomSession(s, await d.store.sealKey(), d.binding, d.now());
   if (o.pub.state !== "connected" || !o.sharedKey || !o.session || !o.pub.address) throw new Error("Phantom 연결이 끝나지 않았습니다. 다시 연결하세요.");
   return o as OpenedPhantomSession & { sharedKey: Uint8Array; session: string; pub: { address: string } };
 }
@@ -197,13 +207,22 @@ async function requestSignature(d: PhantomDeps, id: string, o: OpenedPhantomSess
 
 /**
  * Phantom으로 Phoenix 위임 설정·해지: 금고가 DelegateTrader 트랜잭션을 만들고(메인 지갑 = 서명자·수수료 지불자) Phantom 서명을 요청한다.
- * 부르기 전에 화면이 위임 내용(planDelegate)을 보여 주고, prf는 그 뒤 생체 인증으로 받는다.
+ * 부르기 전에 화면이 위임 내용(planDelegate)을 보여 준다.
+ * 생체 인증 1회는 남긴다(#123 리뷰): 위임은 거래 권한을 바꾸는 설정 변경이라 금고 화면에서 사람이 확인한 경우에만 이 함수가 시작한다.
+ * 받은 PRF로 이 금고의 위임 키 봉투가 풀리는지 확인만 하고(이 금고의 패스키인지) 키는 버린다. 서버 journey의 "패스키(금고 보고)" 기록과도 맞는다.
+ * 주의: 이것은 금고 화면 단계의 확인일 뿐 암호학적 관문이 아니다. Phantom 세션은 생체 인증 없이 기기 봉인 키로 풀리므로,
+ * 같은 출처 스크립트(금고 배포 탈취·XSS)는 이 함수를 거치지 않고 임의 트랜잭션(위임 변경, 임의 주소 이체)을 Phantom에 요청할 수 있다.
+ * 그때 남는 관문은 Phantom 승인 화면뿐이다(사용자 결정 2026-12-08로 받아들인 위험, docs/arb-solana-phoenix-delegate.md "6.").
  */
-export async function startPhantomDelegate(kind: "delegate" | "revoke", key: StoredPhoenixDelegateKey, api: PhoenixApi, d: PhantomDeps, prf: BufferSource): Promise<string> {
+export async function startPhantomDelegate(kind: "delegate" | "revoke", key: StoredPhoenixDelegateKey, api: PhoenixApi, d: PhantomDeps, unlock: () => Promise<BufferSource>): Promise<string> {
+  const pdaProblem = traderPdaIndexProblem(key.trader_pda_index);
+  if (pdaProblem) throw new Error(`${pdaProblem} 위임 키를 지우고 다시 만드세요.`);
   // 만료된 요청은 먼저 정리한다(이전 요청 대체는 검사를 모두 통과한 뒤, 등록 직전에 한다)
   await sweepPhantomPending(d.store, d.now());
-  const o = await openConnected(d, prf);
+  const o = await openConnected(d);
   if (o.pub.address !== key.authority) throw new Error("Phantom에 연결된 지갑이 위임 키를 만든 지갑과 다릅니다.");
+  // 사람 확인(생체 인증). 취소하면 아무것도 바뀌지 않는다(이전 요청도 그대로)
+  await openPhoenixPrivateKey(key, await unlock(), d.binding);
   const plan = planDelegate(kind, key);
   const prep = await api.delegatePrepare({ authority: key.authority, trader_pda_index: key.trader_pda_index, new_position_authority: plan.newPositionAuthority });
   const { message, traderAccount } = buildPhoenixDelegateMessage({ authority: key.authority, trader_pda_index: key.trader_pda_index, new_position_authority: plan.newPositionAuthority, recent_blockhash: prep.recent_blockhash });
@@ -225,11 +244,13 @@ export async function startPhantomDelegate(kind: "delegate" | "revoke", key: Sto
 }
 
 /**
- * Phantom으로 Phoenix 주문 승인(수수료 = 메인 지갑): approveOrder와 같은 준비 단계(검토 → 생체 인증 → 사용량 예약 → 체인 값 → R1 → 트랜잭션)를 거친 뒤
- * 메인 지갑 서명을 Phantom에 먼저 요청한다. 위임 키 서명은 돌아온 뒤 마무리 생체 인증(예전과 같은 횟수)으로 키를 풀어 지갑이 서명한 메시지에 한다(#117).
+ * Phantom으로 Phoenix 주문 승인(수수료 = 메인 지갑). 시작 단계는 생체 인증이 없다(#123):
+ * 검토 → 이전 요청 대체 → 중계 등록 → 사용량 예약 → 체인 값 → R1 → 메시지(M) 만들기 → Phantom 서명 요청.
+ * 위임 키 봉투는 여기서 풀지 않는다(M에는 위임 키 공개키만 든다). 위임 키 서명은 돌아온 뒤 마무리에서 생체 인증 1회로 키를 풀어
+ * 지갑이 서명한 메시지(M')를 검사한 다음에 한다(#117). 그래서 주문 하나에 사람이 하는 인증은 "Phantom 승인 1회 + 금고 지문 1회"다.
  * 주의: 체인 유효 시간(받은 슬롯 + 150, 약 1분) 안에 Phantom에서 서명하고 돌아와 마무리해야 한다. 늦으면 체인이 거부한다(돈은 움직이지 않는다).
  */
-export async function startPhantomOrder(raw: unknown, deps: Omit<ApproveDeps, "wallet">, d: PhantomDeps): Promise<string> {
+export async function startPhantomOrder(raw: unknown, deps: Omit<ApproveDeps, "wallet" | "unlock">, d: PhantomDeps): Promise<string> {
   return withApprovalLock(async () => {
     const parsed = PhoenixOrderApproval.safeParse(raw);
     if (!parsed.success) throw new Error("승인 요청 모양이 올바르지 않습니다.");
@@ -241,18 +262,18 @@ export async function startPhantomOrder(raw: unknown, deps: Omit<ApproveDeps, "w
     if (prevApproval !== null && prevApproval === parsed.data.approval_id) {
       throw new Error("이 주문은 이미 Phantom 서명을 기다리고 있습니다. 홈의 \"Phantom 응답 기다리는 중\"에서 마무리하거나 버리세요.");
     }
-    // 생체 인증 전 검토: 곧 대체될 이전 주문 요청의 예약은 빼고 본다(대체한 뒤 prepareOrder가 실제 기록으로 다시 검사한다)
+    // 검토: 곧 대체될 이전 주문 요청의 예약은 빼고 본다(대체한 뒤 reserveOrder가 실제 기록으로 다시 검사한다)
     await precheckOrder(raw, prevApproval === null ? deps : { ...deps, ledger: async () => (await deps.ledger()).filter((e) => e.approval_id !== prevApproval) });
-    const prf = await deps.unlock();
     // 세션을 먼저 확인한다(세션이 없거나 다른 지갑이면 이전 요청을 버리지도, 사용량을 예약하지도 않는다)
-    const o = await openConnected(d, prf);
+    const o = await openConnected(d);
     if (o.pub.address !== deps.key.authority) throw new Error("Phantom에 연결된 지갑이 위임 키를 만든 지갑과 다릅니다.");
-    // 새 요청은 이전 요청을 대체한다(#119): 기다리던 요청은 버리고 주문이면 예약 사용량을 돌려준다(생체 인증 뒤, 예약 전)
+    // 새 요청은 이전 요청을 대체한다(#119): 기다리던 요청은 버리고 주문이면 예약 사용량을 돌려준다(예약 전)
     const replaced = await replacePreviousRequest(d);
     return noteReplaced(replaced, async () => {
       // 중계 등록을 사용량 예약보다 먼저 한다: 등록이 실패하면 아무것도 예약하지 않는다
       const id = await registerRequest(d);
-      const p = await prepareOrder(raw, deps, prf);
+      // 위임 키 봉투는 풀지 않는다(#123). 사용량 예약·체인 값·R1·메시지(M)만
+      const p = await reserveOrder(raw, deps);
       if (p.built.feePayerMode !== "main_wallet") throw new Error("수수료 방식이 검토한 값과 다릅니다.");
       // 위임 키는 여기서 서명하지 않는다(#117): Phantom이 먼저 서명하고 Lighthouse 명령을 덧붙일 수 있으므로,
       // 돌아온 뒤 생체 인증으로 위임 키를 다시 풀어 지갑이 서명한 메시지(M')를 검사한 다음에 서명한다
@@ -269,10 +290,10 @@ export async function startPhantomOrder(raw: unknown, deps: Omit<ApproveDeps, "w
 }
 
 /**
- * 해제: 금고 기록을 먼저 지운다(그 뒤로 이 세션으로는 아무것도 요청하지 않는다). prf가 있고 세션이 살아 있으면
- * Phantom에도 disconnect를 보낼 주소를 돌려준다(없으면 null — 금고 쪽 해제만으로 충분하다).
+ * 해제: 금고 기록을 먼저 지운다(그 뒤로 이 세션으로는 아무것도 요청하지 않는다). 세션이 살아 있고 풀리면
+ * Phantom에도 disconnect를 보낼 주소를 돌려준다(없으면 null — 금고 쪽 해제만으로 충분하다). 생체 인증은 묻지 않는다(#123).
  */
-export async function disconnectPhantom(d: PhantomDeps, prf: BufferSource | null): Promise<string | null> {
+export async function disconnectPhantom(d: PhantomDeps): Promise<string | null> {
   const s = await d.store.loadSession();
   // 주문 서명을 기다리는 요청은 덮어쓰지 않는다: 금고 쪽 해제만 하고, 그 요청은 만료되면 정리돼 예약 사용량을 돌려준다
   const { pending } = await sweepPhantomPending(d.store, d.now());
@@ -281,9 +302,9 @@ export async function disconnectPhantom(d: PhantomDeps, prf: BufferSource | null
     return null;
   }
   let url: string | null = null;
-  if (s && prf && s.state === "connected" && !phantomSessionExpired(s, d.now())) {
+  if (s && s.state === "connected" && !phantomSessionExpired(s, d.now())) {
     try {
-      const o = await openConnected(d, prf);
+      const o = await openConnected(d);
       const id = newPhantomRequestId();
       url = phantomDisconnectUrl({ dappPublicKey: o.dappPublicKey, sharedKey: o.sharedKey, session: o.session, redirectLink: phantomRedirectLink(d.base, id) }).url;
       const now = d.now();
@@ -417,7 +438,7 @@ export type PhantomReturnResult =
   | { kind: "phoenix-order"; result: ApproveResult };
 
 export interface PhantomReturnDeps extends PhantomDeps {
-  /** 생체 인증 → 이 금고 패스키의 PRF(Phantom 세션을 푼다) */
+  /** 생체 인증 → 이 금고 패스키의 PRF(위임 키 봉투를 푼다). 주문 마무리에서만, 응답 검사를 통과한 뒤 한 번 부른다(#123) */
   unlock: () => Promise<BufferSource>;
   api: PhoenixApi;
   key: StoredPhoenixDelegateKey | null;
@@ -523,9 +544,9 @@ async function finishPhantomReturnOnce(requestId: string, incoming: readonly Pha
     throw new PhantomNoUsableResponse(`아직 쓸 수 있는 Phantom 응답이 없습니다${reasons.length ? `(버린 응답: ${reasons.join(" / ")})` : ""}. 요청은 남겨 두었습니다.`);
   }
 
-  // 생체 인증. 취소하면 요청과 받은 응답은 그대로 남는다(다시 누를 수 있다)
-  const prf = await d.unlock();
-  const opened = await openPhantomSession(stored, prf, d.binding, d.now());
+  // 세션은 기기 봉인 키로 푼다(생체 인증 없음, #123). 생체 인증은 주문의 위임 키를 풀 때만 한다
+  const sealKey = await d.store.sealKey();
+  const opened = await openPhantomSession(stored, sealKey, d.binding, d.now());
 
   /** 응답 하나를 검사한다. 통과하면 보낼 일을 돌려준다(아직 보내지 않음). 떨어지면 예외 */
   const tryAll = async <T>(check: (c: Usable) => Promise<T>): Promise<{ c: Usable; out: T }> => {
@@ -552,7 +573,7 @@ async function finishPhantomReturnOnce(requestId: string, incoming: readonly Pha
     if (pending.method !== "connect" || opened.pub.state !== "connecting") throw new Error("연결 요청이 아닙니다.");
     const { c, out: r } = await tryAll(async (c) => decodeConnectResponse(c, opened.dappSecretKey));
     await claim(c);
-    await d.store.saveSession(await connectedSession(opened, r, prf, d.binding, d.now()));
+    await d.store.saveSession(await connectedSession(opened, r, sealKey, d.binding, d.now()));
     return { kind: "connected", address: r.address };
   }
 
@@ -591,9 +612,12 @@ async function finishPhantomReturnOnce(requestId: string, incoming: readonly Pha
     if (!purpose.message_sha256 || purpose.message_sha256 !== (await messageDigest(built.message))) {
       throw new Error("다시 만든 주문이 시작할 때 만든 주문과 다릅니다(또는 예전 형식의 요청입니다). 쓰지 않습니다. 이 요청은 만료되면 정리됩니다.");
     }
-    // 방금 받은 생체 인증(prf)으로 위임 키 봉투를 푼다(위임 키 서명은 생체 인증 뒤, 지갑 서명 검사 뒤에만 한다, #117)
-    const signingKey = await openPhoenixPrivateKey(k, prf, d.binding);
+    // 응답 검사(복호화·M' 규칙·지갑 서명)를 생체 인증 전에 한다(#123): 맞지 않는 응답에는 지문을 묻지 않는다
     const { c, out: walletSigned } = await tryAll(walletSigFor(built.message));
+    // 이 주문의 유일한 금고 생체 인증(#123). 취소하면 아무것도 보내지 않고 요청과 통과한 응답은 그대로 남는다(다시 누를 수 있다)
+    const prf = await d.unlock();
+    // 방금 받은 PRF로 위임 키 봉투를 푼다(위임 키 서명은 생체 인증 바로 뒤, 지갑 서명 검사 뒤에만 한다, #117)
+    const signingKey = await openPhoenixPrivateKey(k, prf, d.binding);
     // 가져간 뒤에만 보낸다: 그 뒤로는 이 주문 예약을 돌려주지 않는다(만료 정리는 남아 있는 요청에만 한다)
     await claim(c);
     const result = await finishOrder({ approval: a, ctx, built, signingKey }, walletSigned, { api: d.api, key: k });

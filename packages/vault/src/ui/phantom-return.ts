@@ -16,6 +16,7 @@ import {
   type PhantomReturnResult,
   type PhantomStore,
 } from "../phoenix/phantom-flow.js";
+import { reviewOrder, type OrderReview } from "../phoenix/flow.js";
 import { phoenixKeyBinding } from "../phoenix/sealed-key.js";
 import { depositPhantomResponse, type PhantomRelayApi } from "../solana/phantom-relay-api.js";
 import { loadPhoenixDelegateKey, loadPhoenixLedger } from "../store.js";
@@ -27,6 +28,15 @@ import { loadPhoenixDelegateKey, loadPhoenixLedger } from "../store.js";
  * - renderPhantomReturn: 요청을 보낸 금고(같은 앱으로 돌아옴, 또는 홈 화면 앱이 중계에서 받음). 생체 인증 뒤 응답을 풀고 검사해 마무리한다.
  * - shareDirectResponse(#119): 같은 저장소로 돌아온 응답도 중계에 맡긴다(Android에서 Chrome 탭으로 돌아와도 설치 앱이 받게).
  */
+
+/** 마무리 화면의 주문 내용(실제 모드 표시 + 금고가 params에서 만든 값). 검토할 수 없으면 그렇다고만 보인다(마무리에서 다시 검사해 막는다) */
+function orderLines(rev: OrderReview | null): HTMLElement[] {
+  if (!rev) return [h("p", { class: "bad small", id: "phantom-order-summary" }, "주문 내용을 읽지 못했습니다. 보내지 않습니다.")];
+  return [
+    h("p", { class: "warn" }, "실제 모드 · 메인넷 · 실제 자금"),
+    h("dl", { class: "kv", id: "phantom-order-summary" }, ...rev.lines.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
+  ];
+}
 
 /**
  * 앱을 열 때 Phantom이 돌려보낸 응답을 어디로 보낼지: 이 저장소의 기다리는 요청과 ID가 같으면 바로 마무리(direct),
@@ -87,7 +97,7 @@ export function renderPhantomRelayDrop(root: HTMLElement, requestId: string, par
   return depositPhantomResponse(serverOrigin, requestId, params, fetchImpl).then(
     () => {
       status.className = "ok";
-      status.textContent = "넘겼습니다. 이 창을 닫고 홈 화면의 금고 앱으로 돌아가세요. 금고 앱의 \"Phantom 응답\" 화면이 자동으로 받으면 \"생체 인증 후 응답 받아 마무리\"를 한 번 누르세요.";
+      status.textContent = "넘겼습니다. 이 창을 닫고 홈 화면의 금고 앱으로 돌아가세요. 금고 앱의 \"Phantom 응답\" 화면이 자동으로 받으면 마무리 버튼을 한 번 누르세요(주문이면 그때 지문 한 번).";
     },
     (e) => {
       status.className = "bad";
@@ -181,7 +191,10 @@ export async function renderPhantomReturn(
   let running = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const pollMs = opts.pollMs ?? PHANTOM_POLL_MS;
-  const finishButton = h("button", { id: "phantom-finish", onclick: () => void finishOnce() }, "생체 인증 후 응답 받아 마무리") as HTMLButtonElement;
+  const isOrder = pending?.purpose.kind === "phoenix-order";
+  // 금고 생체 인증은 주문의 위임 키를 풀 때만 한다(#123). 연결·위임 설정/해지·해제는 응답 검사만 하고 마무리한다
+  const finishLabel = isOrder ? "응답 확인 후 지문 한 번으로 보내기" : "응답 받아 마무리";
+  const finishButton = h("button", { id: "phantom-finish", onclick: () => void finishOnce() }, finishLabel) as HTMLButtonElement;
   const discardButton = h("button", { class: "secondary", id: "phantom-discard", onclick: () => void discard() }, pending?.purpose.kind === "phoenix-order" ? "이 요청 버리기(예약한 하루 사용량 돌려받기)" : "이 요청 버리기") as HTMLButtonElement;
   const backButton = () => h("button", { onclick: () => go("#/phoenix") }, "Phoenix 화면으로");
 
@@ -196,7 +209,7 @@ export async function renderPhantomReturn(
   };
   const showArrived = () => {
     wait.className = "ok small";
-    wait.textContent = "Phantom 응답이 도착했습니다. 아래 버튼을 눌러 생체 인증 후 마무리하세요.";
+    wait.textContent = isOrder ? "Phantom 응답이 도착했습니다. 아래 버튼을 누르면 응답을 확인한 뒤 지문 한 번으로 주문을 보냅니다." : "Phantom 응답이 도착했습니다. 아래 버튼을 눌러 마무리하세요.";
   };
   /** 요청이 이 저장소에서 사라짐: 다른 창(예: Chrome 탭)이 먼저 마무리했거나, 버렸거나, 만료됐다 */
   const showGone = (refunded: string | null) => {
@@ -310,7 +323,7 @@ export async function renderPhantomReturn(
       finished = true;
       body.replaceChildren(...describe(res), backButton());
     } catch (e) {
-      // 요청이 남아 있으면(맞지 않는 응답을 버림, 생체 인증 취소, 확인할 수 없는 거절 응답) 다시 누를 수 있다
+      // 요청이 남아 있으면(맞지 않는 응답을 버림, 주문의 생체 인증 취소, 확인할 수 없는 거절 응답) 다시 누를 수 있다
       if (await store.loadPending().catch(() => null)) {
         out.textContent = errorText(e);
         return;
@@ -320,7 +333,6 @@ export async function renderPhantomReturn(
       body.replaceChildren(h("p", { class: "bad" }, `${errorText(e)}`), h("p", { class: "muted small" }, "이 요청은 다시 쓸 수 없습니다. Phoenix 화면에서 처음부터 다시 하세요."), backButton());
     }
   };
-  const isOrder = pending?.purpose.kind === "phoenix-order";
 
   if (!pending) {
     body.replaceChildren(h("p", { class: "muted" }, "기다리는 Phantom 요청이 없습니다."), backButton());
@@ -331,8 +343,14 @@ export async function renderPhantomReturn(
       : opts.inBrowserTab
         ? `Phantom이 이 브라우저 탭으로 돌려보낸 응답입니다. ${opts.shared === true ? "금고 앱에도 넘겼으니 홈 화면의 금고 앱으로 돌아가 마무리하세요. " : opts.shared === false ? "금고 앱으로 넘기지 못했습니다. " : ""}이 탭에서 바로 마무리해도 됩니다. 먼저 마무리한 쪽만 보내고, 같은 요청을 두 번 보내지 않습니다.`
         : "Phantom이 이 앱으로 돌려보낸 응답입니다.";
+    // 주문이면 지문을 대기 전에 무엇을 보내는지 보여 준다(#123 리뷰: 이 화면의 지문이 주문의 유일한 금고 인증이다).
+    // 값은 기다리는 요청에 저장한 승인 요청(params)에서 금고가 직접 만든다(서버 문자열을 쓰지 않는다)
+    const orderSummary = isOrder && pending.purpose.kind === "phoenix-order"
+      ? orderLines(reviewOrder(pending.purpose.approval, await loadPhoenixDelegateKey().catch(() => null), table, await loadPhoenixLedger().catch(() => []), now()))
+      : [];
     body.replaceChildren(
       h("p", {}, `${what} 응답을 마무리합니다.`),
+      ...orderSummary,
       h("p", { class: "muted small", id: "phantom-return-where" }, where),
       h("p", { class: "muted small" }, "금고가 만든 트랜잭션과 바이트까지 같은지(명령·계정·수수료 지불자), 지갑 서명이 맞는지 확인한 뒤에만 보냅니다."),
       h("p", { class: "muted small" }, "받은 응답이 이 요청과 맞지 않으면 그 응답만 버리고 요청은 남겨 둡니다(진짜 응답을 계속 받을 수 있습니다)."),

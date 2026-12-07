@@ -14,7 +14,7 @@ Source code of the **elysia AID passkey vault**, a phone PWA that holds your exc
 
 ## What it is
 
-elysia AID lets an AI assistant (for example Claude, through a connector) prepare exchange actions such as "buy 10,000 KRW of BTC" or "withdraw to my *Main wallet* address" on your behalf. The AI and the AID server never hold your execution key. Every action that moves funds becomes an *approval request* that you review and sign in this vault on your phone.
+elysia AID lets an AI assistant (for example Claude, through a plugin) prepare exchange actions such as "buy 10,000 KRW of BTC" or "withdraw to my *Main wallet* address" on your behalf. The AI and the AID server never hold your execution key. Every action that moves funds becomes an *approval request* that you review and sign in this vault on your phone.
 
 ```
 You ──"buy 10,000 KRW of BTC"──▶ AI assistant ──plan──▶ AID server ──approval request──▶ Vault (your phone)
@@ -63,7 +63,7 @@ The hosted service (vault + AID server + virtual exchange) is open to anyone dur
 1. **Phone**: open the trial link (or a personal invite link from the operator), add the vault to the home screen (iPhone: Share → Add to Home Screen), and open it from the home screen icon from then on.
 2. **Phone vault**: enter a name, create the account with the invite code, and confirm with your fingerprint or Face ID.
 3. **Phone vault**: use the virtual exchange test key, keep the default limits, save, and turn on notifications.
-4. **PC**: follow *How to connect an AI* on the vault's completion screen to add the connector in claude.ai. On the consent screen, check that the **account code** matches the code on the vault home screen.
+4. **PC**: follow *How to connect an AI* on the vault's completion screen to add the plugin in claude.ai. On the consent screen, check that the **account code** matches the code on the vault home screen.
 5. **AI app**: ask "What is the BTC price?" first (no funds move), then "Buy 10,000 KRW of BTC". Confirm the AI's plan, approve on your phone, and the AI reports the result.
 
 Every Upbit-style request asks for your passkey each time; there is no tap-only approval for it.

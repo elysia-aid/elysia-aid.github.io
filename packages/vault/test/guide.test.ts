@@ -1,8 +1,24 @@
 import { describe, expect, it } from "vitest";
 import { firstPrompts, practiceAccountNote } from "@elysia-aid/shared";
-import { codeCompareBox, connectedAiLine, deviceKind, firstPromptBox, installGuide, limitsDiagram, replacedCard } from "../src/ui/guide.js";
+import { claudeSteps, codeCompareBox, connectedAiLine, deviceKind, firstPromptBox, installGuide, limitsDiagram, replacedCard } from "../src/ui/guide.js";
+import { connectAiBody } from "../src/ui/connect-ai.js";
 
 describe("beginner guide pieces (#11)", () => {
+  it("claude.ai steps use the renamed menu: 설정 → 플러그인 → 커스텀 추가 (#124)", () => {
+    const steps = claudeSteps("https://aid.example/mcp", "AB12");
+    const taps = [...steps.querySelectorAll(".shot-tap")].map((e) => e.textContent);
+    expect(taps.slice(0, 4)).toEqual(["내 이름", "설정", "플러그인", "커스텀 추가"]);
+    expect(steps.textContent).toContain("URL: https://aid.example/mcp");
+    expect(steps.textContent).not.toContain("커넥터");
+    expect(firstPromptBox("mock-upbit").textContent).not.toContain("커넥터");
+    // 연결 화면: claude.ai 부분과 주소 안내에 "커넥터"가 없다(ChatGPT는 자기 메뉴 이름 "앱·커넥터"를 그대로 쓴다)
+    const body = connectAiBody("https://aid.example/mcp", null, document.createElement("button"), document.createElement("div"));
+    expect(body.textContent).toContain("플러그인 주소");
+    const chatgpt = [...body.querySelectorAll("details")].find((d) => d.querySelector("summary")?.textContent?.startsWith("ChatGPT"));
+    chatgpt?.remove();
+    expect(body.textContent).not.toContain("커넥터");
+  });
+
   it("first prompts: three upbit examples; practice-account sentence only on mock servers", () => {
     expect(firstPrompts("mock-upbit")).toHaveLength(3);
     const box = firstPromptBox("mock-upbit");

@@ -99,7 +99,7 @@ export class LoginCancelledError extends Error {
 }
 
 /**
- * AI 커넥터 연결(OAuth) 동의를 금고 안에서(#93). 기기 토큰을 쓰지 않는다(금고를 연결하지 않은 PC 브라우저에서도 동의).
+ * AI 플러그인 연결(OAuth) 동의를 금고 안에서(#93). 기기 토큰을 쓰지 않는다(금고를 연결하지 않은 PC 브라우저에서도 동의).
  * 1) 요청 정보 + 패스키 옵션 2) 이 연결용 패스키 로그인 → 어느 계정인지 3) 허용·거부 → 돌아갈 주소(검사 후에만 이동).
  */
 export async function consentOptions(origin: string, req: string, fetchFn: typeof fetch = fetch): Promise<OAuthConsentOptionsResponse> {

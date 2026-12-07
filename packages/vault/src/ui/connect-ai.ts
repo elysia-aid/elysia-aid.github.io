@@ -5,7 +5,7 @@ import { accountLine } from "./space.js";
 import { claudeSteps, connectedAiLine, firstPromptBox as promptBox } from "./guide.js";
 
 /**
- * #/connect-ai: AI 앱(Claude·ChatGPT)에 커넥터를 추가하는 방법. 이 일은 폰 금고 밖(PC)에서 하므로
+ * #/connect-ai: AI 앱(Claude·ChatGPT)에 elysia AID를 추가하는 방법(claude.ai 메뉴 이름은 "플러그인", ChatGPT는 "앱·커넥터"). 이 일은 폰 금고 밖(PC)에서 하므로
  * 주소·누를 곳·어떤 패스키로 로그인하는지·계정 코드 대조를 한 화면에 화면 순서대로 모은다.
  */
 export const connectorUrl = (): string => `${__SERVER_ORIGIN__}/mcp`;
@@ -26,7 +26,7 @@ export function connectAiBody(url: string, account: { name: string | null; code:
     { class: "card" },
     h("p", {}, "PC의 claude.ai에 elysia AID를 추가하면, AI가 만든 요청이 이 폰으로 옵니다. 약 3분 걸립니다."),
     account ? accountLine(account) : h("div", { class: "acct" }),
-    h("p", { class: "muted small" }, "커넥터 주소 (2번에서 붙여 넣기)"),
+    h("p", { class: "muted small" }, "플러그인 주소 (2번에서 붙여 넣기)"),
     h("p", { class: "connector-url mono" }, url),
     copyButton(url, "주소 복사"),
     h("details", { class: "other", open: true }, h("summary", {}, "Claude (claude.ai 웹·데스크톱) 순서"), steps),
@@ -77,7 +77,7 @@ export function renderConnectAi(root: HTMLElement, api: VaultApi, go: (r: string
         out.replaceChildren(
           h("div", { class: "warn small" },
             h("p", {}, `이 금고의 계정(계정 코드 ${code})에 연결된 AI가 아직 없습니다.`),
-            h("p", {}, "claude.ai에서 연결을 끝냈는데도 이렇게 나오면 다른 계정으로 로그인한 것입니다. claude.ai 설정 → 커넥터에서 elysia AID 연결을 끊고 다시 연결한 뒤, 동의 화면의 계정 코드가 ", h("strong", {}, code), "인지 확인하세요.")),
+            h("p", {}, "claude.ai에서 연결을 끝냈는데도 이렇게 나오면 다른 계정으로 로그인한 것입니다. claude.ai 설정 → 플러그인에서 elysia AID 연결을 끊고 다시 연결한 뒤, 동의 화면의 계정 코드가 ", h("strong", {}, code), "인지 확인하세요.")),
         );
       }
     } catch (e) {

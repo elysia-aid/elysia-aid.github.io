@@ -9,7 +9,7 @@ You tell an AI what to do, and you approve the moment money moves on your own ph
 The vault app is in Korean. This guide quotes each button label in Korean, followed by its meaning, so you can match it on screen. The virtual exchange appears in the app as "가상거래소(테스트)" ("virtual exchange (test)").
 
 To look at the screens before you start, open https://elysia-aid.github.io/#/preview. It walks through every screen with sample data and does not save or send anything.
-> **This vault (https://elysia-aid.github.io, GitHub Pages) is separate from the vault at vault.elysia.land.** It has its own AID server, so accounts, passkeys and exchange keys are not shared. If you use vault.elysia.land, you can keep using it; you do not have to move. To try this vault, sign up here with the trial code and register your exchange keys again. In claude.ai, add this vault's connector URL (below) as its own connector; when you connect, the sign-in opens in the vault ("패스키로 로그인", "sign in with a passkey").
+> **This vault (https://elysia-aid.github.io, GitHub Pages) is separate from the vault at vault.elysia.land.** It has its own AID server, so accounts, passkeys and exchange keys are not shared. If you use vault.elysia.land, you can keep using it; you do not have to move. To try this vault, sign up here with the trial code and register your exchange keys again. In claude.ai, add this vault's plugin URL (below) as its own plugin; when you connect, the sign-in opens in the vault ("패스키로 로그인", "sign in with a passkey").
 
 ## How one request travels
 
@@ -39,7 +39,7 @@ Virtual exchange ◀──⑤ re-check, then send── AID server ◀──④ 
 ## What you need
 
 - One phone (Android Chrome or iPhone Safari) with fingerprint or Face ID turned on.
-- One PC (you add the connector on claude.ai in a desktop browser).
+- One PC (you add the plugin on claude.ai in a desktop browser).
 - One claude.ai account.
 - **Public trial link**: https://elysia-aid.github.io/#/join/VS8XQ-GUWNK
   - Trial code `VS8XQ-GUWNK`. It is a shared code anyone can use, for up to 100 sign-ups until December 31, 2026. One network (IP address) can create up to 5 accounts per hour.
@@ -53,20 +53,20 @@ Virtual exchange ◀──⑤ re-check, then send── AID server ◀──④ 
 | 2 | Phone vault | "가상거래소(테스트)로 시작하기" (Start with the virtual exchange) → enter a name → "초대 코드로 계정 만들기" (Create account with invite code) → fingerprint. The code fills in automatically. If it is empty on iPhone, copy it with the copy button on the invite screen and paste it, or type `VS8XQ-GUWNK` |
 | 3 | Phone vault | The address book already has a test wallet, so tap "다음" (Next) → "가상거래소(테스트) 테스트 키 사용" (Use the virtual exchange test key) → keep the default limits and tap "다음" (Next) → save |
 | 4 | Phone vault | On the completion screen, tap "알림 켜기" (Turn on notifications) |
-| 5 | PC | Open "AI 연결 방법 보기" (How to connect an AI) on the completion screen, keep it on your phone, and follow it to add the connector in claude.ai on your PC (see "Connect claude.ai" below) |
+| 5 | PC | Open "AI 연결 방법 보기" (How to connect an AI) on the completion screen, keep it on your phone, and follow it to add the plugin in claude.ai on your PC (see "Connect claude.ai" below) |
 | 6 | Phone vault | Tap "연결 확인" (Check connection). When the home screen shows "연결된 AI: Claude" (Connected AI: Claude), you are ready |
 
 If you get stuck, ask Claude **"How do I start with elysia?"** It tells you the one next step, with a link into the vault.
 
 ## Connect claude.ai (the hardest step)
 
-1. On your PC, claude.ai → your name (bottom left) → **Settings** → **Connectors**
-2. At the bottom, **Add custom connector** → name `elysia AID`, URL `https://aid.dev.elysia.land/mcp` → **Add**
+1. On your PC, claude.ai → your name (bottom left) → **Settings** → **Plugins**
+2. **Add custom** → name `elysia AID`, URL `https://aid.dev.elysia.land/mcp` → **Add**
 3. Click **Connect** next to elysia AID → in the login window, sign in with a passkey
 4. If your PC has no passkey, choose **Use another device** (or "phone or tablet") → scan the QR code on the PC with your phone camera → fingerprint. If several accounts appear, pick the account name shown on the vault home screen
 5. Check that the **account code** on the consent screen (4 letters, for example `PDAS`) matches the large account code on the vault screen → **Allow**
    - **If the codes differ**: do not allow. Choose to sign in with a different account → sign in with this phone as in step 4
-6. When you are back in claude.ai you are done. Tap "연결 확인" (Check connection) in the vault, and make sure elysia AID is turned on in the tools menu under the chat box. Once connected, the same connector also works in the Claude mobile app.
+6. When you are back in claude.ai you are done. Tap "연결 확인" (Check connection) in the vault, and make sure elysia AID is turned on in the tools menu under the chat box. Once connected, the same plugin also works in the Claude mobile app.
 
 ## First things to ask
 
@@ -82,7 +82,7 @@ Try them in order. Prices and amounts are in Korean won (KRW), and markets look 
 
 - For any request that moves funds, Claude first asks you to confirm, showing the fee and the amount you will receive. Reply "proceed", a notification arrives on your phone, and after you check the request in the vault and use your fingerprint you see the approval complete. Every virtual exchange order and withdrawal asks for your fingerprint each time.
 - When you ask for your vault limits, the vault list shows a request from the AI to read your limits. Open it with your fingerprint, check the values it will send, then send or reject it. Keys and the address book are never sent.
-- If Claude refuses because it thinks this is a mock connector and it cannot place orders, open the vault home screen, find the tips for talking to Claude, tap the item about this refusal, copy the sentence it shows and send it to Claude as is. Or restart from the connector menu with **elysia 시작하기 / elysia 현물 주문 / elysia 출금** (start / spot order / withdraw), in apps that support it.
+- If Claude refuses because it thinks this is a mock plugin and it cannot place orders, open the vault home screen, find the tips for talking to Claude, tap the item about this refusal, copy the sentence it shows and send it to Claude as is. Or restart from the plugin menu with **elysia 시작하기 / elysia 현물 주문 / elysia 출금** (start / spot order / withdraw), in apps that support it.
 
 ## What to check on the approval screen
 
@@ -112,10 +112,10 @@ When you buy by amount (KRW) the vault checks your KRW limit. When you sell or w
 |---|---|
 | On iPhone, opening the home screen icon says there is no vault | You created the vault in Safari. On iPhone, Safari and the home screen app have separate storage. Register again from the home screen icon |
 | No notifications | Vault settings → turn on notifications → send a test notification. On iPhone, notifications only work in the home screen app. Without a notification, open the vault app and the request is in the pending list |
-| Claude works, but the vault home screen shows no connected AI | Your PC signed in with a different account. In claude.ai Settings → Connectors, disconnect elysia AID → connect again → choose "Use another device" and pick this phone → check the account code on the consent screen |
+| Claude works, but the vault home screen shows no connected AI | Your PC signed in with a different account. In claude.ai Settings → Plugins, disconnect elysia AID → connect again → choose "Use another device" and pick this phone → check the account code on the consent screen |
 | The account code on the consent screen differs from the phone | **Do not allow.** Sign in with a different account → sign in with this phone |
 | After scanning the QR code, several accounts appear on the phone | Pick the account name shown on the vault home screen. You can rename the account in vault settings to tell them apart. Delete unused passkeys in your password manager |
-| Claude refuses, saying it is a mock connector and cannot order | Copy the suggested sentence from the vault home screen and send it, or restart with **elysia 시작하기** (start) in the connector menu |
+| Claude refuses, saying it is a mock plugin and cannot order | Copy the suggested sentence from the vault home screen and send it, or restart with **elysia 시작하기** (start) in the plugin menu |
 | Claude says it is not connected | Turn on elysia AID in the tools menu under the chat box. Also tap "연결 확인" (Check connection) in the vault |
 | After signing in, the vault says this account is already connected to another vault app | A vault app for this account exists elsewhere (another phone, or Safari versus the home screen app on iPhone). If you have a vault app you normally use, cancel and open that one. Switching disconnects the other app |
 | The vault home screen says this phone's vault was disconnected | Someone signed in to the same account elsewhere. To keep using this phone, reconnect it and sign in with your passkey. If it was not you, reconnect and tell the operator |

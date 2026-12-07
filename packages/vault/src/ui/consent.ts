@@ -4,7 +4,7 @@ import { consentDecide, consentLogin, consentOptions } from "../account.js";
 import { chip } from "./space.js";
 
 /**
- * #/consent/<연결 요청 id>: AI 커넥터 연결(OAuth) 동의(#93).
+ * #/consent/<연결 요청 id>: AI 플러그인 연결(OAuth) 동의(#93).
  * 금고가 GitHub Pages(`<금고조직>.github.io`)로 옮겨 패스키 rpId가 금고 호스트가 되면 aid 웹은 패스키를 쓸 수 없다.
  * 그래서 aid 서버의 동의 화면이 이 화면으로 보낸다. aid 웹 동의 화면과 같은 규칙:
  * - 이 연결을 위해 방금 패스키로 로그인한 사람만(남아 있던 기기 연결로 넘어가지 않는다)
@@ -25,7 +25,7 @@ export async function renderConsent(root: HTMLElement, reqId: string, navigate: 
 }
 
 function failCard(e: unknown): HTMLElement {
-  return h("section", { class: "card" }, h("p", { class: "bad", role: "alert" }, errorText(e)), h("p", { class: "muted small" }, "AI 앱(예: claude.ai 커넥터)에서 연결을 다시 시작하세요."));
+  return h("section", { class: "card" }, h("p", { class: "bad", role: "alert" }, errorText(e)), h("p", { class: "muted small" }, "AI 앱(예: claude.ai 플러그인)에서 연결을 다시 시작하세요."));
 }
 
 function clientLines(c: OAuthConsentOptionsResponse["client"]): HTMLElement[] {

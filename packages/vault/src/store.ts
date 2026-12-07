@@ -251,14 +251,53 @@ export async function addPhoenixLedgerEntry(e: PhoenixLedgerEntry, today: string
 }
 
 /**
- * Phantom 딥링크 세션(이슈 #104). 딥링크 암호화용 X25519 비밀키와 Phantom session은 패스키 봉투 안에만 있다(solana/phantom-session.ts).
- * 키에 준하는 값이라 STORE에 둔다(금고를 지우면 함께 지워진다). 한 번에 하나만 둔다.
+ * Phantom 딥링크 세션(이슈 #104). 딥링크 암호화용 X25519 비밀키와 Phantom session은 기기 봉인 키로 봉인한 암호문으로만 둔다
+ * (solana/phantom-session.ts, #123: 패스키 봉투에서 기기 키로 옮김). 키에 준하는 값이라 STORE에 둔다(금고를 지우면 함께 지워진다). 한 번에 하나만 둔다.
  */
 const PHANTOM_SESSION = "phantom_session";
 
 export async function savePhantomSession(s: StoredPhantomSession, dbName?: string): Promise<void> {
-  if (!isStoredPhantomSession(s) || "dapp_secret_key" in s) throw new Error("Phantom 세션은 패스키 봉투로 봉인한 형태로만 저장합니다.");
+  if (!isStoredPhantomSession(s) || "dapp_secret_key" in s) throw new Error("Phantom 세션은 기기 봉인 키로 봉인한 형태로만 저장합니다.");
   await tx("readwrite", (st) => st.put(s, PHANTOM_SESSION), dbName);
+}
+
+/**
+ * Phantom 세션 기기 봉인 키(#123): 추출 불가 AES-GCM CryptoKey를 그대로 둔다(실행 키와 같은 방식, 원본을 읽을 수 없다).
+ * 세션 암호문과 같이 STORE에 둔다(금고를 지우면 함께 지워진다). 없으면 만들어 넣는다. 두 탭이 동시에 만들면 먼저 넣은 쪽을 쓴다.
+ */
+const PHANTOM_SEAL_KEY = "phantom_seal_key";
+
+/** 쓸 수 있는 봉인 키인지(추출 불가 AES-GCM 256, 암호화·복호화). 맞지 않는 값이 남아 있으면 새 키로 바꿔 넣는다 */
+function isSealKey(v: unknown): v is CryptoKey {
+  if (!(v instanceof CryptoKey) || v.extractable) return false;
+  const alg = v.algorithm as AesKeyAlgorithm;
+  return alg.name === "AES-GCM" && alg.length === 256 && v.usages.includes("encrypt") && v.usages.includes("decrypt");
+}
+
+export async function loadOrCreatePhantomSealKey(create: () => Promise<CryptoKey>, dbName?: string): Promise<CryptoKey> {
+  const cur = (await tx("readonly", (s) => s.get(PHANTOM_SEAL_KEY), dbName)) as unknown;
+  if (isSealKey(cur)) return cur;
+  const fresh = await create();
+  if (fresh.extractable) throw new Error("Phantom 세션 봉인 키는 추출 불가 키로만 저장합니다.");
+  // 읽고 없을 때만 넣기를 한 트랜잭션에서 한다(다른 탭이 먼저 넣었으면 그 키를 쓴다)
+  const db = await openDb(dbName);
+  try {
+    return await new Promise<CryptoKey>((resolve, reject) => {
+      const t = db.transaction(STORE, "readwrite");
+      const s = t.objectStore(STORE);
+      let out: CryptoKey = fresh;
+      const g = s.get(PHANTOM_SEAL_KEY);
+      g.onsuccess = () => {
+        if (isSealKey(g.result)) out = g.result;
+        else s.put(fresh, PHANTOM_SEAL_KEY);
+      };
+      t.oncomplete = () => resolve(out);
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(t.error);
+    });
+  } finally {
+    db.close();
+  }
 }
 
 export async function loadPhantomSession(dbName?: string): Promise<StoredPhantomSession | null> {

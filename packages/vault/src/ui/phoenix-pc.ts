@@ -3,6 +3,7 @@ import { h, mount, errorText } from "../dom.js";
 import { discoverWalletStandard, type MainWallet, type MainWalletConnector } from "../solana/wallet-standard.js";
 import { describeHandoff, handoffMismatch, runHandoff, type HandoffExpected } from "../phoenix/flow.js";
 import type { PhoenixHandoffApi } from "../phoenix/api.js";
+import { buildFooter } from "./home.js";
 
 /**
  * 화면 #/phoenix-pc/<코드>: PC에서 Phoenix 위임 설정·해지(사용자 결정 2026-12-07: 위임 설정은 PC에서).
@@ -23,6 +24,8 @@ export async function renderPhoenixPc(root: HTMLElement, code: string, expected:
       body),
     h("section", { class: "card" }, h("h2", {}, "메인 솔라나 지갑"), walletArea),
     out,
+    // 금고 홈과 같은 build 꼬리말(#124): PC에서 연 화면이 어느 빌드인지 폰과 맞춰 본다
+    buildFooter(),
   );
   if (!PhoenixHandoffCode.safeParse(code).success) {
     body.replaceChildren(h("p", { class: "bad" }, "주소가 올바르지 않습니다. 폰 금고에서 다시 만드세요."));

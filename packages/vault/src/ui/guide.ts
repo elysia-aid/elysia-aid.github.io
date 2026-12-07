@@ -20,7 +20,7 @@ export function firstPromptBox(exchange: ExchangeKind): HTMLElement {
       h(
         "details",
         { class: "other refusal-help" },
-        h("summary", {}, "AI가 \"모의 커넥터라 주문할 수 없다\"고 하면"),
+        h("summary", {}, "AI가 \"모의 플러그인이라 주문할 수 없다\"고 하면"),
         h("p", { class: "small" }, "아래 문장을 복사해 Claude에게 그대로 보내세요."),
         h("p", { class: "quote small" }, note),
         copyButton(note, "문장 복사"),
@@ -68,9 +68,9 @@ export function claudeSteps(url: string, code: string | null): HTMLElement {
   return h(
     "ol",
     { class: "shot-steps", "aria-label": "Claude 연결 순서" },
-    shot(1, "PC · claude.ai", ["PC에서 claude.ai에 로그인합니다. 왼쪽 아래 내 이름을 누릅니다."], ["내 이름", "설정", "커넥터"]),
-    shot(2, "PC · 설정 → 커넥터", ["맨 아래 ", h("strong", {}, "커스텀 커넥터 추가"), "를 누르고, 이름과 주소를 넣은 뒤 ", h("strong", {}, "추가"), "를 누릅니다."], ["커스텀 커넥터 추가", "이름: elysia AID", `URL: ${url}`, "추가"]),
-    shot(3, "PC · 커넥터 목록", ["목록에 생긴 elysia AID의 ", h("strong", {}, "연결"), "을 누르면 로그인 창이 열립니다. ", h("strong", {}, "패스키로 로그인"), "을 누릅니다."], ["연결", "패스키로 로그인"]),
+    shot(1, "PC · claude.ai", ["PC에서 claude.ai에 로그인합니다. 왼쪽 아래 내 이름을 누릅니다."], ["내 이름", "설정", "플러그인"]),
+    shot(2, "PC · 설정 → 플러그인", [h("strong", {}, "커스텀 추가"), "를 누르고, 이름과 주소를 넣은 뒤 ", h("strong", {}, "추가"), "를 누릅니다."], ["커스텀 추가", "이름: elysia AID", `URL: ${url}`, "추가"]),
+    shot(3, "PC · 플러그인 목록", ["목록에 생긴 elysia AID의 ", h("strong", {}, "연결"), "을 누르면 로그인 창이 열립니다. ", h("strong", {}, "패스키로 로그인"), "을 누릅니다."], ["연결", "패스키로 로그인"]),
     shot(
       4,
       "PC 패스키 창 → 폰",

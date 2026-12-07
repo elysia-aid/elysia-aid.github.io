@@ -9,7 +9,7 @@
     "dev": "vite",
     "build": "tsc --noEmit -p tsconfig.json && vite build",
     "preview": "vite preview --host localhost --port 8787 --strictPort",
-    "test": "vitest run && node --test scripts/release-manifest.test.mjs",
+    "test": "vitest run && node --test scripts/release-manifest.test.mjs scripts/sw-stamp.test.mjs",
     "e2e": "vite build && node scripts/e2e.mjs",
     "preview-shots": "vite build && node scripts/preview-shots.mjs",
     "release": "vite build && node scripts/release-manifest.mjs",

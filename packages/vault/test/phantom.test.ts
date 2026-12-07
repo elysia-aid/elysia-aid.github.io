@@ -24,7 +24,7 @@ import {
 } from "@elysia-aid/shared";
 import { base58DecodeLong, decryptPhantomPayload, encryptPhantomPayload, newDappKeyPair, phantomSharedKey } from "../src/solana/phantom-crypto.js";
 import { PHANTOM_ANDROID_PACKAGE, PHANTOM_REQUEST_PARAM, checkResponseNonce, phantomLaunchUrl, readPhantomRedirect } from "../src/solana/phantom-deeplink.js";
-import { PHANTOM_SESSION_TTL_MS, openPhantomSession } from "../src/solana/phantom-session.js";
+import { PHANTOM_SESSION_TTL_MS, newPhantomSealKey, openPhantomSession } from "../src/solana/phantom-session.js";
 import { PhantomRelayError, type PhantomRelayApi } from "../src/solana/phantom-relay-api.js";
 import {
   checkPhantomArrival,
@@ -61,6 +61,8 @@ const MAIN_SECRET = "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb
 const NOW = Date.parse("2026-12-07T03:00:00Z");
 const PRF = new Uint8Array(32).fill(7);
 const OTHER_PRF = new Uint8Array(32).fill(9);
+/** 이 금고의 패스키(생체 인증) 흉내 */
+const passkey = async () => PRF.slice();
 const BINDING: PhoenixKeyBinding = { user_id: "usr_test", credential_id: "cred_test_AAAA", prf_salt: b64u(new Uint8Array(32).fill(1)) };
 const BASE = "https://vault.example/app/";
 const dbName = () => `aid-vault-phantom-test-${Math.random()}`;
@@ -269,9 +271,9 @@ function fakeApi(table: PhoenixMainnetTable, key: StoredPhoenixDelegateKey) {
 async function connected(name = dbName(), relay: PhantomRelayApi | null = fakeRelay()) {
   const ph = await fakePhantom();
   const d = depsFor(name, relay);
-  const url = await startPhantomConnect(d, PRF.slice());
+  const url = await startPhantomConnect(d);
   const back = returned(ph.connect(url));
-  const key = await newPhoenixDelegateKey(ph.address, 1, PRF, BINDING, new Date(NOW));
+  const key = await newPhoenixDelegateKey(ph.address, 0, PRF, BINDING, new Date(NOW));
   const table = await fakeTable();
   const f = fakeApi(table, key);
   const ret = (over: Partial<PhantomReturnDeps> = {}): PhantomReturnDeps => ({ ...d, unlock: async () => PRF.slice(), api: f.api, key, table, ledger: () => loadPhoenixLedger(name), ...over });
@@ -288,7 +290,6 @@ function orderDeps(c: Awaited<ReturnType<typeof connected>>) {
     table: c.table,
     ledger: () => loadPhoenixLedger(c.name),
     addLedger: (e: Parameters<typeof addPhoenixLedgerEntry>[0], t: string) => addPhoenixLedgerEntry(e, t, c.name),
-    unlock: async () => PRF.slice(),
     binding: BINDING,
     now: () => c.d.now(),
   };
@@ -350,46 +351,74 @@ describe("Phantom deep-link encryption (#104)", () => {
   });
 });
 
-describe("Phantom connect and session in the passkey envelope (#104)", () => {
-  it("connect: secret key sealed before leaving, request ID registered with the relay, response opens with this vault's passkey only", async () => {
+describe("Phantom connect and session sealed with a device-only key (#104, #123)", () => {
+  it("connect: no passkey at all; secret key sealed before leaving with a non-extractable device key, request ID registered with the relay, response opens only with that key", async () => {
     const name = dbName();
     const relay = fakeRelay();
     const ph = await fakePhantom();
     const d = depsFor(name, relay);
-    const url = await startPhantomConnect(d, PRF.slice());
+    const url = await startPhantomConnect(d);
     const redirect = new URL(new URL(url).searchParams.get("redirect_link")!);
     expect(redirect.origin + redirect.pathname).toBe(BASE);
     const id = redirect.searchParams.get(PHANTOM_REQUEST_PARAM)!;
     expect(relay.reg.has(id)).toBe(true);
     const stored = (await d.store.loadSession())!;
     expect(stored.state).toBe("connecting");
-    // 저장 형태에 비밀키 평문이 없다(봉투 안에만)
+    expect(stored.sealed.v).toBe(2);
+    // 저장 형태에 비밀키 평문이 없다(봉인 안에만)
     expect(JSON.stringify(stored)).not.toMatch(/dapp_secret_key/);
-    // 다른 패스키(PRF)로는 풀리지 않는다
-    await expect(openPhantomSession(stored, OTHER_PRF, BINDING, NOW)).rejects.toThrow(/풀지 못했습니다/);
-    await expect(openPhantomSession({ ...stored, address: ph.address }, PRF, BINDING, NOW)).rejects.toThrow(/풀지 못했습니다/);
+    // 봉인 키는 추출 불가다. 다시 불러도 같은 키라(저장소에 하나) 새로 불러온 키로 풀린다
+    const sealKey = await d.store.sealKey();
+    expect(sealKey.extractable).toBe(false);
+    await expect(crypto.subtle.exportKey("raw", sealKey)).rejects.toThrow();
+    expect((await openPhantomSession(stored, await d.store.sealKey(), BINDING, NOW)).pub.state).toBe("connecting");
+    // 다른 기기(다른 봉인 키), 다른 금고 레코드, 바뀐 공개 정보로는 풀리지 않는다
+    const otherDevice = await newPhantomSealKey();
+    await expect(openPhantomSession(stored, otherDevice, BINDING, NOW)).rejects.toThrow(/풀지 못했습니다/);
+    await expect(openPhantomSession(stored, sealKey, { ...BINDING, user_id: "usr_other" }, NOW)).rejects.toThrow(/풀지 못했습니다/);
+    await expect(openPhantomSession({ ...stored, address: ph.address }, sealKey, BINDING, NOW)).rejects.toThrow(/풀지 못했습니다/);
+    // 추출 가능한 키로는 봉인·풀기를 하지 않는다
+    const extractable = (await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"])) as CryptoKey;
+    await expect(openPhantomSession(stored, extractable, BINDING, NOW)).rejects.toThrow(/추출 불가가 아닙니다/);
 
     const back = returned(ph.connect(url));
     expect(back.requestId).toBe(id);
-    const ret: PhantomReturnDeps = { ...d, unlock: async () => PRF.slice(), api: {} as PhoenixApi, key: null, table: null, ledger: async () => [] };
-    // 생체 인증 취소: 요청은 남아 다시 할 수 있다
-    await expect(finishPhantomReturn(back.requestId, back.params, { ...ret, unlock: async () => Promise.reject(new DOMException("x", "NotAllowedError")) })).rejects.toThrow();
-    expect(await d.store.loadPending()).not.toBeNull();
+    const ret: PhantomReturnDeps = { ...d, unlock: async () => expect.fail("no passkey to connect"), api: {} as PhoenixApi, key: null, table: null, ledger: async () => [] };
     expect(await finishPhantomReturn(back.requestId, back.params, ret)).toEqual({ kind: "connected", address: ph.address });
     const s = (await d.store.loadSession())!;
     expect(phantomStatus(s, NOW)).toMatchObject({ state: "connected", address: ph.address });
     expect(JSON.stringify(s)).not.toContain(ph.session);
-    const opened = await openPhantomSession(s, PRF, BINDING, NOW);
+    const opened = await openPhantomSession(s, sealKey, BINDING, NOW);
     expect(opened.session).toBe(ph.session);
     // 1회용: 같은 응답을 다시 넣으면 거부
     await expect(finishPhantomReturn(back.requestId, back.params, ret)).rejects.toThrow(/요청이 이 금고에 없습니다/);
+  });
+
+  it("a session saved in the old passkey-envelope form (v1) is not read: the vault asks to connect again", async () => {
+    const name = dbName();
+    const d = depsFor(name, null);
+    await startPhantomConnect(d);
+    const s = (await d.store.loadSession())!;
+    // 예전 형식을 흉내 내 저장소에 바로 넣는다(저장 함수는 v2만 받는다)
+    await expect(d.store.saveSession({ ...s, sealed: { ...s.sealed, v: 1 } } as unknown as typeof s)).rejects.toThrow(/봉인한 형태로만/);
+    const req = indexedDB.open(name);
+    await new Promise<void>((resolve, reject) => {
+      req.onsuccess = () => {
+        const t = req.result.transaction("vault", "readwrite");
+        t.objectStore("vault").put({ ...s, sealed: { v: 1, iv: s.sealed.iv, ct: s.sealed.ct, credential_id: BINDING.credential_id } }, "phantom_session");
+        t.oncomplete = () => (req.result.close(), resolve());
+        t.onerror = () => reject(t.error);
+      };
+    });
+    expect(await d.store.loadSession()).toBeNull();
+    expect(phantomStatus(await d.store.loadSession(), NOW).state).toBe("none");
   });
 
   it("connect: a rejection cannot be verified, so the request and connecting record stay and the real response still connects (user decision (다))", async () => {
     const name = dbName();
     const ph = await fakePhantom();
     const d = depsFor(name, null);
-    const url = await startPhantomConnect(d, PRF.slice());
+    const url = await startPhantomConnect(d);
     const redirect = new URL(new URL(url).searchParams.get("redirect_link")!);
     redirect.searchParams.set("errorCode", "4001");
     redirect.searchParams.set("errorMessage", "Approved! Confirm again with Face ID");
@@ -414,36 +443,44 @@ describe("Phantom connect and session in the passkey envelope (#104)", () => {
     const { d, key, f } = await connected();
     d.clock.t = NOW + PHANTOM_SESSION_TTL_MS;
     expect(phantomStatus(await d.store.loadSession(), d.now()).state).toBe("expired");
-    await expect(startPhantomDelegate("delegate", key, f.api, d, PRF.slice())).rejects.toThrow(/만료/);
+    await expect(startPhantomDelegate("delegate", key, f.api, d, passkey)).rejects.toThrow(/만료/);
     expect(f.calls).toEqual([]);
     // 만료된 세션 해제: Phantom에 보낼 것 없이 금고 기록만 지운다
-    expect(await disconnectPhantom(d, PRF.slice())).toBeNull();
+    expect(await disconnectPhantom(d)).toBeNull();
     expect(await d.store.loadSession()).toBeNull();
 
     const c2 = await connected();
-    const url = (await disconnectPhantom(c2.d, PRF.slice()))!;
+    const url = (await disconnectPhantom(c2.d))!;
     const u = new URL(url);
     expect(u.origin + u.pathname).toBe("https://phantom.com/ul/v1/disconnect");
     expect(await c2.d.store.loadSession()).toBeNull();
     // 해제 뒤에는 서명 요청을 만들지 않는다
-    await expect(startPhantomDelegate("delegate", c2.key, c2.f.api, c2.d, PRF.slice())).rejects.toThrow(/연결돼 있지 않습니다/);
+    await expect(startPhantomDelegate("delegate", c2.key, c2.f.api, c2.d, passkey)).rejects.toThrow(/연결돼 있지 않습니다/);
     // Phantom이 값 없이 돌려보내면 해제 끝
     const back = returned(new URL(u.searchParams.get("redirect_link")!).toString());
     expect(await finishPhantomReturn(back.requestId, back.params, c2.ret())).toEqual({ kind: "disconnected" });
-    // 생체 인증 없이 해제: 금고 기록만 지운다
+    // 세션이 풀리지 않으면(봉인 키가 다름) Phantom에 알리지 않고 금고 기록만 지운다
     const c3 = await connected();
-    expect(await disconnectPhantom(c3.d, null)).toBeNull();
+    const otherKey = await newPhantomSealKey();
+    expect(await disconnectPhantom({ ...c3.d, store: { ...c3.d.store, sealKey: async () => otherKey } })).toBeNull();
     expect(await c3.d.store.loadSession()).toBeNull();
   });
 });
 
 describe("Phantom signTransaction: only the vault-built transaction is accepted (#104)", () => {
-  it("delegate via Phantom: vault builds DelegateTrader, Phantom signs as fee payer, the vault re-checks and submits", async () => {
+  it("delegate via Phantom: vault builds DelegateTrader, Phantom signs as fee payer, the vault re-checks and submits — one vault passkey at the start, none at the finish (#123 review)", async () => {
     const { ph, d, key, f, ret } = await connected();
-    const url = await startPhantomDelegate("delegate", key, f.api, d, PRF.slice());
+    // 생체 인증을 취소하거나 다른 패스키면 서버에 묻지도, 요청을 만들지도 않는다
+    await expect(startPhantomDelegate("delegate", key, f.api, d, async () => Promise.reject(new DOMException("x", "NotAllowedError")))).rejects.toThrow();
+    await expect(startPhantomDelegate("delegate", key, f.api, d, async () => OTHER_PRF.slice())).rejects.toThrow(/풀지 못했습니다/);
+    expect(f.calls).toEqual([]);
+    expect(await d.store.loadPending()).toBeNull();
+    const asked: string[] = [];
+    const url = await startPhantomDelegate("delegate", key, f.api, d, async () => (asked.push("passkey"), PRF.slice()));
+    expect(asked).toEqual(["passkey"]);
     expect(f.calls).toEqual([`delegatePrepare:${key.publicKey}`]);
     const back = returned(await ph.signTransaction(url));
-    const r = await finishPhantomReturn(back.requestId, back.params, ret());
+    const r = await finishPhantomReturn(back.requestId, back.params, ret({ unlock: async () => expect.fail("no second passkey at the finish of a delegate transaction") }));
     expect(r).toMatchObject({ kind: "phoenix-delegate", plan_kind: "delegate", send: { status: "sent" } });
     const tx = parseTransaction(base64ToBytes(f.submitted[0]!));
     expect(tx.parsed.accountKeys[0]).toBe(ph.address);
@@ -460,7 +497,7 @@ describe("Phantom signTransaction: only the vault-built transaction is accepted 
   ] as const) {
     it(`delegate: refuses a Phantom response that ${tamper}; nothing is submitted, the request stays and the real response still goes through`, async () => {
       const { ph, d, key, f, ret } = await connected();
-      const url = await startPhantomDelegate("delegate", key, f.api, d, PRF.slice());
+      const url = await startPhantomDelegate("delegate", key, f.api, d, passkey);
       const back = returned(await ph.signTransaction(url, tamper));
       await expect(finishPhantomReturn(back.requestId, back.params, ret())).rejects.toThrow(err);
       expect(f.submitted).toEqual([]);
@@ -491,32 +528,32 @@ describe("Phantom signTransaction: only the vault-built transaction is accepted 
 
   it("refuses a response for another request ID, a replayed nonce, and a session that was replaced", async () => {
     const { ph, d, key, f, ret } = await connected();
-    const url1 = await startPhantomDelegate("delegate", key, f.api, d, PRF.slice());
+    const url1 = await startPhantomDelegate("delegate", key, f.api, d, passkey);
     const back1 = returned(await ph.signTransaction(url1));
     // 새 요청을 만들면 앞 요청의 응답은 받지 않는다(기다리는 요청은 하나)
-    const url2 = await startPhantomDelegate("revoke", key, f.api, d, PRF.slice());
+    const url2 = await startPhantomDelegate("revoke", key, f.api, d, passkey);
     await expect(finishPhantomReturn(back1.requestId, back1.params, ret())).rejects.toThrow(/요청이 이 금고에 없습니다/);
     // 앞 응답의 값(nonce·data)을 새 요청 ID에 붙여도 거부: 해지 메시지와 달라 쓰지 않는다(그 응답만 버리고 요청은 남는다)
     const pending = (await d.store.loadPending())!;
     await expect(finishPhantomReturn(pending.id, back1.params, ret())).rejects.toThrow(/내용을 바꿔/);
     expect((await d.store.loadPending())!.id).toBe(pending.id);
     // 이미 쓴 응답(nonce)을 새 요청에 다시 넣는 것도 막힌다: 생체 인증 전에 버린다
-    const u2 = await startPhantomDelegate("revoke", key, f.api, d, PRF.slice());
+    const u2 = await startPhantomDelegate("revoke", key, f.api, d, passkey);
     const used = returned(await ph.signTransaction(u2));
     expect(await finishPhantomReturn(used.requestId, used.params, ret())).toMatchObject({ kind: "phoenix-delegate" });
-    await startPhantomDelegate("revoke", key, f.api, d, PRF.slice());
+    await startPhantomDelegate("revoke", key, f.api, d, passkey);
     const p3 = (await d.store.loadPending())!;
     await expect(finishPhantomReturn(p3.id, used.params, ret({ unlock: async () => expect.fail("no passkey for a replay") }))).rejects.toThrow(/이미 받은/);
     // 새 연결은 서명을 기다리던 요청을 대체한다(#119). 이전 세션으로 보낸 요청의 응답은 받지 않는다
-    const url4 = await startPhantomDelegate("revoke", key, f.api, d, PRF.slice());
+    const url4 = await startPhantomDelegate("revoke", key, f.api, d, passkey);
     expect((await d.store.loadPending())!.method).toBe("signTransaction");
-    await startPhantomConnect(d, PRF.slice());
+    await startPhantomConnect(d);
     expect((await d.store.loadPending())!.method).toBe("connect");
     const back4 = returned(await ph.signTransaction(url4));
     await expect(finishPhantomReturn(back4.requestId, back4.params, ret())).rejects.toThrow(/요청이 이 금고에 없습니다/);
     // 같은 응답을 두 번 동시에 마무리해도 하나만 진행한다
     const fresh = await connected();
-    const u5 = await startPhantomDelegate("delegate", fresh.key, fresh.f.api, fresh.d, PRF.slice());
+    const u5 = await startPhantomDelegate("delegate", fresh.key, fresh.f.api, fresh.d, passkey);
     const b5 = returned(await fresh.ph.signTransaction(u5));
     const both = await Promise.allSettled([finishPhantomReturn(b5.requestId, b5.params, fresh.ret()), finishPhantomReturn(b5.requestId, b5.params, fresh.ret())]);
     expect(both.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
@@ -529,20 +566,20 @@ describe("Phantom signTransaction: only the vault-built transaction is accepted 
   it("refuses an expired request, a request another tab already took, a delegate record that does not match the key, and an order this vault did not reserve", async () => {
     const { ph, d, key, f, ret } = await connected();
     // 기다리는 요청 만료(10분)
-    const u1 = await startPhantomDelegate("delegate", key, f.api, d, PRF.slice());
+    const u1 = await startPhantomDelegate("delegate", key, f.api, d, passkey);
     const b1 = returned(await ph.signTransaction(u1));
     await expect(finishPhantomReturn(b1.requestId, b1.params, ret({ now: () => NOW + PHANTOM_PENDING_TTL_MS }))).rejects.toThrow(/만료/);
     expect(await d.store.loadPending()).toBeNull();
-    // 생체 인증하는 동안 다른 탭(같은 저장소)이 먼저 가져감
-    const u2 = await startPhantomDelegate("delegate", key, f.api, d, PRF.slice());
+    // 응답을 검사하는 동안 다른 탭(같은 저장소)이 먼저 가져감(세션을 푸는 순간에 끼워 넣는다)
+    const u2 = await startPhantomDelegate("delegate", key, f.api, d, passkey);
     const b2 = returned(await ph.signTransaction(u2));
     const otherTab = async () => {
       expect(await d.store.claimPending(b2.requestId)).toBe(true);
-      return PRF.slice();
+      return d.store.sealKey();
     };
-    await expect(finishPhantomReturn(b2.requestId, b2.params, ret({ unlock: otherTab }))).rejects.toThrow(/다른 창에서 이미/);
+    await expect(finishPhantomReturn(b2.requestId, b2.params, ret({ store: { ...d.store, sealKey: otherTab } }))).rejects.toThrow(/다른 창에서 이미/);
     // 위임 기록이 이 금고의 위임 키와 맞지 않음(기록을 바꿈)
-    const u3 = await startPhantomDelegate("delegate", key, f.api, d, PRF.slice());
+    const u3 = await startPhantomDelegate("delegate", key, f.api, d, passkey);
     const b3 = returned(await ph.signTransaction(u3));
     const p3 = (await d.store.loadPending())!;
     if (p3.purpose.kind !== "phoenix-delegate") throw new Error("unexpected");
@@ -555,14 +592,14 @@ describe("Phantom signTransaction: only the vault-built transaction is accepted 
     const c = await connected();
     const a = approvalFor(c.key, "apv_ph7");
     c.f.api.setApproval(a);
-    const deps = { api: c.f.api, key: c.key, table: c.table, ledger: () => loadPhoenixLedger(c.name), addLedger: (e: Parameters<typeof addPhoenixLedgerEntry>[0], t: string) => addPhoenixLedgerEntry(e, t, c.name), unlock: async () => PRF.slice(), binding: BINDING, now: () => NOW };
+    const deps = { api: c.f.api, key: c.key, table: c.table, ledger: () => loadPhoenixLedger(c.name), addLedger: (e: Parameters<typeof addPhoenixLedgerEntry>[0], t: string) => addPhoenixLedgerEntry(e, t, c.name), binding: BINDING, now: () => NOW };
     const url = await startPhantomOrder(a, deps, c.d);
     const back = returned(await c.ph.signTransaction(url));
     await expect(finishPhantomReturn(back.requestId, back.params, c.ret({ ledger: async () => [] }))).rejects.toThrow(/이 금고가 시작한 승인이 아닙니다/);
     expect(c.f.submitted).toEqual([]);
   });
 
-  it("order via Phantom with Lighthouse (#117): Phantom signs first and adds Lighthouse, the delegate key signs M' only after the second passkey, the server re-check passes", async () => {
+  it("order via Phantom with Lighthouse (#117): Phantom signs first and adds Lighthouse, the delegate key signs M' only after the single passkey on return, the server re-check passes", async () => {
     const c = await connected();
     const a = approvalFor(c.key, "apv_lh_ph");
     c.f.api.setApproval(a);
@@ -603,20 +640,65 @@ describe("Phantom signTransaction: only the vault-built transaction is accepted 
     expect(c.f.submitted).toEqual([]);
   });
 
-  it("order via Phantom: a second passkey with another PRF opens neither the session nor the delegate key; nothing is sent and the request stays", async () => {
+  it("order via Phantom: a passkey with another PRF does not open the delegate key; nothing is sent and the request stays", async () => {
     const c = await connected();
     const a = approvalFor(c.key, "apv_lh_prf");
     c.f.api.setApproval(a);
     const url = await startPhantomOrder(a, orderDeps(c), c.d);
     const back = returned(await c.ph.signTransaction(url, "lighthouse"));
-    await expect(finishPhantomReturn(back.requestId, back.params, c.ret({ unlock: async () => OTHER_PRF.slice() }))).rejects.toThrow(/풀지 못했습니다/);
+    await expect(finishPhantomReturn(back.requestId, back.params, c.ret({ unlock: async () => OTHER_PRF.slice() }))).rejects.toThrow(/위임 키를 풀지 못했습니다/);
     expect(c.f.submitted).toEqual([]);
     expect((await c.d.store.loadPending())!.id).toBe(back.requestId);
   });
 
+  it("order via Phantom (#123): cancelling the single passkey on return sends nothing; the request, the checked response and the reservation stay, and pressing again finishes", async () => {
+    const c = await connected();
+    const a = approvalFor(c.key, "apv_cancel1");
+    c.f.api.setApproval(a);
+    const url = await startPhantomOrder(a, orderDeps(c), c.d);
+    const back = returned(await c.ph.signTransaction(url));
+    const asked: string[] = [];
+    const cancel = async () => {
+      asked.push("passkey");
+      throw new DOMException("x", "NotAllowedError");
+    };
+    await expect(finishPhantomReturn(back.requestId, back.params, c.ret({ unlock: cancel }))).rejects.toThrow();
+    // 응답 검사를 통과한 뒤에만 지문을 물었다
+    expect(asked).toEqual(["passkey"]);
+    expect(c.f.calls).toEqual(["context"]);
+    expect(c.f.submitted).toEqual([]);
+    const left = (await c.d.store.loadPending())!;
+    expect(left.id).toBe(back.requestId);
+    expect(left.candidates).toEqual([back.params]);
+    expect(await loadPhoenixLedger(c.name)).toEqual([{ approval_id: "apv_cancel1", day: "2026-12-07", notional_micro: "75000000" }]);
+    // 다시 누르면(받아 둔 응답으로) 지문 한 번에 보낸다
+    const r = await finishPhantomReturn(back.requestId, null, c.ret());
+    expect(r.kind === "phoenix-order" && r.result.send.status).toBe("sent");
+    expect(c.f.submitted).toHaveLength(1);
+  });
+
+  it("order via Phantom (#123): a forged or tampered response is refused without asking for the passkey", async () => {
+    const c = await connected();
+    const a = approvalFor(c.key, "apv_forge1");
+    c.f.api.setApproval(a);
+    const url = await startPhantomOrder(a, orderDeps(c), c.d);
+    for (const tamper of ["add-instruction", "lighthouse-new-writable", "signature", "wrong-key"] as const) {
+      const bad = returned(await c.ph.signTransaction(url, tamper));
+      await expect(finishPhantomReturn(bad.requestId, bad.params, c.ret({ unlock: async () => expect.fail(`no passkey for ${tamper}`) }))).rejects.toThrow(/버렸습니다/);
+    }
+    expect(c.f.submitted).toEqual([]);
+    expect((await c.d.store.loadPending())!.candidates).toEqual([]);
+  });
+
+  it("delegate via Phantom refuses a key made for a trader account other than 0 (#123): nothing is asked of the server", async () => {
+    const { d, key, f } = await connected();
+    await expect(startPhantomDelegate("delegate", { ...key, trader_pda_index: 1 }, f.api, d, passkey)).rejects.toThrow(/0번/);
+    expect(f.calls).toEqual([]);
+  });
+
   it("delegate via Phantom with Lighthouse (#117): accepted within the rule and submitted with Phantom's message", async () => {
     const { ph, d, key, f, ret } = await connected();
-    const url = await startPhantomDelegate("delegate", key, f.api, d, PRF.slice());
+    const url = await startPhantomDelegate("delegate", key, f.api, d, passkey);
     const back = returned(await ph.signTransaction(url, "lighthouse"));
     expect(await finishPhantomReturn(back.requestId, back.params, ret())).toMatchObject({ kind: "phoenix-delegate", send: { status: "sent" } });
     const tx = parseTransaction(base64ToBytes(f.submitted[0]!));
@@ -624,18 +706,20 @@ describe("Phantom signTransaction: only the vault-built transaction is accepted 
     expect(await verifySolanaSignature(ph.address, tx.message, tx.signatures[0]!)).toBe(true);
   });
 
-  it("order via Phantom: Phantom signs first, the delegate key signs after the return, the server re-check passes", async () => {
+  it("order via Phantom (#123): the start asks for no passkey (0), the finish asks once (1); Phantom signs first, the delegate key signs after the return, the server re-check passes", async () => {
     const { ph, d, name, key, table, f, ret } = await connected();
     const a = approvalFor(key);
     f.api.setApproval(a);
     const order: string[] = [];
-    const url = await startPhantomOrder(a, { api: f.api, key, table, ledger: () => loadPhoenixLedger(name), addLedger: (e, t) => addPhoenixLedgerEntry(e, t, name), unlock: async () => (order.push("passkey"), PRF.slice()), binding: BINDING, now: () => NOW }, d);
-    expect(order).toEqual(["passkey"]);
+    // 시작 의존성에는 생체 인증 함수가 아예 없다(타입으로 막힌다). 세션은 기기 봉인 키로 푼다
+    const url = await startPhantomOrder(a, { api: f.api, key, table, ledger: () => loadPhoenixLedger(name), addLedger: (e, t) => addPhoenixLedgerEntry(e, t, name), binding: BINDING, now: () => NOW }, d);
+    expect(order).toEqual([]);
     expect(f.calls).toEqual(["context"]);
-    // 사용량은 보내기 전에 예약된다
+    // 사용량은 시작에서(보내기 전에) 예약된다
     expect(await loadPhoenixLedger(name)).toEqual([{ approval_id: a.approval_id, day: "2026-12-07", notional_micro: "75000000" }]);
     const back = returned(await ph.signTransaction(url));
-    const r = await finishPhantomReturn(back.requestId, back.params, ret());
+    const r = await finishPhantomReturn(back.requestId, back.params, ret({ unlock: async () => (order.push("passkey"), PRF.slice()) }));
+    expect(order).toEqual(["passkey"]);
     expect(r.kind).toBe("phoenix-order");
     if (r.kind !== "phoenix-order") return;
     expect(r.result.send.status).toBe("sent");
@@ -650,7 +734,7 @@ describe("Phantom signTransaction: only the vault-built transaction is accepted 
     const url2 = await startPhantomOrder(b, orderDeps(c), c.d);
     const back = returned(await c.ph.signTransaction(url2));
     // 해제는 금고 쪽만 하고 주문 요청은 남긴다(만료 때 예약을 돌려주려고)
-    expect(await disconnectPhantom(c.d, PRF.slice())).toBeNull();
+    expect(await disconnectPhantom(c.d)).toBeNull();
     expect(await c.d.store.loadSession()).toBeNull();
     expect((await c.d.store.loadPending())!.purpose.kind).toBe("phoenix-order");
     // 승인 만료 뒤에는 마무리하지 않는다(세션도 없다)
@@ -715,7 +799,7 @@ describe("Phantom signTransaction: only the vault-built transaction is accepted 
   it("order via Phantom: a relay registration failure reserves nothing; a rejection sends nothing and keeps the request; the next order still registers", async () => {
     const relay = fakeRelay();
     const c = await connected(dbName(), relay);
-    const deps = { api: c.f.api, key: c.key, table: c.table, ledger: () => loadPhoenixLedger(c.name), addLedger: (e: Parameters<typeof addPhoenixLedgerEntry>[0], t: string) => addPhoenixLedgerEntry(e, t, c.name), unlock: async () => PRF.slice(), binding: BINDING, now: () => NOW };
+    const deps = { api: c.f.api, key: c.key, table: c.table, ledger: () => loadPhoenixLedger(c.name), addLedger: (e: Parameters<typeof addPhoenixLedgerEntry>[0], t: string) => addPhoenixLedgerEntry(e, t, c.name), binding: BINDING, now: () => NOW };
     // 중계 등록이 실패하면 사용량 예약·체인 값·위임 키 서명 전에 멈춘다
     const a = approvalFor(c.key, "apv_ph5");
     c.f.api.setApproval(a);
@@ -748,13 +832,13 @@ describe("Phantom signTransaction: only the vault-built transaction is accepted 
   it("order via Phantom needs a connected Phantom of the same wallet: nothing is reserved otherwise", async () => {
     const name = dbName();
     const ph = await fakePhantom();
-    const key = await newPhoenixDelegateKey(ph.address, 1, PRF, BINDING, new Date(NOW));
+    const key = await newPhoenixDelegateKey(ph.address, 0, PRF, BINDING, new Date(NOW));
     const table = await fakeTable();
     const f = fakeApi(table, key);
     const a = approvalFor(key, "apv_ph4");
     f.api.setApproval(a);
     const d = depsFor(name, null);
-    await expect(startPhantomOrder(a, { api: f.api, key, table, ledger: () => loadPhoenixLedger(name), addLedger: (e, t) => addPhoenixLedgerEntry(e, t, name), unlock: async () => PRF.slice(), binding: BINDING, now: () => NOW }, d)).rejects.toThrow(/연결돼 있지 않습니다/);
+    await expect(startPhantomOrder(a, { api: f.api, key, table, ledger: () => loadPhoenixLedger(name), addLedger: (e, t) => addPhoenixLedgerEntry(e, t, name), binding: BINDING, now: () => NOW }, d)).rejects.toThrow(/연결돼 있지 않습니다/);
     expect(f.calls).toEqual([]);
     expect(await loadPhoenixLedger(name)).toEqual([]);
   });
@@ -763,7 +847,7 @@ describe("Phantom signTransaction: only the vault-built transaction is accepted 
 describe("iPhone home-screen app: Safari relay (#104, user decision 2026-12-07)", () => {
   it("app entry: the same request in this storage finishes directly; no request or another request goes to the relay unopened; a too-long reply is unreadable", async () => {
     const { ph, d, key, f } = await connected();
-    const url = await startPhantomDelegate("delegate", key, f.api, d, PRF.slice());
+    const url = await startPhantomDelegate("delegate", key, f.api, d, passkey);
     const back = returned(await ph.signTransaction(url));
     const pending = await d.store.loadPending();
     // 요청을 보낸 저장소(Android에서 같은 앱으로 돌아옴)
@@ -780,7 +864,7 @@ describe("iPhone home-screen app: Safari relay (#104, user decision 2026-12-07)"
   it("Safari hands the encrypted response to the server without opening it; the vault app takes it with its device token and finishes", async () => {
     const relay = fakeRelay();
     const { ph, d, key, f, ret } = await connected(dbName(), relay);
-    const url = await startPhantomDelegate("revoke", key, f.api, d, PRF.slice());
+    const url = await startPhantomDelegate("revoke", key, f.api, d, passkey);
     const pending = (await d.store.loadPending())!;
     expect(pending.relayed).toBe(true);
     expect(relay.reg.has(pending.id)).toBe(true);
@@ -898,7 +982,7 @@ describe("Android: Phantom returns to a Chrome tab instead of the installed app 
   it("storage not shared: the installed app takes the tab's deposit from the relay; tab and app finishing at the same time send only once", async () => {
     const relay = fakeRelay();
     const c = await connected(dbName(), relay);
-    const url = await startPhantomDelegate("delegate", c.key, c.f.api, c.d, PRF.slice());
+    const url = await startPhantomDelegate("delegate", c.key, c.f.api, c.d, passkey);
     const id = (await c.d.store.loadPending())!.id;
     expect(await checkPhantomArrival(c.d, id)).toEqual({ state: "waiting" });
     const back = returned(await c.ph.signTransaction(url));
@@ -915,7 +999,7 @@ describe("Android: Phantom returns to a Chrome tab instead of the installed app 
   it("shareDirectResponse: a stalled deposit does not hold the screen; the candidate is kept and the tab can still finish", async () => {
     const relay = fakeRelay();
     const c = await connected(dbName(), relay);
-    const url = await startPhantomDelegate("delegate", c.key, c.f.api, c.d, PRF.slice());
+    const url = await startPhantomDelegate("delegate", c.key, c.f.api, c.d, passkey);
     const back = returned(await c.ph.signTransaction(url));
     const pending = (await c.d.store.loadPending())!;
     const stalled = (() => new Promise<Response>(() => {})) as unknown as typeof fetch;
@@ -929,7 +1013,7 @@ describe("Android: Phantom returns to a Chrome tab instead of the installed app 
   it("shareDirectResponse: no relay registration (disconnect) means no deposit; a failed deposit still lets the tab finish; another request is not touched", async () => {
     const relay = fakeRelay();
     const c = await connected(dbName(), relay);
-    const url = await startPhantomDelegate("delegate", c.key, c.f.api, c.d, PRF.slice());
+    const url = await startPhantomDelegate("delegate", c.key, c.f.api, c.d, passkey);
     const back = returned(await c.ph.signTransaction(url));
     const pending = (await c.d.store.loadPending())!;
     const failing = (async () => new Response(JSON.stringify({ error: "이 요청에는 더 맡길 수 없습니다." }), { status: 409 })) as unknown as typeof fetch;
@@ -937,7 +1021,7 @@ describe("Android: Phantom returns to a Chrome tab instead of the installed app 
     expect(await shareDirectResponse(back.requestId, back.params, { id: "x".repeat(43), relayed: true }, c.d.store, "https://aid.example", failing)).toBe(false);
     expect(await finishPhantomReturn(back.requestId, back.params, c.ret())).toMatchObject({ kind: "phoenix-delegate", send: { status: "sent" } });
     // 해제는 중계에 등록하지 않으므로 맡기지 않는다
-    const du = (await disconnectPhantom(c.d, PRF.slice()))!;
+    const du = (await disconnectPhantom(c.d))!;
     const dback = returned(new URL(new URL(du).searchParams.get("redirect_link")!).toString());
     const never = (async () => expect.fail("no deposit for an unregistered request")) as unknown as typeof fetch;
     expect(await shareDirectResponse(dback.requestId, dback.params, (await c.d.store.loadPending())!, c.d.store, "https://aid.example", never)).toBeNull();
@@ -951,12 +1035,13 @@ describe("a new request replaces the previous one; the user can discard a waitin
     c.f.api.setApproval(a);
     const url = await startPhantomOrder(a, orderDeps(c), c.d);
     const oldBack = returned(await c.ph.signTransaction(url));
-    // 같은 주문을 다시 누르면 생체 인증 전에 막는다(기다리던 요청을 잃지 않게)
-    await expect(startPhantomOrder(a, { ...orderDeps(c), unlock: async () => expect.fail("no passkey") }, c.d)).rejects.toThrow(/이미 Phantom 서명을 기다리고/);
+    // 같은 주문을 다시 누르면 막는다(기다리던 요청을 잃지 않게)
+    await expect(startPhantomOrder(a, orderDeps(c), c.d)).rejects.toThrow(/이미 Phantom 서명을 기다리고/);
     expect((await c.d.store.loadPending())!.id).toBe(oldBack.requestId);
-    // 생체 인증을 취소하면 이전 요청과 예약은 그대로다
+    // Phantom 세션을 풀지 못하면(이 기기의 봉인 키가 아님) 이전 요청과 예약은 그대로다
     const b = approvalFor(c.key, "apv_rep2");
-    await expect(startPhantomOrder(b, { ...orderDeps(c), unlock: async () => Promise.reject(new DOMException("x", "NotAllowedError")) }, c.d)).rejects.toThrow();
+    const otherKey = await newPhantomSealKey();
+    await expect(startPhantomOrder(b, orderDeps(c), { ...c.d, store: { ...c.d.store, sealKey: async () => otherKey } })).rejects.toThrow(/풀지 못했습니다/);
     expect((await c.d.store.loadPending())!.id).toBe(oldBack.requestId);
     expect((await loadPhoenixLedger(c.name)).map((e) => [e.approval_id, e.notional_micro])).toEqual([["apv_rep1", "75000000"]]);
     // 새 주문: 이전 주문 요청을 버리고 예약을 돌려준 뒤 새로 예약한다
@@ -970,14 +1055,14 @@ describe("a new request replaces the previous one; the user can discard a waitin
     c.f.api.setApproval(a);
     await expect(startPhantomOrder(a, orderDeps(c), c.d)).rejects.toThrow(/이미 서명을 시도했습니다/);
     // 위임·연결 요청도 기다리던 주문을 대체하고 예약을 돌려준다
-    await startPhantomDelegate("revoke", c.key, c.f.api, c.d, PRF.slice());
+    await startPhantomDelegate("revoke", c.key, c.f.api, c.d, passkey);
     expect((await c.d.store.loadPending())!.purpose.kind).toBe("phoenix-delegate");
     expect((await loadPhoenixLedger(c.name)).find((e) => e.approval_id === "apv_rep2")!.notional_micro).toBe("0");
     const cc = await connected();
     const o = approvalFor(cc.key, "apv_rep3");
     cc.f.api.setApproval(o);
     await startPhantomOrder(o, orderDeps(cc), cc.d);
-    await startPhantomConnect(cc.d, PRF.slice());
+    await startPhantomConnect(cc.d);
     expect((await cc.d.store.loadPending())!.method).toBe("connect");
     expect((await loadPhoenixLedger(cc.name)).map((e) => e.notional_micro)).toEqual(["0"]);
     void url2;
@@ -1013,7 +1098,7 @@ describe("a new request replaces the previous one; the user can discard a waitin
     expect((await loadPhoenixLedger(c.name)).find((e) => e.approval_id === "apv_dis3")!.notional_micro).toBe(claimed ? "75000000" : "0");
   });
 
-  it("daily cap (300 USDC): a new order fits only because the replaced order's reservation is returned; one that still exceeds the cap is refused before the passkey and the waiting order stays", async () => {
+  it("daily cap (300 USDC): a new order fits only because the replaced order's reservation is returned; one that still exceeds the cap is refused before anything changes and the waiting order stays", async () => {
     const c = await connected();
     // 다른 승인으로 오늘 225 USDC를 이미 썼다
     for (const id of ["apv_x1", "apv_x2", "apv_x3"]) await addPhoenixLedgerEntry({ approval_id: id, day: "2026-12-07", notional_micro: "75000000" }, "2026-12-07", c.name);
@@ -1025,17 +1110,17 @@ describe("a new request replaces the previous one; the user can discard a waitin
     c.f.api.setApproval(b);
     await startPhantomOrder(b, orderDeps(c), c.d);
     expect((await loadPhoenixLedger(c.name)).filter((e) => e.approval_id.startsWith("apv_cap")).map((e) => [e.approval_id, e.notional_micro])).toEqual([["apv_cap1", "0"], ["apv_cap2", "75000000"]]);
-    // 다른 승인으로 75를 더 쓰면(300 + b 75) 대체해도 넘는다: 생체 인증 전에 막고 b는 그대로
+    // 다른 승인으로 75를 더 쓰면(300 + b 75) 대체해도 넘는다: 세션을 풀기 전에 막고 b는 그대로
     await addPhoenixLedgerEntry({ approval_id: "apv_x4", day: "2026-12-07", notional_micro: "75000000" }, "2026-12-07", c.name);
     const idB = (await c.d.store.loadPending())!.id;
     const e = approvalFor(c.key, "apv_cap3");
     c.f.api.setApproval(e);
-    await expect(startPhantomOrder(e, { ...orderDeps(c), unlock: async () => expect.fail("no passkey over the cap") }, c.d)).rejects.toThrow(/하루/);
+    await expect(startPhantomOrder(e, orderDeps(c), { ...c.d, store: { ...c.d.store, sealKey: async () => expect.fail("no session opening over the cap") } })).rejects.toThrow(/하루/);
     expect((await c.d.store.loadPending())!.id).toBe(idB);
     expect((await loadPhoenixLedger(c.name)).find((x) => x.approval_id === "apv_cap2")!.notional_micro).toBe("75000000");
   });
 
-  it("another window takes (sends) the waiting order between the passkey and the replacement: nothing is refunded and the cap is checked on the real ledger", async () => {
+  it("another window takes (sends) the waiting order between the review and the replacement: nothing is refunded and the cap is checked on the real ledger", async () => {
     const c = await connected();
     for (const id of ["apv_y1", "apv_y2", "apv_y3"]) await addPhoenixLedgerEntry({ approval_id: id, day: "2026-12-07", notional_micro: "75000000" }, "2026-12-07", c.name);
     const a = approvalFor(c.key, "apv_race1");
@@ -1044,12 +1129,12 @@ describe("a new request replaces the previous one; the user can discard a waitin
     const idA = (await c.d.store.loadPending())!.id;
     const b = approvalFor(c.key, "apv_race2");
     c.f.api.setApproval(b);
-    // 생체 인증하는 동안 다른 창이 a를 가져간다(보내는 중)
-    const unlock = async () => {
+    // 검토 뒤 세션을 푸는 동안 다른 창이 a를 가져간다(보내는 중)
+    const sealKey = async () => {
       expect(await c.d.store.claimPending(idA)).toBe(true);
-      return PRF.slice();
+      return c.d.store.sealKey();
     };
-    await expect(startPhantomOrder(b, { ...orderDeps(c), unlock }, c.d)).rejects.toThrow(/하루/);
+    await expect(startPhantomOrder(b, orderDeps(c), { ...c.d, store: { ...c.d.store, sealKey } })).rejects.toThrow(/하루/);
     const ledger = await loadPhoenixLedger(c.name);
     expect(ledger.find((e) => e.approval_id === "apv_race1")!.notional_micro).toBe("75000000");
     expect(ledger.find((e) => e.approval_id === "apv_race2")).toBeUndefined();
@@ -1075,13 +1160,13 @@ describe("a new request replaces the previous one; the user can discard a waitin
     cc.f.api.setApproval(o);
     await startPhantomOrder(o, orderDeps(cc), cc.d);
     relay.fail = true;
-    await expect(startPhantomConnect(cc.d, PRF.slice())).rejects.toThrow(/가득.*이전 Phantom 요청은 새 요청으로 대체돼 버려졌습니다/);
+    await expect(startPhantomConnect(cc.d)).rejects.toThrow(/가득.*이전 Phantom 요청은 새 요청으로 대체돼 버려졌습니다/);
   });
 
   it("checkPhantomArrival: a rejection alone is not an arrival (polling goes on); a replayed nonce is not an arrival; the real response is", async () => {
     const relay = fakeRelay();
     const c = await connected(dbName(), relay);
-    const url = await startPhantomDelegate("delegate", c.key, c.f.api, c.d, PRF.slice());
+    const url = await startPhantomDelegate("delegate", c.key, c.f.api, c.d, passkey);
     const id = (await c.d.store.loadPending())!.id;
     relay.deposit(id, returned(await c.ph.signTransaction(url, "reject")).params);
     expect(await checkPhantomArrival(c.d, id)).toEqual({ state: "rejected", code: "4001" });
@@ -1109,12 +1194,12 @@ describe("a new request replaces the previous one; the user can discard a waitin
 describe("waiting screen checks the relay by itself (#119)", () => {
   const record = BINDING as unknown as VaultRecord;
 
-  it("polls without a passkey; once the response arrived the passkey is asked once and the connection finishes", async () => {
+  it("polls without a passkey; once the response arrived one tap finishes the connection, still without a passkey (#123)", async () => {
     const name = dbName();
     const relay = fakeRelay();
     const ph = await fakePhantom();
     const d = depsFor(name, relay);
-    const url = await startPhantomConnect(d, PRF.slice());
+    const url = await startPhantomConnect(d);
     const id = (await d.store.loadPending())!.id;
     const root = document.createElement("div");
     const unlocks: string[] = [];
@@ -1127,14 +1212,14 @@ describe("waiting screen checks the relay by itself (#119)", () => {
     expect(unlocks).toEqual([]);
     (root.querySelector("#phantom-finish") as HTMLButtonElement).click();
     await waitFor(() => /Phantom을 연결했습니다/.test(root.textContent ?? ""));
-    expect(unlocks).toEqual(["passkey"]);
+    expect(unlocks).toEqual([]);
   });
 
   it("stops when another window finished the request; stops when the user left the screen", async () => {
     const name = dbName();
     const relay = fakeRelay();
     const d = depsFor(name, relay);
-    await startPhantomConnect(d, PRF.slice());
+    await startPhantomConnect(d);
     const id = (await d.store.loadPending())!.id;
     const root = document.createElement("div");
     const opts = { store: d.store, unlock: async () => expect.fail("no passkey while polling"), table: null, now: d.now, base: BASE, pollMs: 5 };
@@ -1142,7 +1227,7 @@ describe("waiting screen checks the relay by itself (#119)", () => {
     expect(await d.store.claimPending(id)).toBe(true);
     await waitFor(() => !!root.querySelector("#phantom-gone"));
     // 다른 화면으로 가면 확인을 멈춘다(맡겨진 값을 받아 가지 않는다)
-    await startPhantomConnect(d, PRF.slice());
+    await startPhantomConnect(d);
     const id2 = (await d.store.loadPending())!.id;
     const root2 = document.createElement("div");
     await renderPhantomReturn(root2, () => {}, record, {} as PhoenixApi, relay, null, opts);
@@ -1157,7 +1242,7 @@ describe("waiting screen checks the relay by itself (#119)", () => {
     const name = dbName();
     const relay = fakeRelay();
     const d = depsFor(name, relay);
-    await startPhantomConnect(d, PRF.slice());
+    await startPhantomConnect(d);
     let takes = 0;
     const gone: PhantomRelayApi = {
       register: async () => {},
@@ -1175,7 +1260,7 @@ describe("waiting screen checks the relay by itself (#119)", () => {
 
   it("a response returned to a browser tab says it was also handed to the vault app and can be finished here; the installed app says it came back to the app", async () => {
     const c = await connected();
-    const url = await startPhantomDelegate("delegate", c.key, c.f.api, c.d, PRF.slice());
+    const url = await startPhantomDelegate("delegate", c.key, c.f.api, c.d, passkey);
     const back = returned(await c.ph.signTransaction(url));
     const base = { store: c.d.store, unlock: async () => PRF.slice(), table: c.table, now: c.d.now, base: BASE, pollMs: 0 };
     const where = async (o: { shared: boolean | null; inBrowserTab: boolean }) => {
@@ -1203,6 +1288,26 @@ describe("waiting screen checks the relay by itself (#119)", () => {
     expect(root.querySelector("#phantom-discarded")!.textContent).toMatch(/돌려줬습니다/);
     expect(await c.d.store.loadPending()).toBeNull();
     expect((await loadPhoenixLedger(c.name)).map((e) => e.notional_micro)).toEqual(["0"]);
+  });
+
+  it("the order finish screen shows what will be sent (real mode, market, side, size, limit price) above the single-passkey button (#123 review)", async () => {
+    const c = await connected();
+    const a = approvalFor(c.key, "apv_ui2");
+    c.f.api.setApproval(a);
+    await startPhantomOrder(a, orderDeps(c), c.d);
+    const root = document.createElement("div");
+    await renderPhantomReturn(root, () => {}, record, c.f.api, null, null, { store: c.d.store, unlock: async () => expect.fail("no passkey to show"), table: c.table, now: c.d.now, base: BASE, pollMs: 0 });
+    const text = root.textContent ?? "";
+    expect(text).toMatch(/실제 모드 · 메인넷 · 실제 자금/);
+    const summary = root.querySelector("#phantom-order-summary")!.textContent ?? "";
+    expect(summary).toContain(`${a.params.market}-PERP`);
+    expect(summary).toContain(`${a.params.size} ${a.params.market}`);
+    expect(summary).toContain(`${a.params.limit_price} USDC`);
+    expect(summary).toMatch(a.params.side === "buy" ? /매수/ : /매도/);
+    // 내용이 마무리 버튼보다 먼저 나온다
+    const finish = root.querySelector("#phantom-finish")!;
+    expect(root.querySelector("#phantom-order-summary")!.compareDocumentPosition(finish) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(finish.textContent).toBe("응답 확인 후 지문 한 번으로 보내기");
   });
 });
 

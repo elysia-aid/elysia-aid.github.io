@@ -33,7 +33,7 @@ export const VAULT_API = {
    */
   accountLoginReplace: "/vault/account/login/replace",
   /**
-   * 인증 없음(금고 origin만). AI 커넥터 연결(OAuth) 동의를 금고 안에서 한다(#93: 금고가 GitHub Pages면 aid 웹은 패스키 rpId 밖).
+   * 인증 없음(금고 origin만). AI 플러그인 연결(OAuth) 동의를 금고 안에서 한다(#93: 금고가 GitHub Pages면 aid 웹은 패스키 rpId 밖).
    * options(연결 요청 id → 요청 정보 + 패스키 옵션) → verify(이 연결용 패스키 로그인 → 어느 계정인지 + confirm_id) → decide(허용·거부 → 돌아갈 주소).
    * 금고 기기 토큰은 쓰지 않는다(PC 브라우저처럼 금고를 연결하지 않은 곳에서도 동의할 수 있어야 한다). flow·confirm_id는 1회용, 3분.
    */
@@ -57,6 +57,11 @@ export const VAULT_API = {
   accountName: "/vault/account-name",
   /** 인증 없음. 서버 환경(모의 거래소 여부). 금고가 가입 전에도 모의 안내를 보여 주려고 쓴다. */
   info: "/vault/info",
+  /**
+   * 인증 없음. 서버 모드(real = 실제 모드 AID_MODE=production, test = 개발·테스트 모드). 금고 맨 위 배지를 정한다(#124).
+   * info와 따로 둔다: 이전 금고는 info 응답을 엄격하게 검사해서 필드를 더하면 모의 거래소 표시가 깨진다.
+   */
+  infoMode: "/vault/info/mode",
   /** 모의 거래소 전용. 금고가 만든 더미 실행 키를 모의 거래소 계정으로 등록한다(실제 MEXC 모드에서는 404). */
   mockAccount: "/vault/mock-account",
   mockKeyRemove: "/vault/mock-account/remove-key",
@@ -326,6 +331,9 @@ export type ExchangeKind = z.infer<typeof ExchangeKind>;
 
 export const ServerInfo = z.strictObject({ exchange: ExchangeKind });
 export type ServerInfo = z.infer<typeof ServerInfo>;
+/** 서버 모드(VAULT_API.infoMode). 표시용이다: 금고는 이 값으로 서명·검사 판단을 바꾸지 않는다 */
+export const ServerModeInfo = z.strictObject({ mode: z.enum(["real", "test"]) });
+export type ServerModeInfo = z.infer<typeof ServerModeInfo>;
 
 /** 모의 실행 키 접두어. 이 접두어가 없는 키는 서버가 받지 않는다(진짜 키가 서버로 가는 실수를 막는다, 규칙 1). */
 export const MOCK_KEY_PREFIX = "mock-";

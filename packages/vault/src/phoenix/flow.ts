@@ -1,4 +1,5 @@
 import {
+  PHOENIX_TRADER_PDA_INDEX,
   PHOENIX_LAST_VALID_SLOT_WINDOW,
   PHOENIX_MAX_DAILY_NOTIONAL_USDC,
   PHOENIX_MAX_ORDER_NOTIONAL_USDC,
@@ -53,6 +54,19 @@ import { openPhoenixPrivateKey, sealPhoenixPrivateKey, type PhoenixKeyBinding } 
 
 const ED25519 = { name: "Ed25519" } as const;
 
+/** Phoenix 트레이더 계정 번호 안내(#123). 화면·오류에 같은 문구를 쓴다 */
+export const PHOENIX_ACCOUNT_NOTE = "Phoenix는 지금 지갑당 계정 하나(0번)만 지원합니다. 개인 자산과 나누려면 전용 지갑을 쓰세요.";
+
+/** 트레이더 계정 번호가 0이 아니면 이유(#123: 금고·서버 모두 0번만 받는다) */
+export function traderPdaIndexProblem(i: number): string | null {
+  return i === PHOENIX_TRADER_PDA_INDEX ? null : `트레이더 계정 번호 ${i}은(는) 쓸 수 없습니다. ${PHOENIX_ACCOUNT_NOTE}`;
+}
+
+function assertTraderPdaIndex(i: number): void {
+  const p = traderPdaIndexProblem(i);
+  if (p) throw new Error(`${p} 위임 키를 지우고 다시 만드세요.`);
+}
+
 /**
  * 새 위임 키(Ed25519)를 만들어 바로 금고 패스키 봉투로 봉인한다(sealed-key.ts). 돌려준 값은 저장 전이고 개인키 CryptoKey를 담지 않는다.
  * prf는 방금 생체 인증으로 받은 이 금고 패스키의 PRF 출력이다.
@@ -66,7 +80,8 @@ export async function newPhoenixDelegateKey(
   subtle: SubtleCrypto = globalThis.crypto.subtle,
 ): Promise<StoredPhoenixDelegateKey> {
   if (!isSolanaPubkey(authority)) throw new Error("메인 지갑 주소가 올바르지 않습니다.");
-  if (!Number.isInteger(traderPdaIndex) || traderPdaIndex < 0 || traderPdaIndex > 255) throw new Error("트레이더 계정 번호는 0~255입니다.");
+  const pdaProblem = traderPdaIndexProblem(traderPdaIndex);
+  if (pdaProblem) throw new Error(pdaProblem);
   if (!(await ed25519Supported(subtle))) throw new Error("이 브라우저는 Ed25519 키를 만들 수 없습니다. 위임 키를 만들지 않습니다.");
   // 봉인(wrapKey)하려면 추출 가능해야 한다. 바이트는 JS에 꺼내지 않고 wrapKey가 WebCrypto 안에서 암호화한다
   const kp = (await subtle.generateKey(ED25519, true, ["sign"])) as CryptoKeyPair;
@@ -112,6 +127,7 @@ export function planDelegate(kind: "delegate" | "revoke", key: StoredPhoenixDele
 
 /** 위임 설정·해지 트랜잭션을 금고가 만들고 메인 지갑 서명만 받아 서버로 보낸다 */
 export async function runDelegate(plan: DelegatePlan, key: StoredPhoenixDelegateKey, wallet: MainWallet, api: PhoenixApi): Promise<PhoenixSendResponse> {
+  assertTraderPdaIndex(key.trader_pda_index);
   if (wallet.address !== key.authority) throw new Error("연결한 지갑이 위임 키를 만든 지갑과 다릅니다.");
   const prep = await api.delegatePrepare({ authority: key.authority, trader_pda_index: key.trader_pda_index, new_position_authority: plan.newPositionAuthority });
   const { message, traderAccount } = buildPhoenixDelegateMessage({ authority: key.authority, trader_pda_index: key.trader_pda_index, new_position_authority: plan.newPositionAuthority, recent_blockhash: prep.recent_blockhash });
@@ -140,6 +156,7 @@ export async function createDelegateHandoff(
   api: PhoenixApi,
   passkey: HandoffPasskey,
 ): Promise<{ code: string; expires_at: string; plan: DelegatePlan }> {
+  assertTraderPdaIndex(key.trader_pda_index);
   const plan = planDelegate(kind, key);
   const content = { authority: key.authority, trader_pda_index: key.trader_pda_index, new_position_authority: plan.newPositionAuthority };
   const o = await api.delegateHandoffOptions(content);
@@ -164,12 +181,12 @@ export interface HandoffExpected {
   trader_pda_index: number;
 }
 
-/** 주소 조각 `#/phoenix-pc/<코드>/<새 위임 키>/<계정 번호>`를 읽는다. 모양이 다르면 null */
+/** 주소 조각 `#/phoenix-pc/<코드>/<새 위임 키>/<계정 번호>`를 읽는다. 모양이 다르거나 계정 번호가 0이 아니면(#123) null */
 export function parseHandoffHash(hash: string): { code: string; expected: HandoffExpected } | null {
   const m = /^#\/phoenix-pc\/([A-Za-z0-9_-]{43})\/([1-9A-HJ-NP-Za-km-z]{32,44})\/(\d{1,3})$/.exec(hash);
   if (!m || !isSolanaPubkey(m[2]!)) return null;
   const pda = Number(m[3]);
-  if (pda > 255) return null;
+  if (traderPdaIndexProblem(pda)) return null;
   return { code: m[1]!, expected: { new_position_authority: m[2]!, trader_pda_index: pda } };
 }
 
@@ -248,6 +265,9 @@ export function reviewOrder(raw: unknown, key: StoredPhoenixDelegateKey | null, 
     if (a.delegate !== key.publicKey) problems.push("요청의 위임 키가 이 금고의 위임 키가 아닙니다.");
     if (a.trader_pda_index !== key.trader_pda_index) problems.push("요청의 트레이더 계정 번호가 다릅니다.");
   }
+  // 0번 계정만(#123). 키와 요청이 같은 다른 번호여도 거부한다
+  const pdaProblem = traderPdaIndexProblem(a.trader_pda_index);
+  if (pdaProblem) problems.push(pdaProblem);
   const feeMode = phoenixFeePayerMode(a, table);
   if (!feeMode) problems.push("허용하지 않는 수수료 지불자입니다(메인 지갑·위임 키·표의 대납 키만).");
   if (Date.parse(a.expires_at) <= now) problems.push("승인 요청이 만료됐습니다.");
@@ -366,13 +386,22 @@ export interface PreparedOrder {
 }
 
 /**
- * 준비 단계(approveOrder와 Phantom 딥링크 경로가 함께 쓴다): 검토 → 위임 키 봉투 풀기(prf) → 재검토·사용량 예약 → 체인 값 → R1 → 트랜잭션 만들기.
- * 위임 키 서명은 하지 않는다(메인 지갑 서명 뒤 finishOrder에서). prf는 호출자가 방금 생체 인증으로 받은 값이다(딥링크 경로는 같은 인증으로 Phantom 세션도 푼다).
+ * 준비 단계(approveOrder): 검토 → 위임 키 봉투 풀기(prf) → reserveOrder(재검토·사용량 예약 → 체인 값 → R1 → 트랜잭션 만들기).
+ * 위임 키 서명은 하지 않는다(메인 지갑 서명 뒤 finishOrder에서). prf는 호출자가 방금 생체 인증으로 받은 값이다.
+ * Phantom 딥링크 경로는 이 함수를 쓰지 않는다(#123: 시작 때 위임 키를 풀지 않고 reserveOrder만, 마무리에서 생체 인증 1회로 푼다).
  */
 export async function prepareOrder(raw: unknown, d: Omit<ApproveDeps, "wallet" | "unlock">, prf: BufferSource): Promise<PreparedOrder> {
   await precheckOrder(raw, d);
   // 봉투에서 위임 키를 추출 불가로 푼다(풀리지 않으면 아무것도 예약·요청하지 않는다). 키는 이 승인 한 번에만 쓴다
   const signingKey = await openPhoenixPrivateKey(d.key, prf, d.binding);
+  return { ...(await reserveOrder(raw, d)), signingKey };
+}
+
+/**
+ * 예약 단계(위임 키 없이): 재검토·사용량 예약 → 체인 값 → R1 → 금고가 트랜잭션(M) 만들기. 아무도 서명하지 않는다.
+ * M에는 위임 키 공개키만 든다. 사용량은 서명 전에 예약하고 실패해도 되돌리지 않는다(막는 쪽).
+ */
+export async function reserveOrder(raw: unknown, d: Omit<ApproveDeps, "wallet" | "unlock">): Promise<Omit<PreparedOrder, "signingKey">> {
   // 인증하는 동안 다른 탭에서 주문이 서명됐을 수 있으니 기록을 다시 읽어 확인한 뒤 바로 예약한다
   const ledger = await d.ledger();
   const review = reviewOrder(raw, d.key, d.table, ledger, d.now());
@@ -388,7 +417,7 @@ export async function prepareOrder(raw: unknown, d: Omit<ApproveDeps, "wallet" |
   const built = buildPhoenixOrderMessage(a, ctx, d.table);
   if (built.amounts.capMicro !== review.notionalMicro) throw new Error("상한 금액이 화면 값과 다릅니다.");
   if (built.feePayerMode !== phoenixFeePayerMode(a, d.table)) throw new Error("수수료 방식이 검토한 값과 다릅니다.");
-  return { approval: a, ctx, built, signingKey };
+  return { approval: a, ctx, built };
 }
 
 /**

@@ -211,6 +211,12 @@ export const PhoenixOrderParams = z.strictObject({
 });
 export type PhoenixOrderParams = z.infer<typeof PhoenixOrderParams>;
 
+/**
+ * 이 상품이 쓰는 Phoenix 트레이더 계정 번호(pda index). Phoenix는 지금 지갑당 계정 하나(0번)만 쓸 수 있다(실거래 피드백 2026-12-08, #123).
+ * 금고·서버 API는 이 값만 받는다. 아래 메시지 빌더(phoenixTraderAccount 등)는 계산 함수라 다른 번호도 계산한다.
+ */
+export const PHOENIX_TRADER_PDA_INDEX = 0 as const;
+
 export const PhoenixOrderApproval = z
   .strictObject({
     approval_id: ApprovalId,

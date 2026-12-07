@@ -1,8 +1,8 @@
-import { PHOENIX_MAINNET_TABLE, phoenixFeePayerMode, phoenixTraderAccount, type PhoenixInfoResponse, type PhoenixMainnetTable, type PhoenixReadProbe } from "@elysia-aid/shared";
+import { PHOENIX_MAINNET_TABLE, PHOENIX_TRADER_PDA_INDEX, phoenixFeePayerMode, phoenixTraderAccount, type PhoenixInfoResponse, type PhoenixMainnetTable, type PhoenixReadProbe } from "@elysia-aid/shared";
 import { h, mount, errorText } from "../dom.js";
 import type { VaultRecord } from "../envelope.js";
 import { discoverWalletStandard, type MainWallet, type MainWalletConnector } from "../solana/wallet-standard.js";
-import { approveOrder, createDelegateHandoff, handoffUrl, newPhoenixDelegateKey, planDelegate, reviewOrder, runDelegate, runReadProbe } from "../phoenix/flow.js";
+import { PHOENIX_ACCOUNT_NOTE, approveOrder, createDelegateHandoff, handoffUrl, newPhoenixDelegateKey, planDelegate, reviewOrder, runDelegate, runReadProbe, traderPdaIndexProblem } from "../phoenix/flow.js";
 import type { PhoenixApi } from "../phoenix/api.js";
 import {
   addPhoenixLedgerEntry,
@@ -21,6 +21,7 @@ import { disconnectPhantom, idbPhantomStore, phantomStatus, startPhantomConnect,
 import type { PhantomRelayApi } from "../solana/phantom-relay-api.js";
 import { phantomLaunchUrl } from "../solana/phantom-deeplink.js";
 import { deviceKind } from "./guide.js";
+import { handoffShare } from "./handoff-share.js";
 
 /**
  * 화면 #/phoenix: Phoenix 메인넷 소액 수동 거래(#100). 기능 우선 화면이다.
@@ -61,6 +62,8 @@ export interface PhoenixScreenOptions {
   now?: () => number;
   /** Phantom 딥링크(#104). relay는 서버 중계(iPhone 홈 화면 앱), navigate는 Phantom 주소로 이동(시험에서 바꿔 넣는다) */
   phantom?: { relay: PhantomRelayApi | null; store?: PhantomStore; navigate?: (url: string) => void; base?: string };
+  /** 알림에서 온 주문(#/phoenix/<승인 ID>, #123): 그 카드를 강조하고 화면을 옮긴다 */
+  focus?: string;
 }
 
 export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, record: VaultRecord, api: PhoenixApi, opts: PhoenixScreenOptions = {}): Promise<void> {
@@ -73,6 +76,7 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
     opts.handoffPasskey ?? (async (o) => (await loginAccountPasskey(o as unknown as RequestOptionsJSON, null)).response);
   const table = opts.table === undefined ? PHOENIX_MAINNET_TABLE : opts.table;
   const now = opts.now ?? Date.now;
+  const focusId = opts.focus ?? null;
   let info: PhoenixInfoResponse | null = null;
   let infoError = "";
   try {
@@ -153,7 +157,13 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
     );
   };
 
-  /** Phantom 앱 연결(#104). 연결·해제·서명 요청은 모두 생체 인증 뒤에 하고, Phantom 앱으로 이동했다 돌아온다 */
+  /** Phantom 연결 시작(#104). 생체 인증 없음(#123): 연결로는 서명할 수 없고, 서명은 Phantom 앱에서 사람이 승인한다 */
+  const connectPhantom = guarded(async () => {
+    const url = await startPhantomConnect(phantomDeps);
+    navigate(url);
+  });
+
+  /** Phantom 앱 연결(#104). Phantom 앱으로 이동했다 돌아온다. 금고 생체 인증은 주문을 보내기 직전(위임 키)에만 한다(#123) */
   const drawPhantom = () => {
     const rows: (Node | string | false | null | undefined)[] = [];
     if (phantom.state === "connected") {
@@ -164,14 +174,8 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
           class: "secondary",
           id: "phantom-disconnect",
           onclick: guarded(async () => {
-            // 생체 인증이 되면 Phantom에도 해제를 알리고, 안 되면 금고 쪽 기록만 지운다(그것으로 이 금고는 더 요청할 수 없다)
-            let prf: BufferSource | null = null;
-            try {
-              prf = await unlock();
-            } catch {
-              prf = null;
-            }
-            const url = await disconnectPhantom(phantomDeps, prf);
+            // 금고 쪽 기록을 지우고, 세션이 풀리면 Phantom에도 해제를 알린다(생체 인증 없음, #123)
+            const url = await disconnectPhantom(phantomDeps);
             phantom = { state: "none" };
             drawPhantom();
             drawDelegate();
@@ -185,26 +189,18 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
       rows.push(
         phantom.state === "connecting" && h("p", { class: "muted small" }, "Phantom 연결 응답을 기다리고 있습니다. 응답을 받았으면 홈의 \"Phantom 응답\"에서 마무리하세요. 다시 연결해도 됩니다."),
         phantom.state === "expired" && h("p", { class: "muted small" }, "Phantom 연결이 만료됐습니다. 다시 연결하세요."),
-        h("button", {
-          class: "secondary",
-          id: "phantom-connect",
-          onclick: guarded(async () => {
-            const url = await startPhantomConnect(phantomDeps, await unlock());
-            navigate(url);
-          }),
-        }, "Phantom 앱 연결(생체 인증)"),
+        h("button", { class: "secondary", id: "phantom-connect", onclick: connectPhantom }, "Phantom 앱 연결"),
       );
     }
-    rows.push(h("p", { class: "muted small" }, "Phantom 앱으로 갔다가 이 금고로 돌아옵니다. Phantom이 Safari나 Chrome 탭으로 돌려보내도 응답은 서버를 거쳐 이 앱으로 옵니다. 그 탭에 \"금고 앱으로 돌아가세요\"가 보이면 이 앱으로 돌아오세요(기다리는 화면이 자동으로 확인합니다). 연결 정보는 이 금고의 패스키 봉투 안에 둡니다."));
+    rows.push(h("p", { class: "muted small" }, "Phantom 앱으로 갔다가 이 금고로 돌아옵니다. Phantom이 Safari나 Chrome 탭으로 돌려보내도 응답은 서버를 거쳐 이 앱으로 옵니다. 그 탭에 \"금고 앱으로 돌아가세요\"가 보이면 이 앱으로 돌아오세요(기다리는 화면이 자동으로 확인합니다). 연결 정보는 이 기기에서만 풀 수 있는 키로 암호화해 둡니다. 연결 자체로는 서명할 수 없고, 서명은 매번 Phantom 앱에서 승인합니다."));
     phantomArea.replaceChildren(...keep(...rows));
   };
 
-  const pdaInput = h("input", { type: "number", min: "0", max: "255", value: "1", id: "phoenix-pda", inputmode: "numeric" }) as HTMLInputElement;
   const authorityInput = h("input", { type: "text", id: "phoenix-authority", autocomplete: "off", spellcheck: "false", placeholder: "메인 솔라나 지갑 주소" }) as HTMLInputElement;
 
   const create = guarded(async () => {
-    const pda = Number(pdaInput.value);
-    if (!Number.isInteger(pda) || pda < 0 || pda > 255) throw new Error("트레이더 계정 번호는 0~255입니다.");
+    // 트레이더 계정 번호는 0번으로 고정한다(#123: Phoenix는 지금 지갑당 계정 0번만 쓸 수 있다). 입력칸은 두지 않는다
+    const pda = PHOENIX_TRADER_PDA_INDEX;
     // 지갑을 연결했으면 그 주소, 아니면(폰) 사용자가 넣은 주소. 잘못 넣으면 PC 지갑이 다른 주소라 위임 서명 단계에서 막힌다
     // Phantom 앱이 연결돼 있고 칸이 비었으면 그 주소를 칸에 넣어 보여 주기만 한다(#104). 사용자가 확인하고 다시 눌러야 쓴다
     // (connect 응답은 소유 증명이 아니므로 확인 없이 위임 키의 지갑 주소로 쓰지 않는다)
@@ -230,6 +226,9 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
         h("dt", {}, "메인 지갑"), h("dd", { class: "mono" }, current.authority),
         h("dt", {}, "트레이더 계정"), h("dd", { class: "mono" }, `${phoenixTraderAccount(current.authority, current.trader_pda_index)} (번호 ${current.trader_pda_index})`)));
       if (wallet && wallet.address !== current.authority) rows.push(h("p", { class: "warn" }, "연결한 지갑이 이 위임 키를 만든 지갑과 다릅니다."));
+      // 예전에 0이 아닌 번호로 만든 키(#123): 위임·주문을 하지 않는다. 지우고 다시 만들게 안내한다
+      const pdaProblem = traderPdaIndexProblem(current.trader_pda_index);
+      if (pdaProblem) rows.push(h("p", { class: "bad", id: "phoenix-pda-problem" }, `${pdaProblem} 이 키로는 위임·주문을 하지 않습니다. 아래에서 이 키를 지우고 다시 만드세요(새 키는 0번 계정).`));
       rows.push(h("p", { class: "muted small" }, "개인키는 이 금고의 패스키 봉투 안에 암호화해 둡니다. 주문마다 생체 인증으로 풀어 금고가 만든 Phoenix IOC 주문에만 서명하고 바로 버립니다."));
       rows.push(h("button", {
         class: "danger",
@@ -252,8 +251,8 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
           : h("div", {},
               h("label", { for: "phoenix-authority" }, "메인 솔라나 지갑 주소(위임은 PC에서 이 지갑으로 서명합니다)"),
               authorityInput),
-        h("label", { for: "phoenix-pda" }, "트레이더 계정 번호(이 상품 전용으로 Phoenix에서 만든 계정, 0~255)"),
-        pdaInput,
+        h("p", { id: "phoenix-pda" }, `트레이더 계정: ${PHOENIX_TRADER_PDA_INDEX}번(고정)`),
+        h("p", { class: "muted small" }, PHOENIX_ACCOUNT_NOTE),
         h("button", { onclick: create }, "위임 키 만들기"),
         h("p", { class: "muted small" }, "위임 키는 폰 금고에서 만드세요(생체 인증). 키는 이 금고의 패스키 봉투 안에만 있습니다."),
       ));
@@ -270,7 +269,8 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
     const url = handoffUrl(base, r.code, r.plan, current.trader_pda_index);
     delegateArea.replaceChildren(
       h("p", {}, `PC 브라우저(메인 지갑 확장이 있는 곳)에서 아래 주소를 그대로(끝까지) 여세요. ${new Date(r.expires_at).toLocaleTimeString()}까지, 한 번만 쓸 수 있습니다.`),
-      h("p", { class: "mono small", id: "phoenix-handoff-url" }, url),
+      // 짧게 줄인 표시 + 전체 주소 복사·QR(#124)
+      handoffShare(url),
       h("p", { class: "muted small" }, `주소 끝에 이 폰의 위임 키(${short(current.publicKey)})가 들어 있어, PC 화면이 서버가 준 내용과 대조합니다. PC에서 서명하기 전에 PC 화면의 "새 위임 키"가 이 폰의 위임 공개키와 같은지도 직접 보세요.`),
       h("dl", { class: "kv" }, ...r.plan.lines.flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: "mono" }, v)])),
       h("p", { class: "muted small" }, "PC에서 보낸 뒤 이 화면 ④ 탐침으로 R1이 통과(해지는 \"위임 키가 걸려 있지 않습니다\")하는지 확인하세요. 주소를 다른 사람에게 보내지 마세요."),
@@ -283,8 +283,15 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
       return;
     }
     const current = key;
+    if (traderPdaIndexProblem(current.trader_pda_index)) {
+      delegateArea.replaceChildren(h("p", { class: "bad small" }, "이 위임 키는 0번이 아닌 트레이더 계정으로 만들어져 이 화면에서 위임하지 않습니다(② 참고)."));
+      return;
+    }
     if (!wallet) {
-      /** Phantom 앱으로 위임 설정·해지(#104): 내용을 먼저 보여 주고, 생체 인증 뒤 Phantom으로 서명을 요청한다 */
+      /**
+       * Phantom 앱으로 위임 설정·해지(#104): 내용을 먼저 보여 주고 Phantom으로 서명을 요청한다.
+       * 거래 권한을 바꾸는 설정이라 금고 생체 인증 1회를 남긴다(#123 리뷰). 연결·주문 시작에는 생체 인증이 없다.
+       */
       const viaPhantom = (kind: "delegate" | "revoke") => () => {
         const plan = planDelegate(kind, current);
         delegateArea.replaceChildren(
@@ -293,7 +300,7 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
           h("button", {
             id: "phantom-delegate-go",
             onclick: guarded(async () => {
-              const url = await startPhantomDelegate(kind, current, api, phantomDeps, await unlock());
+              const url = await startPhantomDelegate(kind, current, api, phantomDeps, unlock);
               navigate(url);
             }),
           }, "생체 인증 후 Phantom으로 서명하기"),
@@ -354,7 +361,7 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
       return;
     }
     const ledger = await loadPhoenixLedger();
-    ordersArea.replaceChildren(...pending.map((raw) => {
+    const boxes = pending.map((raw) => {
       const rev = reviewOrder(raw, key, table, ledger, now());
       const box = h("div", { class: "approval" });
       if (!rev) {
@@ -362,26 +369,44 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
         return box;
       }
       const id = rev.approval.approval_id;
+      box.id = `phoenix-order-${id}`;
+      if (focusId === id) box.classList.add("focus");
       const needsWallet = phoenixFeePayerMode(rev.approval, table) === "main_wallet";
       // 지갑 확장이 없고 Phantom 앱이 연결돼 있으면 Phantom으로 수수료 서명을 받는다(#104)
       const viaPhantom = needsWallet && !wallet && phantomReady();
+      /** 메인 지갑 서명이 필요한데 받을 길이 없음(지갑 확장 없음, Phantom 미연결·다른 지갑) */
+      const walletMissing = needsWallet && !wallet && !viaPhantom;
+      // 승인 버튼이 막힌 이유를 버튼 바로 위에 모은다(#123 피드백 8: 예전에는 "거절" 아래에 있어 보이지 않았다)
+      const why: string[] = [...rev.problems];
+      if (!key && !why.length) why.push("위임 키가 필요합니다(②).");
+      if (walletMissing) {
+        why.push(
+          phantom.state === "connected" && key && phantom.address !== key.authority
+            ? "이 주문은 메인 지갑이 수수료를 냅니다. 연결된 Phantom 지갑이 위임 키를 만든 지갑과 달라 서명을 요청할 수 없습니다. 맞는 지갑으로 다시 연결하세요."
+            : "이 주문은 메인 지갑이 수수료를 내므로 Phantom 연결이 필요합니다(PC에서는 지갑 확장을 ①에서 연결해도 됩니다).",
+        );
+      }
+      const blocked = why.length > 0;
       const result = h("div", {});
       box.append(
         h("p", { class: "warn" }, "실제 모드 · 메인넷 · 실제 자금"),
         h("dl", { class: "kv" }, ...rev.lines.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
-        ...rev.problems.map((p) => h("p", { class: "bad" }, p)),
-        ...keep(viaPhantom && h("p", { class: "muted small" }, "생체 인증 뒤 위임 키로 서명하고, 수수료 지불자(메인 지갑) 서명은 Phantom 앱에 요청합니다. 약 1분(150슬롯) 안에 Phantom에서 서명하고 돌아와 마무리해야 체인이 받습니다.")),
+        ...keep(blocked && h("div", { class: "why-blocked", id: `phoenix-why-${id}`, role: "note" }, ...why.map((p) => h("p", { class: "bad small" }, p)))),
+        // Phantom이 없어서 막혔으면 카드 안에서 바로 연결한다(#123). 다른 이유가 있으면 연결해도 승인할 수 없으므로 두지 않는다
+        ...keep(walletMissing && why.length === 1 && h("button", { class: "secondary phantom-connect-inline", onclick: connectPhantom }, "Phantom 연결하기")),
+        ...keep(viaPhantom && h("p", { class: "muted small" }, "Phantom에서 수수료 서명 → 돌아와 지문 한 번으로 보내기. 위임 키 서명은 돌아온 뒤 지문 한 번으로만 합니다. 약 1분(150슬롯) 안에 Phantom에서 서명하고 돌아와 마무리해야 체인이 받습니다.")),
         ...keep(viaPhantom && h("button", {
           class: "phantom-approve",
-          disabled: rev.problems.length > 0 || !key,
+          disabled: blocked,
           onclick: guarded(async () => {
             if (!key) throw new Error("위임 키가 필요합니다.");
-            const url = await startPhantomOrder(raw, { api, key, table, ledger: loadPhoenixLedger, addLedger: addPhoenixLedgerEntry, unlock, binding, now }, phantomDeps);
+            // 시작에는 금고 생체 인증이 없다(#123). 사용량 예약 뒤 Phantom으로 간다
+            const url = await startPhantomOrder(raw, { api, key, table, ledger: loadPhoenixLedger, addLedger: addPhoenixLedgerEntry, binding, now }, phantomDeps);
             navigate(url);
           }),
-        }, "생체 인증 후 서명 · Phantom으로 수수료 서명")),
+        }, "Phantom에서 수수료 서명하기")),
         ...keep(!viaPhantom && h("button", {
-          disabled: rev.problems.length > 0 || !key || (needsWallet && !wallet),
+          disabled: blocked,
           onclick: guarded(async () => {
             if (!key) throw new Error("위임 키가 필요합니다.");
             const r = await approveOrder(raw, { api, wallet, key, table, ledger: loadPhoenixLedger, addLedger: addPhoenixLedgerEntry, unlock, binding, now });
@@ -398,11 +423,13 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
             result.replaceChildren(h("p", {}, "거절했습니다."));
           }),
         }, "거절"),
-        ...keep(needsWallet && !wallet && !viaPhantom && h("p", { class: "muted small" }, "이 주문은 메인 지갑이 수수료를 내므로 ①에서 지갑을 연결해야 승인할 수 있습니다(지갑 확장이 있는 브라우저, 또는 폰에서 Phantom 앱 연결).")),
         result,
       );
       return box;
-    }));
+    });
+    // 알림에서 특정 주문으로 왔는데(#/phoenix/<승인 ID>) 그 주문이 목록에 없으면 알린다
+    const missing = focusId && !pending.some((p) => (p as { approval_id?: unknown }).approval_id === focusId);
+    ordersArea.replaceChildren(...keep(missing && h("p", { class: "muted small", id: "phoenix-focus-missing" }, "알림의 주문은 더 이상 승인 대기 중이 아닙니다(처리됐거나 만료됐습니다)."), ...boxes));
   };
 
   const discovery = discoverWalletStandard(win, (cs) => drawWallet(cs));
@@ -417,7 +444,7 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
     root,
     h("header", { class: "top" }, h("h1", {}, "Phoenix 수동 거래"), h("button", { class: "link", onclick: () => go("#/settings") }, "설정")),
     h("section", { class: "card" },
-      h("p", { class: "warn" }, "Solana 메인넷 · 실제 자금입니다. 주문마다 이 금고의 생체 인증이 필요합니다(수수료를 메인 지갑이 내는 설정이면 지갑 서명도 — 폰에서는 Phantom 앱)."),
+      h("p", { class: "warn" }, "Solana 메인넷 · 실제 자금입니다. 주문마다 보내기 직전에 이 금고의 생체 인증이 한 번 필요합니다(수수료를 메인 지갑이 내는 설정이면 그 전에 지갑 서명도 — 폰에서는 Phantom 앱에서 서명하고 돌아와 지문 한 번)."),
       h("p", { class: "muted small" }, `수수료 지불: ${info?.fee_payer_mode === "delegate" ? "위임 키(위임 키 주소에 SOL을 조금 넣어 두세요)" : info?.fee_payer_mode === "sponsor" ? "대납" : "메인 지갑"}.`),
       h("p", { class: "muted small" }, "금고는 Phoenix 주문(IOC 지정가)과 위임 설정·해지만 만듭니다. 담보 이동·스왑·출금은 만들지 않습니다. 메인 지갑 개인키는 금고에 들어오지 않습니다."),
       statusArea),
@@ -438,4 +465,6 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
     h("section", { class: "card" }, h("h2", {}, "⑤ 주문 승인"), ordersArea),
     out,
   );
+  // 알림에서 온 주문이면 그 카드로 옮긴다(#123). 화면에 붙은 뒤에 한다
+  if (focusId) root.querySelector(`#phoenix-order-${CSS.escape(focusId)}`)?.scrollIntoView({ block: "center" });
 }

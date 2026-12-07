@@ -10,8 +10,8 @@ import { renderLimitShare } from "./ui/limits.js";
 import { renderSettings } from "./ui/settings.js";
 import { renderVaultEdit } from "./ui/vault-edit.js";
 import { linkCard, renderJoin, renderLink, renderPair } from "./ui/link.js";
-import { defaultVenue, isMockExchange, loadServerEnv } from "./server-env.js";
-import { chip } from "./ui/space.js";
+import { defaultVenue, isMockExchange, loadServerEnv, serverAidMode } from "./server-env.js";
+import { bandBadgeFor, markModeBand } from "./ui/mode-band.js";
 import { renderReadKey } from "./ui/readkey.js";
 import { renderConnectAi } from "./ui/connect-ai.js";
 import { renderAiClients } from "./ui/ai-clients.js";
@@ -22,6 +22,7 @@ import { isStandalone } from "./passkey.js";
 import { sessionBand } from "./ui/session-ui.js";
 import { lockSession } from "./approval-session.js";
 import { registerServiceWorker, resyncPush } from "./push.js";
+import { applyLatestBeforeRender, startUpdateWatch } from "./update.js";
 import { refuseIfFramed } from "./frame-guard.js";
 import { renderPacificaAgent } from "./ui/pacifica-agent.js";
 import { renderConsent } from "./ui/consent.js";
@@ -35,6 +36,7 @@ import { HttpPhantomRelayApi } from "./solana/phantom-relay-api.js";
 import { phantomPendingCard, phantomRedirectRoute, renderPhantomRelayDrop, renderPhantomReturn, shareDirectResponse } from "./ui/phantom-return.js";
 import { idbPhantomStore } from "./phoenix/phantom-flow.js";
 import { loadPhantomPending } from "./store.js";
+import { collectPending, pendingTarget, renderPendingList } from "./ui/pending.js";
 
 const app = document.getElementById("app")!;
 let record: VaultRecord | null = null;
@@ -59,9 +61,18 @@ let phantomDirect: ReturnType<typeof readPhantomRedirect> = null;
 /** 바로 돌아온 응답을 중계에도 맡겼는지(#119, shareDirectResponse 결과) */
 let phantomShared: boolean | null = null;
 
+/** 서비스 워커 등록(앱 시작 때 한 번). PC 위임 화면이 그리기 전에 최신 버전 확인에 쓴다 */
+let swRegistration: Promise<ServiceWorkerRegistration | null> = Promise.resolve(null);
+
 function go(route: string): void {
   if (location.hash === route) void render();
   else location.hash = route;
+}
+
+/** 지금 기록을 바꿔 끼우고 그린다(#/pending처럼 거쳐 가는 경로가 뒤로 가기에 남지 않게) */
+function replaceRoute(route: string): Promise<void> {
+  history.replaceState(null, "", `${location.pathname}${location.search}${route}`);
+  return render();
 }
 
 const setDevice = (l: DeviceLink | null) => {
@@ -112,13 +123,16 @@ async function render(): Promise<void> {
   }
   // 미리보기(예시 데이터): 금고 레코드·기기 토큰·서버 환경을 읽기 전에 보낸다(저장·서버 호출 없음, ui/preview.ts)
   if (/^#\/preview(\/|$)/.test(location.hash)) return renderPreview(app, location.hash, go);
-  // AI 커넥터 연결 동의(#93): 금고 레코드·기기 연결과 무관하게 연다(PC 브라우저처럼 금고가 없는 곳, 레코드 읽기 오류에도)
+  // AI 플러그인 연결 동의(#93): 금고 레코드·기기 연결과 무관하게 연다(PC 브라우저처럼 금고가 없는 곳, 레코드 읽기 오류에도)
   const consent = location.hash.match(/^#\/consent\/([A-Za-z0-9_-]{43})$/);
   if (consent && SERVER_MODE()) return renderConsent(app, consent[1]!);
   // PC에서 Phoenix 위임하기(#100, 사용자 결정 2026-12-07): 폰 금고가 준 1회용 주소. 금고 레코드·기기 연결 없이 연다
   if (location.hash.startsWith("#/phoenix-pc/") && SERVER_MODE()) {
     const pcLink = parseHandoffHash(location.hash);
     if (!pcLink) return mount(app, h("section", { class: "card" }, h("p", { class: "bad" }, "주소가 올바르지 않습니다. 폰 금고가 보여 준 주소를 끝까지 그대로 여세요.")));
+    // 최신 버전 확인을 화면보다 먼저 끝낸다(#124): 새 버전이면 지갑 버튼을 그리지 않고 새로고침한다(서명 도중 끊김 방지)
+    mount(app, h("p", { class: "muted small", id: "phoenix-pc-checking" }, "최신 버전을 확인하는 중…"));
+    if (await applyLatestBeforeRender(await swRegistration)) return mount(app, h("p", { class: "muted small", id: "phoenix-pc-updating" }, "새 버전으로 바꾸는 중입니다. 잠시 뒤 다시 열립니다."));
     return renderPhoenixPc(app, pcLink.code, pcLink.expected, new HttpPhoenixHandoffApi(__SERVER_ORIGIN__));
   }
   try {
@@ -130,7 +144,7 @@ async function render(): Promise<void> {
   }
   const route = location.hash || "#/";
   await loadServerEnv();
-  markMockBand();
+  markBand();
 
   const join = route.match(/^#\/join\/([A-Za-z0-9-]{10,16})$/);
   if (join && SERVER_MODE()) return renderJoin(app, join[1]!, !!record, go);
@@ -157,8 +171,23 @@ async function render(): Promise<void> {
 
   // Pacifica agent 키(테스트넷, #84): 개발·테스트 모드에서만 연다(화면 안에서도 다시 확인)
   if (route === "#/pacifica-agent" && pacificaAgentAvailable()) return renderPacificaAgent(app, go, record);
+  // 알림을 누르면 오는 경로(#123): 서버의 대기 목록을 받아 1건이면 그 화면, 여러 건이면 목록, 0건이면 홈
+  if (route === "#/pending" && SERVER_MODE() && device) {
+    const { items, failed } = await collectPending({
+      approvals: () => api.pending(),
+      limits: () => api.limitRequests(),
+      phoenix: () => phoenixApi.pending(),
+    });
+    const target = failed ? "#/" : pendingTarget(items);
+    // 뒤로 가기로 #/pending에 다시 오지 않게 바꿔 끼운다
+    if (target !== null) return replaceRoute(target);
+    return renderPendingList(app, items, go);
+  }
+  if (route === "#/pending") return replaceRoute("#/");
   // Phoenix 메인넷 소액 수동 거래(#100): 서버에 연결된 기기에서만. 열림 여부는 화면이 서버에 묻는다
-  if (route === "#/phoenix" && SERVER_MODE() && device) return renderPhoenix(app, go, record, phoenixApi, { phantom: { relay: phantomRelay } });
+  // #/phoenix/<승인 ID>: 알림에서 온 주문으로 옮겨 강조한다(#123)
+  const phx = route.match(/^#\/phoenix(?:\/(apv_[A-Za-z0-9_-]{1,64}))?$/);
+  if (phx && SERVER_MODE() && device) return renderPhoenix(app, go, record, phoenixApi, { phantom: { relay: phantomRelay }, ...(phx[1] ? { focus: phx[1] } : {}) });
   // Phantom에서 돌아온 응답 마무리(#104): 바로 돌아온 응답(phantomDirect) 또는 서버 중계에서 받는다
   if (route === "#/phantom-return" && SERVER_MODE() && device) {
     const direct = phantomDirect;
@@ -202,18 +231,14 @@ async function render(): Promise<void> {
   );
 }
 
-/** 모의 거래소면 상단 띠에 표시한다(한 번만) */
-function markMockBand(): void {
-  const band = document.querySelector("header.space");
-  if (!band || !isMockExchange() || band.querySelector(".chip.mock")) return;
-  const c = chip("phone", "모의 거래소");
-  c.className = "chip mock";
-  c.title = "실제 자산은 이동하지 않습니다";
-  band.querySelector(".space-name")?.after(c);
+/** 상단 띠에 서버 모드 배지를 단다(#124: 실제 모드면 "실제 모드", 개발·테스트 모드의 모의 거래소면 "모의 거래소") */
+function markBand(): void {
+  markModeBand(document.querySelector("header.space"), bandBadgeFor(serverAidMode(), isMockExchange()));
 }
 
 // 다른 페이지의 iframe 안이면 아무것도 그리지 않고 멈춘다(규칙 7, frame-ancestors 대체)
 if (!refuseIfFramed(window, document)) {
+  swRegistration = registerServiceWorker();
   window.addEventListener("hashchange", () => void render());
   // 알림을 눌러 돌아왔을 때 등: 홈 화면이 다시 보이면 대기 목록을 새로 받는다
   document.addEventListener("visibilitychange", () => {
@@ -223,5 +248,6 @@ if (!refuseIfFramed(window, document)) {
 
   // 푸시 구독 맞추기는 render()가 토큰이 바뀔 때마다 한다(resyncPushOnNewToken, 앱을 열 때 포함)
 
-  void registerServiceWorker();
+  // 새 버전 안내(#124): 새 서비스 워커가 기다리면 "새 버전이 있습니다 — 새로고침" 띠. PC 위임 화면은 render()가 그리기 전에 최신을 확인한다
+  void swRegistration.then((reg) => startUpdateWatch(reg));
 }

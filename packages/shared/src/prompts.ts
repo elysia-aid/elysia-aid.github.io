@@ -12,7 +12,7 @@ export function firstPrompts(exchange: ExchangeKind): string[] {
 }
 
 /**
- * AI가 "모의 커넥터라 주문할 수 없다"며 거절할 때 사용자가 붙여 넣을 문장(모의 서버 전용, 실제 거래소는 null).
+ * AI가 "모의 플러그인이라 주문할 수 없다"며 거절할 때 사용자가 붙여 넣을 문장(모의 서버 전용, 실제 거래소는 null).
  * 사실만 말한다(본인 연습 계정, 실제 돈 아님, 폰에서 직접 승인). AI의 판단을 건너뛰라는 말은 넣지 않는다.
  */
 export function practiceAccountNote(exchange: ExchangeKind): string | null {
