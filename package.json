@@ -1,0 +1,15 @@
+{
+  "name": "elysia-aid-vault",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "packageManager": "pnpm@11.5.2",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "pnpm --filter @elysia-aid/vault build",
+    "release": "pnpm --filter @elysia-aid/vault release",
+    "test": "pnpm -r test"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "name": "@elysia-aid/vault",
+  "version": "0.1.0",
+  "description": "Passkey vault PWA: holds the exchange execution key, shows approval requests and signs them on the phone",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit -p tsconfig.json && vite build",
+    "preview": "vite preview --host localhost --port 8787 --strictPort",
+    "test": "vitest run && node --test scripts/release-manifest.test.mjs",
+    "e2e": "vite build && node scripts/e2e.mjs",
+    "preview-shots": "vite build && node scripts/preview-shots.mjs",
+    "release": "vite build && node scripts/release-manifest.mjs",
+    "repro": "node scripts/repro-check.mjs"
+  },
+  "dependencies": {
+    "@elysia-aid/shared": "workspace:*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@vitest/browser": "~5.1.0",
+    "@vitest/browser-playwright": "~5.1.0",
+    "playwright": "~1.64.0",
+    "typescript": "^7.0.2",
+    "vite": "~8.2.6",
+    "vitest": "~5.1.0"
+  }
+}

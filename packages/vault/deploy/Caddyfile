@@ -1,0 +1,30 @@
+# 금고 정적 서빙. 외부 스크립트 0개, CSP는 빌드가 만든 정책을 그대로 헤더로도 보낸다(절대 규칙 7).
+# 헤더의 CSP 자리표시자는 Dockerfile이 dist/csp.txt 내용으로 바꾼다.
+{
+	admin off
+	auto_https off
+}
+
+:{$PORT:8787} {
+	root * /srv
+	encode zstd gzip
+
+	header {
+		Content-Security-Policy "__CSP__; frame-ancestors 'none'"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		Strict-Transport-Security "max-age=31536000"
+		Cross-Origin-Opener-Policy same-origin
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		-Server
+	}
+
+	# 해시 이름 자산만 오래 캐시한다. index.html·sw.js·manifest는 매번 확인해 새 배포가 바로 반영되게 한다.
+	@hashed path /assets/*
+	header @hashed Cache-Control "public, max-age=31536000, immutable"
+	@fresh not path /assets/*
+	header @fresh Cache-Control "no-cache"
+
+	try_files {path} /index.html
+	file_server
+}

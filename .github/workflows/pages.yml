@@ -1,0 +1,95 @@
+# Build the vault reproducibly and publish it to GitHub Pages.
+# The repository must be the organization's root Pages repository (<org>/<org>.github.io), so the vault is
+# served at https://<org>.github.io/ with base path "/" (manifest scope, service worker scope and icon paths are "/").
+# The origin <org>.github.io is shared by every Pages site of the organization: keep no other Pages site there.
+#
+# Steps: tests -> reproducible build -> release.json (SHA-256 of every served file) -> build provenance
+# attestation (Sigstore) -> Pages deployment. The served files are exactly packages/vault/dist.
+# Anyone can rebuild the same commit and compare release.json (see README "Verify the deployed files").
+name: pages
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  # Server origin baked into the vault (CSP connect-src and API address): the AID server of this vault.
+  # Filled in when the repository is exported (--server). Changing it needs a public commit and a new tag.
+  VITE_SERVER_ORIGIN: https://aid.dev.elysia.land
+
+jobs:
+  # Tests run without any token permission (dependency code runs here).
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      # Every action is pinned to a commit: these jobs produce the files served from the vault origin.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # It follows packageManager in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+      - name: Browser for the vault tests
+        run: pnpm --filter @elysia-aid/vault exec playwright install --with-deps chromium-headless-shell
+      - run: pnpm test
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      # This job holds id-token/attestations permissions: install without running any package scripts.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Reproducible build and release.json
+        run: pnpm release
+      - name: Remove build by-products that are not served
+        run: rm -f packages/vault/dist/csp.txt
+      - name: Build provenance for the served files (version tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: packages/vault/dist/**
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: packages/vault/dist
+
+  deploy:
+    needs: build
+    # Deploy only version tags, even when started by hand (also restrict the github-pages environment to tags).
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

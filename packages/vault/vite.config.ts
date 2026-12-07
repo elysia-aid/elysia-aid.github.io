@@ -1,0 +1,68 @@
+import { fileURLToPath } from "node:url";
+import { defineConfig, loadEnv, type Plugin } from "vite";
+// @ts-expect-error 같은 폴더의 JS 모듈(빌드 정보, release-manifest.mjs와 공유)
+import { buildInfo, displayCommit } from "./scripts/build-info.mjs";
+
+const sharedSrc = fileURLToPath(new URL("../shared/src/index.ts", import.meta.url));
+
+/**
+ * 서버 origin. 비어 있으면 데모 모드(서버 호출 없음). https만 허용(로컬 개발용 localhost·127.0.0.1 제외).
+ * 127.0.0.1은 금고(localhost)와 aid 웹의 출처를 다르게 두는 로컬 e2e용이다(#93, 금고 GitHub Pages와 같은 구성).
+ */
+function serverOrigin(raw: string | undefined): string {
+  if (!raw) return "";
+  const u = new URL(raw);
+  if (u.origin !== raw.replace(/\/$/, "")) throw new Error(`VITE_SERVER_ORIGIN must be a bare origin: ${raw}`);
+  if (u.protocol !== "https:" && u.hostname !== "localhost" && u.hostname !== "127.0.0.1") throw new Error("VITE_SERVER_ORIGIN must be https");
+  return u.origin;
+}
+
+/** 빌드 결과에만 CSP를 넣는다(개발 서버는 인라인 HMR 스크립트를 쓴다). 외부 스크립트 0개. */
+function csp(origin: string): Plugin {
+  const policy = [
+    "default-src 'none'",
+    "script-src 'self'",
+    "style-src 'self'",
+    "img-src 'self' data:",
+    `connect-src 'self'${origin ? ` ${origin}` : ""}`,
+    "manifest-src 'self'",
+    "worker-src 'self'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join("; ");
+  return {
+    name: "vault-csp",
+    apply: "build",
+    transformIndexHtml: () => [{ tag: "meta", attrs: { "http-equiv": "Content-Security-Policy", content: policy }, injectTo: "head-prepend" }],
+    // 정적 서버가 같은 정책을 헤더로도 보내도록 파일로 내보낸다(Dockerfile이 Caddyfile에 넣고 지운다).
+    generateBundle() {
+      this.emitFile({ type: "asset", fileName: "csp.txt", source: policy });
+    },
+  };
+}
+
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), "VITE_");
+  const origin = serverOrigin(env.VITE_SERVER_ORIGIN);
+  // 재현 빌드(B4-1): 번들에는 commit만 넣는다(시각은 넣지 않음 — .git이 없는 Docker 빌드도 같은 번들이 나오게).
+  // commit 시각은 release.json에 기록한다.
+  const info = buildInfo();
+  return {
+    resolve: { alias: { "@elysia-aid/shared": sharedSrc } },
+    define: {
+      __BUILD_COMMIT__: JSON.stringify(displayCommit(info)),
+      __SERVER_ORIGIN__: JSON.stringify(origin),
+      // Pacifica 테스트넷 agent 키 화면(#84)은 빌드에 켠 경우에만 들어간다. 기본은 꺼짐(production 빌드에 넣지 않음, 규칙 11)
+      __PACIFICA_TESTNET__: JSON.stringify(env.VITE_PACIFICA_TESTNET === "1"),
+    },
+    plugins: [csp(origin)],
+    // 폰 테스트용 cloudflared quick tunnel만 허용한다(Vite 기본값은 localhost 외 Host 헤더 차단).
+    preview: { allowedHosts: [".trycloudflare.com"] },
+    build: {
+      target: "es2022",
+      assetsInlineLimit: 0,
+      modulePreload: { polyfill: false },
+      sourcemap: false,
+    },
+  };
+});

@@ -1,0 +1,172 @@
+import { base58Encode, verifyPacificaSignature } from "@elysia-aid/shared";
+
+/**
+ * 사용자 메인 솔라나 지갑 연결(이슈 #84, 사용자 결정 2026-12-06 1번: 이번에는 Wallet Standard만).
+ *
+ * - 메인 지갑 개인키는 금고에 두지 않는다(규칙 5). 금고는 지갑에 "이 바이트에 서명해 달라"고 요청만 한다.
+ * - 외부 스크립트·라이브러리 없이 Wallet Standard 이벤트 규약만 구현한다(규칙 7, CSP 유지).
+ *   https://github.com/wallet-standard/wallet-standard (app-ready / register-wallet 이벤트, standard:connect, solana:signMessage)
+ * - 연결 방식은 MainWalletConnector 인터페이스로 나눈다. 폰 홈 화면 PWA에서 쓸 연결(Phantom 딥링크, Solana Mobile Wallet Adapter)은
+ *   후속 이슈다: 같은 인터페이스를 구현하면 화면·흐름을 바꾸지 않고 붙일 수 있다.
+ * - 지갑 객체는 확장 프로그램이 넣은 값이라 믿지 않는다: 모양을 검사하고, 지갑 이름은 textContent로만 보여 주고, 아이콘은 그리지 않는다.
+ *   지갑이 돌려준 서명은 금고가 계정 공개키로 다시 검증한다(signMainWalletMessage).
+ */
+
+/** 연결된 메인 지갑 계정 */
+export interface MainWallet {
+  /** 지갑 이름(표시용, 믿지 않는 값) */
+  readonly walletName: string;
+  /** 계정 주소(base58) = Pacifica 계정 */
+  readonly address: string;
+  /** 지갑에 바이트 서명을 요청한다. 돌려받은 값은 검증 전이다(signMainWalletMessage가 검증한다) */
+  signMessage(message: Uint8Array): Promise<{ signedMessage: Uint8Array; signature: Uint8Array }>;
+}
+
+/** 지갑 연결 수단 하나(Wallet Standard 지갑 하나, 나중에는 딥링크 등) */
+export interface MainWalletConnector {
+  readonly kind: "wallet-standard";
+  readonly name: string;
+  connect(): Promise<MainWallet>;
+}
+
+// ── Wallet Standard 규약(필요한 부분만) ─────────────────────────────
+
+interface StdAccount {
+  address: string;
+  publicKey: Uint8Array;
+  chains?: readonly string[];
+  features?: readonly string[];
+}
+interface StdWallet {
+  name: string;
+  features: Record<string, unknown>;
+  accounts?: readonly StdAccount[];
+}
+interface ConnectFeature {
+  connect(input?: { silent?: boolean }): Promise<{ accounts: readonly StdAccount[] }>;
+}
+interface SignMessageFeature {
+  signMessage(...inputs: { account: StdAccount; message: Uint8Array }[]): Promise<readonly { signedMessage: Uint8Array; signature: Uint8Array }[]>;
+}
+
+const APP_READY = "wallet-standard:app-ready";
+const REGISTER_WALLET = "wallet-standard:register-wallet";
+const CONNECT = "standard:connect";
+const SIGN_MESSAGE = "solana:signMessage";
+
+function isObj(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object";
+}
+
+/** 메시지 서명이 되는 솔라나 지갑인지(모양 검사) */
+function usableWallet(w: unknown): w is StdWallet {
+  if (!isObj(w) || typeof w.name !== "string" || !isObj(w.features)) return false;
+  const c = (w.features as Record<string, unknown>)[CONNECT];
+  const s = (w.features as Record<string, unknown>)[SIGN_MESSAGE];
+  return isObj(c) && typeof c.connect === "function" && isObj(s) && typeof s.signMessage === "function";
+}
+
+function usableAccount(a: unknown): a is StdAccount {
+  if (!isObj(a) || typeof a.address !== "string" || !(a.publicKey instanceof Uint8Array) || a.publicKey.length !== 32) return false;
+  // 주소가 공개키의 base58과 같아야 한다(지갑이 다른 계정의 주소를 붙여 보내지 않게)
+  if (base58Encode(a.publicKey) !== a.address) return false;
+  // 계정이 기능 목록을 밝히면 메시지 서명이 들어 있어야 한다
+  return a.features === undefined || (Array.isArray(a.features) && a.features.includes(SIGN_MESSAGE));
+}
+
+/** 지갑 이름: 표시용으로 길이·제어 문자를 줄인다 */
+function displayName(name: string): string {
+  const cleaned = name.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 40);
+  return cleaned || "이름 없는 지갑";
+}
+
+function connectorFor(w: StdWallet): MainWalletConnector {
+  const name = displayName(w.name);
+  return {
+    kind: "wallet-standard",
+    name,
+    async connect(): Promise<MainWallet> {
+      const res = await (w.features[CONNECT] as ConnectFeature).connect();
+      const account = (isObj(res) && Array.isArray(res.accounts) ? res.accounts : []).find(usableAccount);
+      if (!account) throw new Error("지갑이 메시지 서명을 할 수 있는 솔라나 계정을 주지 않았습니다.");
+      const address = account.address;
+      return {
+        walletName: name,
+        address,
+        async signMessage(message: Uint8Array) {
+          const out = await (w.features[SIGN_MESSAGE] as SignMessageFeature).signMessage({ account, message });
+          const first = Array.isArray(out) ? out[0] : undefined;
+          if (!isObj(first) || !(first.signedMessage instanceof Uint8Array) || !(first.signature instanceof Uint8Array)) throw new Error("지갑의 서명 응답 모양이 올바르지 않습니다.");
+          return { signedMessage: first.signedMessage, signature: first.signature };
+        },
+      };
+    },
+  };
+}
+
+/**
+ * Wallet Standard 지갑 찾기. 이 함수를 부른 뒤 등록하는 지갑(늦게 뜨는 확장)도 받는다.
+ * 돌려준 stop()을 부르면 더 받지 않는다. 같은 지갑 객체는 한 번만 센다.
+ */
+export function discoverWalletStandard(win: Window, onChange: (connectors: MainWalletConnector[]) => void): { connectors(): MainWalletConnector[]; stop(): void } {
+  const wallets: StdWallet[] = [];
+  let list: MainWalletConnector[] = [];
+  let stopped = false;
+  const register = (...ws: unknown[]) => {
+    if (!stopped) {
+      let changed = false;
+      for (const w of ws) {
+        if (usableWallet(w) && !wallets.includes(w)) {
+          wallets.push(w);
+          changed = true;
+        }
+      }
+      if (changed) {
+        list = wallets.map(connectorFor);
+        onChange(list);
+      }
+    }
+    return () => {
+      /* 등록 해제는 화면을 다시 열면 반영한다 */
+    };
+  };
+  const api = Object.freeze({ register });
+  const onRegister = (e: Event) => {
+    const cb = (e as CustomEvent<unknown>).detail;
+    if (typeof cb !== "function") return;
+    try {
+      cb(api);
+    } catch {
+      /* 지갑 쪽 오류는 무시한다(그 지갑만 목록에 없다) */
+    }
+  };
+  win.addEventListener(REGISTER_WALLET, onRegister);
+  // 이미 떠 있는 지갑에 앱이 준비됐다고 알린다(규약: detail = { register })
+  try {
+    win.dispatchEvent(new CustomEvent(APP_READY, { detail: api }));
+  } catch {
+    /* 무시 */
+  }
+  return {
+    connectors: () => list,
+    stop() {
+      stopped = true;
+      win.removeEventListener(REGISTER_WALLET, onRegister);
+    },
+  };
+}
+
+/**
+ * 메인 지갑으로 문자열(UTF-8)에 서명하고, 금고가 결과를 검증한다(규칙 3: 금고가 만든 바이트에만 서명).
+ * - 지갑이 돌려준 signedMessage는 보낸 바이트와 정확히 같아야 한다(접두어를 붙이거나 바꾼 메시지는 받지 않는다).
+ * - 서명은 계정 공개키로 Ed25519 검증한다. 돌려주는 값은 base58 서명이다.
+ */
+export async function signMainWalletMessage(wallet: MainWallet, message: string): Promise<string> {
+  const bytes = new TextEncoder().encode(message);
+  const { signedMessage, signature } = await wallet.signMessage(bytes.slice());
+  if (signedMessage.length !== bytes.length || signedMessage.some((b, i) => b !== bytes[i])) throw new Error("지갑이 다른 메시지에 서명했습니다. 이 서명은 쓰지 않습니다.");
+  if (signature.length !== 64) throw new Error("지갑 서명 길이가 올바르지 않습니다.");
+  const sig = base58Encode(signature);
+  if (!(await verifyPacificaSignature(wallet.address, message, sig))) throw new Error("지갑 서명이 계정 공개키로 검증되지 않습니다. 이 서명은 쓰지 않습니다.");
+  return sig;
+}
