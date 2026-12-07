@@ -40,10 +40,15 @@ const REGISTER_WALLET = "wallet-standard:register-wallet";
 const CONNECT = "standard:connect";
 const SIGN_MESSAGE = "solana:signMessage";
 const SIGN_TRANSACTION = "solana:signTransaction";
+const SIGN_AND_SEND = "solana:signAndSendTransaction";
 const SOLANA_MAINNET = "solana:mainnet";
 
 interface SignTransactionFeature {
   signTransaction(...inputs: { account: StdAccount; transaction: Uint8Array; chain?: string }[]): Promise<readonly { signedTransaction: Uint8Array }[]>;
+}
+
+interface SignAndSendFeature {
+  signAndSendTransaction(...inputs: { account: StdAccount; transaction: Uint8Array; chain: string }[]): Promise<readonly { signature: Uint8Array }[]>;
 }
 
 function isObj(v: unknown): v is Record<string, unknown> {
@@ -84,6 +89,8 @@ function connectorFor(w: StdWallet): MainWalletConnector {
       const address = account.address;
       const txFeature = (w.features as Record<string, unknown>)[SIGN_TRANSACTION];
       const canSignTx = isObj(txFeature) && typeof txFeature.signTransaction === "function" && (account.features === undefined || account.features.includes(SIGN_TRANSACTION));
+      const sendFeature = (w.features as Record<string, unknown>)[SIGN_AND_SEND];
+      const canSignAndSend = isObj(sendFeature) && typeof sendFeature.signAndSendTransaction === "function" && (account.features === undefined || account.features.includes(SIGN_AND_SEND));
       return {
         walletName: name,
         address,
@@ -100,6 +107,16 @@ function connectorFor(w: StdWallet): MainWalletConnector {
                 const first = Array.isArray(out) ? out[0] : undefined;
                 if (!isObj(first) || !(first.signedTransaction instanceof Uint8Array)) throw new Error("지갑의 트랜잭션 서명 응답 모양이 올바르지 않습니다.");
                 return first.signedTransaction;
+              },
+            }
+          : {}),
+        ...(canSignAndSend
+          ? {
+              async signAndSendTransaction(transaction: Uint8Array) {
+                const out = await (sendFeature as unknown as SignAndSendFeature).signAndSendTransaction({ account, transaction, chain: SOLANA_MAINNET });
+                const first = Array.isArray(out) ? out[0] : undefined;
+                if (!isObj(first) || !(first.signature instanceof Uint8Array) || first.signature.length !== 64) throw new Error("지갑의 전송 응답 모양이 올바르지 않습니다.");
+                return first.signature;
               },
             }
           : {}),

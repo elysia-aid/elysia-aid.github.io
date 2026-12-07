@@ -477,8 +477,24 @@ describe("Phoenix delegate key and order approval (#100)", () => {
         submitted.push(tx);
         return { status: "sent" };
       },
+      reported: async () => {
+        throw new Error("signAndSend 경로가 아님");
+      },
     };
     expect((await runHandoff(h.code, view, expected, w, pcApi)).status).toBe("sent");
+
+    // 지갑이 서명하고 직접 보낼 수 있으면(Phantom, Lighthouse 대응 2026-12-07) 서버로 트랜잭션을 보내지 않고 서명만 알린다
+    const reported: string[] = [];
+    const sentTx: Uint8Array[] = [];
+    const sendingWallet = { ...w, signAndSendTransaction: async (tx: Uint8Array) => (sentTx.push(tx), new Uint8Array(64).fill(7)) };
+    const pcApi2: PhoenixHandoffApi = { ...pcApi, reported: async (_c, sig) => (reported.push(sig), { status: "sent", tx_signature: sig }) };
+    expect((await runHandoff(h.code, view, expected, sendingWallet, pcApi2)).status).toBe("sent");
+    expect(reported).toEqual([base58Encode(new Uint8Array(64).fill(7))]);
+    // 지갑에 넘긴 트랜잭션은 금고가 만든 위임 메시지(서명 칸 비움)
+    const asked2 = parseTransaction(sentTx[0]!);
+    expect(asked2.parsed.accountKeys[0]).toBe(address);
+    expect(asked2.parsed.accountKeys).toContain(key.publicKey);
+    expect(submitted.length).toBe(1);
     const tx = parseTransaction(base64ToBytes(submitted[0]!));
     expect(tx.parsed.numSigners).toBe(1);
     expect(tx.parsed.accountKeys[0]).toBe(address);

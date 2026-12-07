@@ -30,7 +30,7 @@ import {
 } from "@elysia-aid/shared";
 import { b64u, randomBytes } from "../b64.js";
 import { ed25519Supported } from "../pacifica/agent-key.js";
-import { signMainWalletTransaction, type MainWallet } from "../solana/wallet-standard.js";
+import { signMainWalletTransaction, walletTransactionRequest, type MainWallet } from "../solana/wallet-standard.js";
 import type { PhoenixLedgerEntry, StoredPhoenixDelegateKey } from "../store.js";
 import type { PhoenixApi, PhoenixHandoffApi } from "./api.js";
 import { openPhoenixPrivateKey, sealPhoenixPrivateKey, type PhoenixKeyBinding } from "./sealed-key.js";
@@ -195,6 +195,12 @@ export async function runHandoff(code: string, v: PhoenixHandoffView, expected: 
   if ((v.kind === "revoke") !== (v.new_position_authority === v.authority)) throw new Error("위임 내용이 올바르지 않습니다.");
   const prep = await api.prepare(code);
   const { message } = buildPhoenixDelegateMessage({ authority: v.authority, trader_pda_index: v.trader_pda_index, new_position_authority: v.new_position_authority, recent_blockhash: prep.recent_blockhash });
+  // 지갑이 서명하고 직접 보낼 수 있으면 그렇게 한다(Phantom은 서명만 받을 때도 Lighthouse 명령을 덧붙여 바이트 대조가 실패한다, 2026-12-07).
+  // 이 경로는 메인 지갑 하나만 서명하는 위임 설정·해지에만 쓴다. 결과는 폰 금고 탐침(R1)이 체인에서 확인한다.
+  if (wallet.signAndSendTransaction) {
+    const sigBytes = await wallet.signAndSendTransaction(walletTransactionRequest(message, wallet.address));
+    return api.reported(code, base58Encode(sigBytes));
+  }
   const sig = await signMainWalletTransaction(wallet, message);
   return api.submit(code, bytesToBase64(serializeTransaction([sig], message)));
 }

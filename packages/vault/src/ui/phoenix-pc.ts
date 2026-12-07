@@ -61,7 +61,7 @@ export async function renderPhoenixPc(root: HTMLElement, code: string, expected:
           const r = await runHandoff(code, v, expected, wallet, api);
           done = true;
           walletArea.replaceChildren(
-            h("p", { class: r.status === "sent" ? "ok" : "bad" }, r.status === "sent" ? "보냈습니다(아직 체인 확정 전). 폰 금고 ④ 탐침으로 결과를 확인하세요." : `보내지 못했습니다: ${r.detail ?? r.status}`),
+            h("p", { class: r.status === "sent" ? "ok" : "bad" }, r.status === "sent" ? "지갑이 보냈습니다(아직 체인 확정 전). 폰 금고 ④ 탐침으로 R1이 통과하는지 확인하세요." : `보내지 못했습니다: ${r.detail ?? r.status}`),
             ...(r.tx_signature ? [h("p", { class: "mono small" }, `트랜잭션: ${r.tx_signature}`)] : []),
           );
         } catch (e) {
@@ -78,7 +78,7 @@ export async function renderPhoenixPc(root: HTMLElement, code: string, expected:
         h("p", {}, "연결됨: ", h("span", { class: "mono" }, w.address), ` (${w.walletName})`),
         w.address !== v.authority
           ? h("p", { class: "bad" }, "이 지갑은 폰 금고에서 정한 메인 지갑이 아닙니다. 맞는 지갑으로 다시 연결하세요.")
-          : !w.signTransaction
+          : !w.signTransaction && !w.signAndSendTransaction
             ? h("p", { class: "bad" }, "이 지갑은 트랜잭션 서명을 지원하지 않습니다.")
             : sendButton(),
       );

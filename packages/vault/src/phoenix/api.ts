@@ -99,6 +99,8 @@ export interface PhoenixHandoffApi {
   view(code: string): Promise<PhoenixHandoffView>;
   prepare(code: string): Promise<PhoenixHandoffPrepareResponse>;
   submit(code: string, transaction: string): Promise<PhoenixSendResponse>;
+  /** 지갑이 직접 보낸 위임 트랜잭션 서명만 알린다 */
+  reported(code: string, txSignature: string): Promise<PhoenixSendResponse>;
 }
 
 export class HttpPhoenixHandoffApi implements PhoenixHandoffApi {
@@ -131,5 +133,9 @@ export class HttpPhoenixHandoffApi implements PhoenixHandoffApi {
   }
   async submit(code: string, transaction: string) {
     return PhoenixSendResponse.parse(await this.call("POST", PHOENIX_HANDOFF_API.submit(code), { transaction }));
+  }
+
+  async reported(code: string, txSignature: string) {
+    return PhoenixSendResponse.parse(await this.call("POST", PHOENIX_HANDOFF_API.reported(code), { tx_signature: txSignature }));
   }
 }

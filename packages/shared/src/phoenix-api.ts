@@ -87,6 +87,8 @@ export const PHOENIX_HANDOFF_API = {
   view: (code: string) => `/vault/phoenix-pc/${encodeURIComponent(code)}`,
   prepare: (code: string) => `/vault/phoenix-pc/${encodeURIComponent(code)}/prepare`,
   submit: (code: string) => `/vault/phoenix-pc/${encodeURIComponent(code)}/submit`,
+  /** 지갑이 직접 보낸 뒤 트랜잭션 서명만 알린다(signAndSend, Lighthouse 대응 2026-12-07) */
+  reported: (code: string) => `/vault/phoenix-pc/${encodeURIComponent(code)}/reported`,
 } as const;
 
 /** 1회용 코드: 32바이트 무작위 base64url */
@@ -137,6 +139,10 @@ export const PhoenixHandoffPrepareResponse = z.strictObject({ recent_blockhash: 
 export type PhoenixHandoffPrepareResponse = z.infer<typeof PhoenixHandoffPrepareResponse>;
 export const PhoenixHandoffSubmitRequest = z.strictObject({ transaction: TxBase64 });
 export type PhoenixHandoffSubmitRequest = z.infer<typeof PhoenixHandoffSubmitRequest>;
+
+/** 지갑이 서명하고 직접 보낸 위임 트랜잭션의 서명(base58, 64바이트) */
+export const PhoenixHandoffReportedRequest = z.strictObject({ tx_signature: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{64,88}$/) });
+export type PhoenixHandoffReportedRequest = z.infer<typeof PhoenixHandoffReportedRequest>;
 
 export const PhoenixSendResponse = z.strictObject({
   status: z.enum(["sent", "rejected_by_server", "exchange_error"]),

@@ -29,6 +29,12 @@ export interface MainWallet {
   signMessage(message: Uint8Array): Promise<{ signedMessage: Uint8Array; signature: Uint8Array }>;
   /** 직렬화된 legacy 트랜잭션에 서명(선택). 돌려받은 값은 검증 전이다(walletTransactionSignature가 검증한다) */
   signTransaction?(transaction: Uint8Array): Promise<Uint8Array>;
+  /**
+   * 지갑이 서명하고 직접 체인에 보낸다(선택, Wallet Standard solana:signAndSendTransaction). 돌려주는 값은 트랜잭션 서명(64바이트).
+   * 지갑이 보호용 명령(Phantom의 Lighthouse 등)을 덧붙여 보내므로 금고가 바이트를 대조할 수 없다(실거래 시험 2026-12-07).
+   * 그래서 메인 지갑 하나만 서명하는 위임 설정·해지에만 쓰고, 결과는 체인 탐침(R1)으로 확인한다. 주문에는 쓰지 않는다.
+   */
+  signAndSendTransaction?(transaction: Uint8Array): Promise<Uint8Array>;
 }
 
 /** 지갑 연결 수단 하나. phantom-deeplink는 #104에서 구현한다 */
