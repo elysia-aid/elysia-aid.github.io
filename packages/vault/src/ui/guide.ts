@@ -60,8 +60,8 @@ export function connectedAiLine(names: string[] | undefined, count: number): HTM
   );
 }
 
-/** 화면 그림 한 칸: 무엇을 누르는지 그대로. tap은 눌러야 할 버튼·메뉴 이름 */
-function shot(n: number, where: string, text: (Node | string)[], tap?: string[]): HTMLElement {
+/** 화면 그림 한 칸: 무엇을 누르는지 그대로. tap은 눌러야 할 버튼·메뉴 이름. extra는 그 단계에 함께 보일 조각(계정 코드 상자 등) */
+function shot(n: number, where: string, text: (Node | string)[], tap?: string[], extra?: HTMLElement): HTMLElement {
   return h(
     "li",
     { class: "shot-step" },
@@ -72,46 +72,80 @@ function shot(n: number, where: string, text: (Node | string)[], tap?: string[])
       h("div", { class: "shot-where muted small" }, where),
       h("p", {}, ...text),
       tap && tap.length > 0 && h("div", { class: "shot", "aria-label": t("onb.guide.shot.aria") }, ...tap.map((x, i) => [i > 0 ? h("span", { class: "shot-arrow", "aria-hidden": "true" }, "→") : "", h("span", { class: "shot-tap" }, x)]).flat()),
+      extra,
     ),
   );
 }
 
 /**
- * claude.ai 연결 단계(가장 어려운 단계). PC에서 하는 일을 화면 순서대로, 누를 것을 그대로 적는다.
- * code: 이 금고의 계정 코드(동의 화면과 맞춰 본다). 모르면 null.
+ * Claude 앱 연결 6단계(#142 시안 E). 최신 Claude 앱 메뉴 순서: 설정 → 플러그인 → 추가 → 커스텀 커넥터.
+ * 마지막 단계에서 동의 화면의 계정 코드를 이 금고의 코드와 맞춰 보게 한다(계정 코드 상자를 그 단계에 둔다).
+ * code: 이 금고의 계정 코드. 모르면 null(나중에 .account-code-big 글자를 채운다).
  */
-export function claudeSteps(url: string, code: string | null): HTMLElement {
-  const codeBox = codeCompareBox(code);
-  return h(
-    "ol",
-    { class: "shot-steps", "aria-label": t("onb.guide.claude.aria") },
-    shot(1, t("onb.guide.claude.s1.where"), [t("onb.guide.claude.s1.text")], [t("onb.guide.tap.myName"), t("onb.guide.tap.settings"), t("onb.guide.tap.plugins")]),
-    shot(
-      2,
-      t("onb.guide.claude.s2.where"),
-      rich(t("onb.guide.claude.s2.text"), strong(t("onb.guide.tap.addCustom")), strong(t("onb.guide.tap.add"))),
-      [t("onb.guide.tap.addCustom"), t("onb.guide.tap.name"), `URL: ${url}`, t("onb.guide.tap.add")],
-    ),
+export function claudeStepItems(url: string, code: string | null): HTMLElement[] {
+  return [
+    shot(1, t("onb.guide.claude.s1.where"), rich(t("onb.guide.claude.s1.text"), strong(t("onb.guide.tap.settings"))), [t("onb.guide.tap.settings")]),
+    shot(2, t("onb.guide.claude.s2.where"), rich(t("onb.guide.claude.s2.text"), strong(t("onb.guide.tap.plugins"))), [t("onb.guide.tap.settings"), t("onb.guide.tap.plugins")]),
     shot(
       3,
       t("onb.guide.claude.s3.where"),
-      rich(t("onb.guide.claude.s3.text"), strong(t("onb.guide.tap.connect")), strong(t("onb.guide.tap.passkeyLogin"))),
-      [t("onb.guide.tap.connect"), t("onb.guide.tap.passkeyLogin")],
+      rich(t("onb.guide.claude.s3.text"), strong(t("onb.guide.tap.add")), strong(t("onb.guide.tap.customConnector"))),
+      [t("onb.guide.tap.plugins"), t("onb.guide.tap.add"), t("onb.guide.tap.customConnector")],
     ),
-    shot(
-      4,
-      t("onb.guide.claude.s4.where"),
-      rich(t("onb.guide.claude.s4.text"), strong(t("onb.guide.tap.otherDevice"))),
-      [t("onb.guide.tap.otherDevice"), t("onb.guide.tap.scanQr"), t("onb.guide.tap.fingerprint")],
-    ),
+    shot(4, t("onb.guide.claude.s4.where"), rich(t("onb.guide.claude.s4.text"), strong(t("onb.guide.tap.add"))), [t("onb.guide.tap.name"), `URL: ${url}`, t("onb.guide.tap.add")]),
     shot(
       5,
       t("onb.guide.claude.s5.where"),
-      rich(t("onb.guide.claude.s5.text"), strong(t("onb.guide.claude.s5.code")), strong(t("onb.guide.tap.allow"))),
-      [t("onb.guide.tap.checkCode"), t("onb.guide.tap.allow")],
+      rich(t("onb.guide.claude.s5.text"), strong(t("onb.guide.tap.connect")), strong(t("onb.guide.tap.passkeyLogin")), strong(t("onb.guide.tap.otherDevice"))),
+      [t("onb.guide.tap.connect"), t("onb.guide.tap.passkeyLogin"), t("onb.guide.tap.otherDevice")],
     ),
-    h("li", { class: "shot-step code-step" }, codeBox),
-    shot(6, t("onb.guide.claude.s6.where"), rich(t("onb.guide.claude.s6.text"), strong(t("onb.guide.tap.checkConnection"))), [t("onb.guide.tap.checkConnection")]),
+    shot(
+      6,
+      t("onb.guide.claude.s6.where"),
+      rich(t("onb.guide.claude.s6.text"), strong(t("onb.guide.claude.s6.code")), strong(t("onb.guide.tap.allow")), strong(t("onb.guide.tap.checkConnection"))),
+      [t("onb.guide.tap.checkCode"), t("onb.guide.tap.allow")],
+      codeCompareBox(code),
+    ),
+  ];
+}
+
+/** 6단계를 한 목록으로(모두 펼침). 미리보기·시험에서 문구를 한 번에 본다 */
+export function claudeSteps(url: string, code: string | null): HTMLElement {
+  return h("ol", { class: "shot-steps", "aria-label": t("onb.guide.claude.aria") }, ...claudeStepItems(url, code));
+}
+
+/**
+ * 한 화면에 한 단계씩(#142 시안 E 10): "Step N of 6" 한 줄, 지금 단계 하나, 뒤로·다음. 마지막 단계에는 "다음"이 없다.
+ * 모든 단계 요소는 처음에 만들어 두고 hidden으로만 바꾼다(계정 코드를 나중에 채워도 그대로 남는다).
+ */
+export function claudeStepper(url: string, code: string | null): HTMLElement {
+  const items = claudeStepItems(url, code);
+  const total = items.length;
+  let i = 0;
+  const line = h("p", { class: "step-line", id: "claude-step-line", "aria-live": "polite" });
+  const back = h("button", { class: "secondary", id: "claude-back" }, t("onb.guide.claude.back")) as HTMLButtonElement;
+  const next = h("button", { id: "claude-next" }, t("onb.next")) as HTMLButtonElement;
+  const show = () => {
+    items.forEach((li, k) => (li.hidden = k !== i));
+    line.textContent = t("onb.guide.claude.progress", { n: i + 1, total });
+    back.disabled = i === 0;
+    next.hidden = i === total - 1;
+  };
+  back.addEventListener("click", () => {
+    if (i > 0) i--;
+    show();
+  });
+  next.addEventListener("click", () => {
+    if (i < total - 1) i++;
+    show();
+  });
+  show();
+  return h(
+    "div",
+    { class: "claude-stepper", id: "claude-stepper" },
+    line,
+    h("ol", { class: "shot-steps", "aria-label": t("onb.guide.claude.aria") }, ...items),
+    h("div", { class: "step-nav" }, back, next),
   );
 }
 

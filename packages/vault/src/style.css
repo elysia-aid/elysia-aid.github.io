@@ -219,6 +219,28 @@ ol.stepper .detail { margin: 6px 0 4px; padding: 10px 12px; border: 1px solid va
 ol.stepper .detail p { margin: 2px 0; font-size: 14px; }
 ol.stepper .detail strong { color: var(--fg); font-weight: 700; }
 
+/* ── 가입 진행 표시(#142): "Step N of 5 · 이름" 한 줄 + 칸 나뉜 막대 ── */
+.step-progress { margin: 4px 0 10px; }
+.step-line { margin: 0 0 6px; font-size: 14px; font-weight: 600; color: var(--muted); }
+.step-progress .step-bar { display: flex; gap: 4px; }
+.step-progress .step-bar span { flex: 1; height: 4px; border-radius: 2px; background: var(--line); }
+.step-progress .step-bar span.done, .step-progress .step-bar span.now { background: var(--accent); }
+/* 주 카드 맨 아래 행: What and why(접힘) */
+details.what-why { margin: 14px -2px 0; padding-top: 10px; border-top: 1px solid var(--line); }
+details.what-why > summary { font-size: 14px; font-weight: 600; color: var(--muted); padding: 2px 0; }
+details.what-why p { margin: 4px 0; font-size: 14px; }
+details.what-why strong { color: var(--fg); }
+/* 거래소 켜기 목록(03) */
+ul.venue-list { list-style: none; margin: 6px 0 0; padding: 0; }
+ul.venue-list li { padding: 8px 0; border-top: 1px solid var(--line); }
+ul.venue-list li:first-child { border-top: none; }
+.venue-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.venue-head strong { flex: 1; }
+.venue-head button.small-btn { margin: 0; }
+/* AI 연결 한 단계씩(10) */
+.step-nav { display: flex; gap: 8px; }
+.step-nav button { flex: 1; }
+
 /* 저장 위치 요약 */
 .where-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
 .where { border-radius: var(--r-card); padding: 10px 12px; }

@@ -65,7 +65,8 @@ describe("onboarding screens in English (#134)", () => {
     expect(limitsDiagram(null, "mexc").textContent).not.toMatch(HANGUL);
     const steps = claudeSteps("https://aid.example/mcp", "AB12");
     expect(steps.textContent).toContain("URL: https://aid.example/mcp");
-    expect(steps.querySelector("strong")?.textContent).toBe("Add custom");
+    // #142: 설정 → 플러그인 → 추가 → 커스텀 커넥터
+    expect([...steps.querySelectorAll("strong")].map((s) => s.textContent).slice(0, 4)).toEqual(["Settings", "Plugins", "Add", "Custom connector"]);
     expect(steps.textContent).not.toMatch(HANGUL);
     expect(codeCompareBox(null).textContent).not.toMatch(HANGUL);
     expect(replacedCard("Signed in elsewhere.", () => {}).textContent).not.toMatch(HANGUL);
@@ -110,7 +111,7 @@ describe("onboarding screens in Korean (#134)", () => {
     expect(ol.textContent).toContain("하는 일 초대 코드로 계정을 만들고");
     expect((installGuide("ios", false) as HTMLElement).textContent).toContain("Safari를 닫고, 홈 화면에 생긴 AID 금고 아이콘으로 엽니다.");
     expect(limitsDiagram({ per_tx_usd: 100, per_day_usd: 300 }, "mexc").textContent).toContain("1회 $100 · 하루 $300");
-    expect(claudeSteps("https://aid.example/mcp", null).textContent).toContain("커스텀 추가를 누르고, 이름과 주소를 넣은 뒤 추가를 누릅니다.");
+    expect(claudeSteps("https://aid.example/mcp", null).textContent).toContain("추가를 누르고 커스텀 커넥터를 고릅니다.");
     expect(PURPOSE_LABEL.combined).toBe("합친 키(거래+출금)");
     expect(fmtQuote("10000", "KRW")).toBe("10,000원");
     expect(accountLine({ name: null, code: "PDAS" }).textContent).toBe("이 금고의 계정 이름 없는 계정 · 계정 코드 PDAS");

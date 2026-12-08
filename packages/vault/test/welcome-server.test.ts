@@ -36,6 +36,8 @@ describe("welcome screen in server mode without server info (#22, #128)", () => 
     expect(start.textContent).toBe("가입하기");
     start.click();
     expect(routes).toEqual(["#/onboarding"]);
-    expect(root.textContent).toContain("거래소 키는 필요하지 않습니다");
+    // #142: 가입 안내 문구가 5단계 순서를 말하도록 바뀌었다. 거래소 키가 필요 없다는 뜻은 그대로다
+    expect(root.textContent).toContain("거래소 키는 필요하지 않고");
+    expect(root.textContent).toContain("계정 → 지갑과 거래소 → 한도 → 알림");
   });
 });

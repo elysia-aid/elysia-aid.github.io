@@ -364,14 +364,15 @@ describe("staged key registration (#45): key management actions (practice keys o
 });
 
 describe("staged key registration (#45): screens", () => {
-  it("server-mode sign-up (#128) is home → account → vault → push with no exchange-key steps; demo keeps the key vault steps", () => {
-    // 서버 모드는 거래소·연습 키와 상관없이 같은 가입 단계다(사용자 결정 2026-12-08 1번)
+  it("server-mode sign-up (#142) is home → account → wallet → limits → push with no exchange-key steps; demo keeps the key vault steps", () => {
+    // 서버 모드는 거래소·연습 키와 상관없이 같은 가입 단계다(#128 사용자 결정 1번, #142 5단계)
     for (const [mock, venue] of [[true, "upbit"], [false, "mexc"]] as const) {
-      expect(stepDefs(true, mock, venue, "가상거래소(테스트)").map((d) => d.id)).toEqual(["home", "account", "vault", "push"]);
+      expect(stepDefs(true, mock, venue, "가상거래소(테스트)").map((d) => d.id)).toEqual(["home", "account", "wallet", "limits", "push"]);
     }
     expect(stepDefs(false, true, "upbit", "가상거래소(테스트)").map((d) => d.id)).toEqual(["home", "account", "address", "key", "policy", "save"]);
     expect(stepDefs(false, false, "mexc").find((d) => d.id === "key")!.does).toContain("거래 권한만 켠 키를 권장");
-    expect(stepDefs(true, false, "mexc").find((d) => d.id === "vault")!.does).toContain("거래소 키 없이");
+    // 거래소는 필수가 아니다(사용자 결정 2026-12-08)
+    expect(stepDefs(true, false, "mexc").find((d) => d.id === "wallet")!.does).toContain("거래소는 켜지 않아도 됩니다");
   });
 
   it("adding a trading key shows the composition C·D notice only when withdraw is also chosen (D38), and never blocks it", () => {

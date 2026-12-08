@@ -2,7 +2,7 @@ import { h, mount, errorText, copyButton } from "../dom.js";
 import type { VaultApi } from "../api.js";
 import { serverExchange } from "../server-env.js";
 import { accountLine } from "./space.js";
-import { claudeSteps, connectedAiLine, firstPromptBox as promptBox } from "./guide.js";
+import { claudeStepper, connectedAiLine, firstPromptBox as promptBox } from "./guide.js";
 import { t } from "../i18n/index.js";
 
 /**
@@ -21,7 +21,8 @@ export function firstPromptBox(): HTMLElement {
  * account: 계정 이름·코드를 모르면 null(나중에 채운다). check: "연결 확인" 버튼과 결과 자리.
  */
 export function connectAiBody(url: string, account: { name: string | null; code: string } | null, check: HTMLElement, out: HTMLElement): HTMLElement {
-  const steps = h("div", { class: "claude-steps" }, claudeSteps(url, account?.code ?? null));
+  // Claude 앱은 한 화면에 한 단계씩 "다음"으로 넘긴다(#142 시안 E). 마지막 단계에서 계정 코드를 맞춰 본다
+  const steps = h("div", { class: "claude-steps" }, claudeStepper(url, account?.code ?? null));
   return h(
     "section",
     { class: "card" },
@@ -30,7 +31,8 @@ export function connectAiBody(url: string, account: { name: string | null; code:
     h("p", { class: "muted small" }, t("set.cai.urlLabel")),
     h("p", { class: "connector-url mono" }, url),
     copyButton(url, t("set.cai.copyUrl")),
-    h("details", { class: "other", open: true }, h("summary", {}, t("set.cai.claudeSteps")), steps),
+    h("h3", {}, t("set.cai.claudeSteps")),
+    steps,
     h(
       "details",
       { class: "other" },
@@ -59,7 +61,8 @@ export function renderConnectAi(root: HTMLElement, api: VaultApi, go: (r: string
     .then((st) => {
       if (!st) return;
       body.querySelector(".acct")?.replaceWith(accountLine(st.account));
-      body.querySelector(".claude-steps")?.replaceChildren(claudeSteps(url, st.account.code));
+      // 단계를 다시 만들지 않고 코드 글자만 채운다(사용자가 이미 넘긴 단계를 처음으로 되돌리지 않게)
+      for (const el of body.querySelectorAll(".account-code-big")) el.textContent = st.account.code;
     })
     .catch(() => undefined);
   check.addEventListener("click", async () => {

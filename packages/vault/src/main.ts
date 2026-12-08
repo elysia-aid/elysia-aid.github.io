@@ -3,7 +3,9 @@ import { h, mount, errorText } from "./dom.js";
 import { deleteDevice, loadDevice, loadRecord, type DeviceLink } from "./store.js";
 import type { VaultRecord } from "./envelope.js";
 import { createApi, DemoVaultApi, SERVER_MODE } from "./api.js";
-import { onboardingRoute, startOnboarding } from "./ui/onboarding.js";
+import { onboardingRoute, resumeSignup, startOnboarding, type OnboardingCtx } from "./ui/onboarding.js";
+import { signupRoute, signupStage } from "./signup-progress.js";
+import { walletStepBusy } from "./ui/signup-wallet.js";
 import { buildFooter, readinessCard, renderReregister, renderWelcome, stage1HomeView, vaultCheckCard } from "./ui/home.js";
 import { demoCard, pendingCard, renderApproval } from "./ui/approvals.js";
 import { renderLimitShare } from "./ui/limits.js";
@@ -79,6 +81,9 @@ function replaceRoute(route: string): Promise<void> {
 const setDevice = (l: DeviceLink | null) => {
   device = l;
 };
+
+/** 가입 화면 맥락(#142: 03 지갑과 거래소에 Phoenix API·Phantom 중계를 넘긴다) */
+const signupCtx = (): OnboardingCtx => ({ api, hasDevice: () => !!device, onPaired: setDevice, phoenix: phoenixApi, relay: phantomRelay });
 
 async function unlink(): Promise<void> {
   lockSession();
@@ -159,8 +164,15 @@ async function render(): Promise<void> {
     const mode = onboardingRoute(onb[1] as "onboarding" | "reregister/start", !!record);
     if (mode === "home") return go("#/");
     const venue = (onb[2] as "upbit" | "mexc" | undefined) ?? defaultVenue();
-    return startOnboarding(app, () => go("#/"), mode, { api, hasDevice: () => !!device, onPaired: setDevice }, venue);
+    return startOnboarding(app, () => go("#/"), mode, signupCtx(), venue);
   }
+  // 가입 이어 가기(#142): 금고를 만든 뒤 지갑과 거래소·한도·완료 단계. 이 금고의 진행 기록이 있을 때만 연다(예전 금고는 홈으로)
+  const stage = SERVER_MODE() && device && record ? signupStage(record.user_id) : null;
+  // 완료(done) 단계는 홈을 막지 않는다(대기 중인 승인을 보러 홈에 바로 들어갈 수 있게)
+  const sr = signupRoute(route, stage);
+  if (sr === "resume" && stage && record) return resumeSignup(app, () => go("#/"), record, signupCtx(), stage);
+  if (sr === "home") return replaceRoute("#/");
+  if (sr === "signup") return replaceRoute("#/signup");
   if (route === "#/reregister") return renderReregister(app, go);
   if (route === "#/settings") return renderSettings(app, record, api, go, device, unlink);
   if (route === "#/vault-edit" && record) return renderVaultEdit(app, record, api, go);
@@ -198,7 +210,8 @@ async function render(): Promise<void> {
     const shared = phantomShared;
     phantomDirect = null;
     phantomShared = null;
-    return renderPhantomReturn(app, go, record, phoenixApi, phantomRelay, direct, { shared, inBrowserTab: !isStandalone() });
+    // 가입 중(#142)이면 마무리 뒤 "돌아가기"가 가입 03으로 간다
+    return renderPhantomReturn(app, go, record, phoenixApi, phantomRelay, direct, { shared, inBrowserTab: !isStandalone(), ...(signupStage(record.user_id) ? { backRoute: "#/signup" } : {}) });
   }
   // 바로 돌아온 응답이 있는데 이 기기가 서버에 연결돼 있지 않으면 조용히 버리지 않고 알린다
   if (route === "#/phantom-return" && phantomDirect) {
@@ -248,8 +261,13 @@ if (!refuseIfFramed(window, document)) {
   swRegistration = registerServiceWorker();
   window.addEventListener("hashchange", () => void render());
   // 알림을 눌러 돌아왔을 때 등: 홈 화면이 다시 보이면 대기 목록을 새로 받는다
+  // 가입 03(#/signup)도 다시 그린다: Phantom 앱에서 돌아오면 연결·위임 상태를 새로 읽는다(#142).
+  // 단 03 화면일 때만, 그리고 생체 인증·저장·위임 확인 화면이 진행 중이 아닐 때만(진행 중 작업과 입력값을 잃지 않게)
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && (location.hash || "#/") === "#/") void render();
+    if (document.visibilityState !== "visible") return;
+    const hash = location.hash || "#/";
+    if (hash === "#/") void render();
+    else if (hash === "#/signup" && document.getElementById("signup-wallet") && !walletStepBusy()) void render();
   });
   void render();
 

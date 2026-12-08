@@ -6,11 +6,12 @@ describe("preview mode (#/preview)", () => {
 
   it("covers the screens testers see, in order", () => {
     const slugs = SCREENS.map((s) => s.slug);
-    for (const s of ["welcome", "signup-account", "signup-vault", "signup-push", "stored", "no-vault-home", "address-book", "limits", "connect-ai", "approve-order", "approve-withdraw", "approved", "replaced", "settings", "key-manage"]) expect(slugs).toContain(s);
-    // 가입(#128): 계정 → 금고 → 알림 순서. 조회 키·거래 키 단계 화면은 없다
-    expect(slugs.indexOf("signup-account")).toBeLessThan(slugs.indexOf("signup-vault"));
-    expect(slugs.indexOf("signup-vault")).toBeLessThan(slugs.indexOf("signup-push"));
-    for (const gone of ["read-key", "read-key-done", "trade-key", "start-upbit"]) expect(slugs).not.toContain(gone);
+    for (const s of ["welcome-browser", "welcome", "signup-account", "signup-wallet", "signup-wallet-connected", "signup-wallet-enabled", "signup-limits", "signup-done", "no-vault-home", "address-book", "limits", "connect-ai", "approve-order", "approve-withdraw", "approved", "replaced", "settings", "key-manage"]) expect(slugs).toContain(s);
+    // 가입(#142): 계정 → 지갑과 거래소 → 한도 → 완료(알림) 순서. 조회 키·거래 키·"금고 만들기" 단계 화면은 없다
+    expect(slugs.indexOf("signup-account")).toBeLessThan(slugs.indexOf("signup-wallet"));
+    expect(slugs.indexOf("signup-wallet")).toBeLessThan(slugs.indexOf("signup-limits"));
+    expect(slugs.indexOf("signup-limits")).toBeLessThan(slugs.indexOf("signup-done"));
+    for (const gone of ["read-key", "read-key-done", "trade-key", "start-upbit", "signup-vault", "signup-push", "stored"]) expect(slugs).not.toContain(gone);
     expect(new Set(slugs).size).toBe(slugs.length);
     expect(previewIndex("#/preview")).toBe(0);
     expect(previewIndex("#/preview/limits")).toBe(slugs.indexOf("limits"));
@@ -56,7 +57,7 @@ describe("preview mode (#/preview)", () => {
 
   it("mock-upbit screens say 가상거래소(테스트), never 업비트 (issue #19)", () => {
     // 시작 화면(#128)은 가상거래소를 쓰지 않는다. 그 화면의 예시 문장은 실제 업비트 공개 시세 비교라 업비트 이름이 맞다(아래에서 따로 본다)
-    for (const s of SCREENS.filter((x) => x.slug !== "welcome")) {
+    for (const s of SCREENS.filter((x) => !x.slug.startsWith("welcome"))) {
       const root = document.createElement("div");
       renderPreview(root, `#/preview/${s.slug}`, () => {});
       // 화면 문구 + 버튼·입력값·aria-label·title·placeholder 등 속성까지 본다
@@ -66,9 +67,9 @@ describe("preview mode (#/preview)", () => {
       expect(all, s.slug).not.toContain("업비트");
     }
     const root = document.createElement("div");
-    // 시작 화면은 가입 하나(#128): 가상거래소 버튼이 없다
+    // 시작 화면은 금고 만들기 하나(#128, #142 홈 화면 앱): 가상거래소 버튼이 없다
     renderPreview(root, "#/preview/welcome", () => {});
-    expect(root.textContent).toContain("가입하기");
+    expect(root.querySelector(".preview-screen #start")!.textContent).toBe("금고 만들기");
     expect(root.querySelector(".preview-screen")!.textContent).not.toContain("가상거래소");
     // 업비트는 공개 시세 예시 문장에만 나온다(가상거래소를 업비트라고 부르지 않는다)
     const firstPrompts = root.querySelector(".preview-screen .first-prompts")!.textContent!;
@@ -80,12 +81,24 @@ describe("preview mode (#/preview)", () => {
     expect(root.textContent).toContain("10,000원");
   });
 
-  it("sign-up screens (#128): the vault step shows the recommended limits and no exchange key; key management keeps per-key guidance", () => {
+  it("sign-up screens (#142): Safari shows only the install guide, 03 shows the wallet and venues, limits show the recommended values", () => {
     const root = document.createElement("div");
-    renderPreview(root, "#/preview/signup-vault", () => {});
-    expect(root.textContent).toContain("1회 한도 (추천값)");
+    renderPreview(root, "#/preview/welcome-browser", () => {});
+    expect(root.querySelector(".preview-screen #start")).toBeNull();
+    expect(root.querySelector(".preview-screen #welcome-install-only")).not.toBeNull();
+    renderPreview(root, "#/preview/signup-wallet", () => {});
+    expect(root.querySelector(".preview-screen #wallet-connect")).not.toBeNull();
+    expect(root.querySelector(".preview-screen #wallet-skip")).not.toBeNull();
+    expect(root.querySelector(".preview-screen #venue-pacifica-soon")!.textContent).toBe("준비 중");
+    renderPreview(root, "#/preview/signup-wallet-connected", () => {});
+    expect(root.querySelector(".preview-screen #wallet-address")!.textContent).toHaveLength(44);
+    expect(root.querySelector(".preview-screen #book-save-btn")).not.toBeNull();
+    renderPreview(root, "#/preview/signup-wallet-enabled", () => {});
+    expect(root.querySelector(".preview-screen #book-saved")!.textContent).toContain("My Phantom");
+    expect(root.querySelector(".preview-screen #wallet-next")).not.toBeNull();
+    renderPreview(root, "#/preview/signup-limits", () => {});
+    expect(root.textContent).toContain("추천값으로 시작");
     expect(root.textContent).toContain("100 USDT");
-    expect(root.textContent).toContain("거래소 키가 없는 동안");
     renderPreview(root, "#/preview/key-manage", () => {});
     expect(root.textContent).toContain("할 수 없는 일");
     expect(root.textContent).toContain("거래소에서 이 키 폐기하는 방법");

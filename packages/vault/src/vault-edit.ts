@@ -93,6 +93,25 @@ export async function updateAddressBook(record: VaultRecord, prf: BufferSource, 
 }
 
 /**
+ * 가입 03에서 연결한 Phantom 지갑을 출금 주소록에 한 줄 더한다(#142, 사용자 결정 2026-12-08 1번 (가)).
+ * 호출자는 주소를 **전체로** 보여 주고 사용자가 "주소록에 저장"을 확인한 뒤에만 부른다(연결 응답은 소유 증명이 아니다 — 서버 중계로 위조될 수 있다).
+ * 받은 PRF 하나로 열고 다시 봉인한다(생체 인증 1회). updateAddressBook과 같은 규칙(MEXC형, 라벨 중복 거부, 가상 금고 거부)을 그대로 거친다.
+ * 같은 네트워크·주소가 이미 있으면 바꾸지 않고 그대로 돌려준다(added=false). 라벨만 다른 같은 주소를 두 줄로 만들지 않는다.
+ * 돌려주는 entries는 봉인한 주소록 전체다: 호출자가 서버 사본(syncAddressBook)으로 보낸다.
+ */
+export async function addWalletToAddressBook(record: VaultRecord, prf: BufferSource, entry: AddressBookEntry, dbName?: string): Promise<{ record: VaultRecord; entries: AddressBookEntry[]; added: boolean }> {
+  const add = AddressBookEntry.parse(entry);
+  const { payload } = await openV2(record, prf, dbName);
+  const current = payload.address_book;
+  if (current.some((e) => e.netWork.toUpperCase() === add.netWork.toUpperCase() && e.address === add.address)) {
+    return { record: (await loadRecord(dbName)) ?? record, entries: current, added: false };
+  }
+  const entries = [...current, add];
+  const next = await updateAddressBook(record, prf, entries, dbName);
+  return { record: next, entries, added: true };
+}
+
+/**
  * 거래소 키 없는 금고에 첫 거래소 키(MEXC)를 넣는다(#128, 사용자 결정 2026-12-08 1번: 거래소 키는 설정에서 나중에 더한다).
  * 가입 때 거래소 키 단계와 같은 규칙: 시크릿은 바로 추출 불가 키로 바꾸고 버린다. 주 키 자리에 "합친 키"로 둔다(키 목록 없음 = 주 키 하나를 합친 키로 읽음).
  * 새 키와 그 id를 봉인한 레코드를 한 트랜잭션으로 저장한다. 이미 거래소 키가 있으면 거부한다(키 관리의 교체·추가를 쓴다).

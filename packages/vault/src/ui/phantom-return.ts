@@ -158,6 +158,8 @@ export interface PhantomReturnOptions {
   shared?: boolean | null;
   /** 설치한 앱이 아니라 브라우저 탭에서 열렸는지(안내 문구만 바꾼다) */
   inBrowserTab?: boolean;
+  /** "돌아가기" 버튼이 갈 곳. 기본은 Phoenix 화면, 가입 중이면 가입 03(#/signup, #142) */
+  backRoute?: string;
 }
 
 /** 기다림 화면의 자동 확인 간격(#119). 서버 중계 받기 제한(기기 토큰 기준 분당 60회, 등록과 함께)보다 넉넉히 낮다 */
@@ -199,7 +201,8 @@ export async function renderPhantomReturn(
   const finishLabel = isOrder ? t("phx.ret.finishOrder") : t("phx.ret.finish");
   const finishButton = h("button", { id: "phantom-finish", onclick: () => void finishOnce() }, finishLabel) as HTMLButtonElement;
   const discardButton = h("button", { class: "secondary", id: "phantom-discard", onclick: () => void discard() }, pending?.purpose.kind === "phoenix-order" ? t("phx.ret.discardOrder") : t("phx.ret.discard")) as HTMLButtonElement;
-  const backButton = () => h("button", { onclick: () => go("#/phoenix") }, t("phx.ret.back"));
+  const backRoute = opts.backRoute ?? "#/phoenix";
+  const backButton = () => h("button", { id: "phantom-back", onclick: () => go(backRoute) }, backRoute === "#/signup" ? t("phx.ret.backSignup") : t("phx.ret.back"));
 
   /** 이 화면이 아직 보이고 끝나지 않았는지(다른 화면으로 가면 root의 내용이 바뀌어 자동 확인이 멈춘다) */
   const alive = () => !finished && root.contains(body);

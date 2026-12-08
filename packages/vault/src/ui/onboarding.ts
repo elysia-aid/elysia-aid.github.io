@@ -1,9 +1,16 @@
 import { AddressBookEntry, type VaultPolicy } from "@elysia-aid/shared";
 import { h, mount, errorText } from "../dom.js";
-import { b64u, randomBytes } from "../b64.js";
-import { newPrfSalt, sealVault, type VaultPayload } from "../envelope.js";
+import { b64u, randomBytes, unb64u } from "../b64.js";
+import { newPrfSalt, sealVault, type VaultPayload, type VaultRecord } from "../envelope.js";
 import { combinedKeyNotice, nextStageHint, tradeKeyAsCombined } from "../key-guide.js";
-import { isStandalone, PrfUnsupportedError, registerPasskey, type Registration } from "../passkey.js";
+import { evaluatePrf, isStandalone, PrfUnsupportedError, registerPasskey, type Registration } from "../passkey.js";
+import type { PhoenixApi } from "../phoenix/api.js";
+import type { PhantomRelayApi } from "../solana/phantom-relay-api.js";
+import { phantomLaunchUrl } from "../solana/phantom-deeplink.js";
+import { updatePolicy } from "../vault-edit.js";
+import { lockSession } from "../approval-session.js";
+import { clearSignupStage, setSignupStage, type SignupStage } from "../signup-progress.js";
+import { walletStepBody, type WalletStepDeps } from "./signup-wallet.js";
 import { requestPersist, saveNewKeylessVault, saveNewVault } from "../store.js";
 import { newSigningKey, type VaultExchange } from "../signing-key.js";
 import { FORM_CHOICES, policyForm, recommendedPolicy } from "./policy-form.js";
@@ -17,16 +24,21 @@ import { enablePush, pushSetupText } from "../push.js";
 import { chip, type Place } from "./space.js";
 import { venueName } from "../server-env.js";
 import { hint, newMockKey } from "../format.js";
-import { deviceKind, installGuide, limitsDiagram } from "./guide.js";
+import { deviceKind, installGuide, limitsDiagram, type DeviceKind } from "./guide.js";
 import { t } from "../i18n/index.js";
 
 /**
  * 금고 등록.
  *
- * 서버 모드(가입, #128 사용자 결정 2026-12-08 1번): 홈 화면 → 계정 + 금고 패스키 → 금고 만들기 → 알림 → 홈.
- *   금고는 거래소 키 없이 만들고(envelope.ts), 1회 한도는 추천값(policy-form.ts recommendedPolicy)을 넣는다.
- *   출금 주소록과 거래소 키는 설정 → 한도·키 수정에서 나중에 더한다. 거래소 키가 없는 동안 금고는 거래소 요청에 서명하지 않는다.
- *   서버 모드의 계정 단계는 서버 계정 패스키 하나로 계정을 만들거나 로그인하고, 같은 인증에서 금고 PRF를 받는다(사이트 이동·연결 코드 없음).
+ * 서버 모드(가입, #142 5단계): 홈 화면 앱 → 계정 → 지갑과 거래소 → 한도 → 알림(완료 화면).
+ *   - 계정 단계: 서버 계정 패스키 하나로 계정을 만들거나 로그인하고, 같은 인증에서 받은 금고 PRF로 **바로** 금고를 만든다
+ *     (거래소 키 없음, 1회 한도 추천값, 사용자 결정 2026-12-08 3번. 예전 "금고 만들기" 화면은 없다).
+ *     03에서 Phantom 앱으로 갔다 돌아오려면 그 전에 금고 레코드가 있어야 한다(Phantom 세션·위임 키가 금고 레코드에 묶인다).
+ *   - 지갑과 거래소(ui/signup-wallet.ts): Phantom 연결, 주소록 저장(사용자 확인 + 생체 인증), Phoenix 위임, Pacifica 준비 중.
+ *   - 한도: "Start with recommended"는 저장하지 않고 넘어간다(이미 추천값으로 봉인됨). "Set my own"은 생체 인증 1회로 다시 봉인한다.
+ *   - 알림: 완료 화면(09)에서 켠다.
+ *   금고를 만든 뒤의 단계는 signup-progress.ts에 적어 두어 Phantom에서 돌아오거나 앱을 다시 열어도 이어 간다(#/signup).
+ *   거래소 키는 설정 → 한도·키 수정에서 나중에 더한다. 거래소 키가 없는 동안 금고는 거래소 요청에 서명하지 않는다.
  *
  * 데모 모드(서버 없음): 홈 화면 → 패스키 → 주소록 → 거래 키 → 한도 → 저장. 이 기기 안에서만 서명 흐름을 보여 준다.
  *
@@ -38,7 +50,7 @@ import { t } from "../i18n/index.js";
  * 등록 단계 정의 하나로 진행 목록과 카드가 같이 쓴다.
  * 단계마다 "하는 일"과 "왜"를 한 줄씩, 그리고 그 단계에서 만든 것이 어디에 저장되는지(칩) 보여 준다.
  */
-export type StepId = "home" | "account" | "vault" | "push" | "address" | "key" | "policy" | "save";
+export type StepId = "home" | "account" | "wallet" | "limits" | "push" | "address" | "key" | "policy" | "save";
 interface StepDef {
   id: StepId;
   name: string;
@@ -52,7 +64,7 @@ export const stepNo = (defs: StepDef[], id: StepId): number => defs.findIndex((d
 const homeStep = (): StepDef => ({ id: "home", name: t("onb.step.home.name"), does: t("onb.step.home.does"), why: t("onb.step.home.why"), places: [] });
 
 /**
- * 서버 모드(server=true)는 가입 단계(#128): 홈 화면 → 계정 + 금고 패스키 → 금고 만들기 → 알림. mock·venue는 보지 않는다.
+ * 서버 모드(server=true)는 가입 5단계(#142): 홈 화면 앱 → 계정 → 지갑과 거래소 → 한도 → 알림. mock·venue는 보지 않는다.
  * 데모(server=false)는 거래소 키 금고 등록 단계. mock: 연습용 키를 이 폰에서 만드는지(가상 업비트).
  * upbitName: 업비트 계열 표시 이름. 미리보기는 서버 정보를 읽기 전에 그리므로 직접 넘긴다
  */
@@ -65,15 +77,16 @@ export const stepDefs = (server: boolean, mock: boolean, venue: VaultExchange, u
           name: t("onb.step.account.server.name"),
           does: t("onb.step.account.server.does"),
           why: t("onb.step.account.server.why"),
-          places: [["cloud", t("onb.place.account")], ["phone", t("onb.place.vaultKey")]],
+          places: [["cloud", t("onb.place.account")], ["phone", t("onb.place.vault")]],
         },
         {
-          id: "vault",
-          name: t("onb.step.vault.name"),
-          does: t("onb.step.vault.does"),
-          why: t("onb.step.vault.why"),
-          places: [["phone", t("onb.place.vault")]],
+          id: "wallet",
+          name: t("onb.step.wallet.name"),
+          does: t("onb.step.wallet.does"),
+          why: t("onb.step.wallet.why"),
+          places: [["phone", t("onb.place.addressBook")]],
         },
+        { id: "limits", name: t("onb.step.limits.name"), does: t("onb.step.limits.does"), why: t("onb.step.limits.why"), places: [["phone", t("onb.place.limits")]] },
         { id: "push", name: t("onb.step.push.name"), does: t("onb.step.push.does"), why: t("onb.step.push.why"), places: [["cloud", t("onb.place.pushSub")]] },
       ]
     : [
@@ -139,6 +152,32 @@ export function stepper(defs: StepDef[], step: number): HTMLElement {
 /** 단계 표시 배지("1/4", 영어는 "Step 1 of 4") */
 const stepBadge = (step: number, total: number) => h("span", { class: "badge" }, t("onb.badge.step", { n: step, total }));
 
+/**
+ * 가입 진행 표시(#142 시안): "Step N of 5 · 단계 이름" 한 줄과 칸 나뉜 막대. 단계 목록은 펼치지 않는다.
+ * 막대는 눈으로 보는 표시라 화면 읽기에서 숨기고, 한 줄 글이 같은 정보를 전한다.
+ */
+export function stepProgress(defs: StepDef[], step: number): HTMLElement {
+  const cur = defs[Math.min(step, defs.length) - 1]!;
+  return h(
+    "div",
+    { class: "step-progress", id: "step-progress" },
+    h("p", { class: "step-line", "aria-current": "step" }, t("onb.progress", { n: Math.min(step, defs.length), total: defs.length, name: cur.name })),
+    h("div", { class: "step-bar", "aria-hidden": "true" }, ...defs.map((_, i) => h("span", { class: i + 1 < step ? "done" : i + 1 === step ? "now" : "" }))),
+  );
+}
+
+/** 주 카드 맨 아래 행: "What and why"(하는 일·왜·저장 위치)를 접어 둔다(#142 시안) */
+export function whatAndWhy(d: StepDef): HTMLElement {
+  return h(
+    "details",
+    { class: "what-why", id: "what-why" },
+    h("summary", {}, t("onb.whatWhy")),
+    h("p", {}, h("strong", {}, t("onb.stepper.does")), d.does),
+    h("p", {}, h("strong", {}, t("onb.stepper.why")), d.why),
+    d.places.length > 0 && h("div", { class: "chips" }, ...d.places.map(([p, text]) => chip(p, text))),
+  );
+}
+
 /** 마지막: 어디에 무엇이 저장됐나. 서버 모드는 거래소 키 없는 금고(#128) */
 export function storedSummary(server: boolean, venue: VaultExchange, upbitName = venueName("upbit")): HTMLElement {
   const col = (place: Place, title: string, items: string[]) =>
@@ -169,6 +208,17 @@ export interface OnboardingCtx {
   hasDevice: () => boolean;
   /** 이 단계에서 서버 계정에 연결되면 알린다(main의 기기 토큰 갱신) */
   onPaired: (l: DeviceLink) => void;
+  /** 03 지갑과 거래소(#142): Phoenix API와 Phantom 응답 중계. 없으면 03은 "서버 연결 없음"을 보인다 */
+  phoenix?: PhoenixApi;
+  relay?: PhantomRelayApi | null;
+  /** 시험에서 바꿔 넣는다: 홈 화면 앱 여부·기기 종류, 생체 인증(PRF), 03 의존성 */
+  env?: () => { standalone: boolean; device: DeviceKind };
+  unlock?: (r: VaultRecord) => Promise<BufferSource>;
+  wallet?: Partial<WalletStepDeps>;
+  /** 금고 저장소 이름(시험용, 가입 이어 가기의 한도 저장·03 주소록 저장). 기본은 앱 저장소 */
+  dbName?: string;
+  /** 화면 이동(시험용). 기본은 location.hash */
+  go?: (route: string) => void;
 }
 
 /** 새 금고 레코드의 공개 정보(시크릿 아님) */
@@ -198,7 +248,7 @@ const prfUnsupportedBody = (done: () => void) => [
   h("button", { class: "secondary", onclick: done }, t("onb.restart")),
 ];
 
-/** 홈 화면 단계 본문 */
+/** 홈 화면 단계 본문(데모 등록) */
 const homeBody = (next: () => void) => {
   const ok = isStandalone();
   return [
@@ -208,6 +258,19 @@ const homeBody = (next: () => void) => {
     h("button", { class: ok ? undefined : "secondary", onclick: next }, ok ? t("onb.next") : t("onb.home.continueAnyway")),
   ];
 };
+
+/**
+ * 가입 01 시작(#142 시안 A): 폰(iPhone·Android)의 브라우저 탭에서 열면 가입 버튼 없이 "홈 화면에 추가" 안내만 보인다.
+ * 홈 화면 앱(standalone)이면 이 단계는 끝난 것으로 보고 계정 단계(01b "금고 만들기")부터 시작한다.
+ * PC(desktop)는 홈 화면 앱이 없을 수 있어 지금처럼 "그래도 이 화면에서 계속"을 둔다.
+ */
+export function signupHomeBody(env: { standalone: boolean; device: DeviceKind }, next: () => void): (Node | string)[] {
+  if (env.standalone) return [h("p", { class: "ok" }, t("onb.home.ok")), h("button", { onclick: next }, t("onb.next"))];
+  if (env.device === "desktop") {
+    return [h("p", {}, t("onb.home.need")), installGuide("desktop", false) || "", h("button", { class: "secondary", id: "home-continue", onclick: next }, t("onb.home.continueAnyway"))];
+  }
+  return [h("p", { id: "home-install-only" }, t("onb.home.installOnly")), installGuide(env.device, false) || ""];
+}
 
 /**
  * 가입 주소(#/onboarding)를 열 수 있는지(#128 운영 리뷰). 이미 금고가 있는 기기에서 새 가입을 열면 홈으로 보낸다:
@@ -228,26 +291,48 @@ export function startOnboarding(root: HTMLElement, done: () => void, mode: "new"
 }
 
 /**
- * 서버 모드 가입(#128): 홈 화면 → 계정 + 금고 패스키 → 금고 만들기(거래소 키 없음, 추천 한도) → 알림 → 끝(홈).
- * 거래소 키·주소록 단계는 없다(설정에서 나중에 더한다). 가상거래소 연습 키도 만들지 않는다.
+ * 가입 이어 가기(#/signup, #142): 금고를 만든 뒤의 단계(지갑과 거래소·한도·완료)를 저장된 진행 단계부터 다시 그린다.
+ * Phantom 앱에서 돌아오거나 앱을 다시 열었을 때 쓴다. 금고 레코드가 있어야 한다(main이 확인한다).
  */
-function startSignup(root: HTMLElement, done: () => void, mode: "new" | "reregister", octx: OnboardingCtx): void {
+export function resumeSignup(root: HTMLElement, done: () => void, record: VaultRecord, octx: OnboardingCtx, stage: SignupStage): void {
+  startSignup(root, done, "new", octx, { record, stage });
+}
+
+/**
+ * 서버 모드 가입(#142): 홈 화면 앱 → 계정(같은 인증으로 금고 만들기) → 지갑과 거래소 → 한도 → 알림(완료) → 홈.
+ * 거래소 키 단계는 없다(설정에서 나중에 더한다). 가상거래소 연습 키도 만들지 않는다.
+ */
+function startSignup(root: HTMLElement, done: () => void, mode: "new" | "reregister", octx: OnboardingCtx, resume?: { record: VaultRecord; stage: SignupStage }): void {
   const defs = stepDefs(true, false, "mexc");
   let reg: Registration | undefined;
   let prfSalt: Uint8Array<ArrayBuffer> | undefined;
+  /** 금고를 만든 뒤에만 있다(03부터) */
+  let record: VaultRecord | null = resume?.record ?? null;
+  let persisted: boolean | null = null;
   const title = () => (mode === "new" ? t("onb.signup.title") : t("onb.reregister.title"));
+  const env = octx.env ?? (() => ({ standalone: isStandalone(), device: deviceKind() }));
+  const unlock = octx.unlock ?? ((r: VaultRecord) => evaluatePrf(r.credential_id, unb64u(r.prf_salt), r.meta.rp_id));
+  const goRoute = octx.go ?? ((r: string) => (location.hash = r));
+  /** 금고를 만든 뒤 그만두기: 금고는 남는다. 진행 기록을 지워 다시 열 때 가입으로 돌아오지 않게 한다 */
+  const finishLater = () => {
+    clearSignupStage();
+    done();
+  };
 
   const frame = (id: StepId, heading: string, ...body: (Node | string | false)[]) => {
     const step = stepNo(defs, id);
+    const def = defs[step - 1]!;
     return mount(
       root,
-      h("header", { class: "top" }, h("h1", {}, title()), stepBadge(step, defs.length)),
-      stepper(defs, step),
-      h("section", { class: "card" }, h("h2", {}, heading), ...body),
-      // 금고를 만든 뒤(알림 단계)에는 그만둬도 금고가 남으므로 "나중에 하기"로 끝낸다
-      id === "push"
-        ? h("button", { class: "link", onclick: done }, t("onb.signup.later"))
+      h("header", { class: "top" }, h("h1", {}, title())),
+      stepProgress(defs, step),
+      h("section", { class: "card" }, h("h2", {}, heading), ...body, whatAndWhy(def)),
+      // 금고를 만든 뒤에는 그만둬도 금고가 남으므로 "나중에 하기"로 끝낸다
+      record
+        ? h("button", { class: "link", id: "signup-later", onclick: finishLater }, t("onb.signup.later"))
         : h("button", { class: "link", onclick: () => { if (confirm(t("onb.signup.quitConfirm"))) done(); } }, t("onb.quit")),
+      // 가입 중(#/가 #/signup으로 넘어가는 동안)에도 대기 중인 승인 목록은 볼 수 있게 한다(진행 기록은 그대로 둔다)
+      record && h("button", { class: "link", id: "signup-pending", onclick: () => goRoute("#/pending") }, t("onb.signup.pending")),
     );
   };
 
@@ -257,18 +342,39 @@ function startSignup(root: HTMLElement, done: () => void, mode: "new" | "reregis
     if (!r || !salt) throw new Error(t("onb.signup.noVaultPasskey"));
     reg = r;
     prfSalt = salt;
-    stepVault();
+    // 재등록은 기존 금고(주소록·키·Phoenix 위임 키)를 지운다. 예전 "금고 만들기" 화면의 마지막 확인을 여기 남긴다(리뷰 2회차)
+    if (mode === "reregister") return stepConfirmReplace();
+    void createVault();
   };
 
-  // 1. 홈 화면
-  const stepHome = () => frame("home", t("onb.home.title"), ...homeBody(stepAccount));
+  // 2 끝(재등록). 기존 금고를 지우기 전에 한 번 더 묻는다. 취소하면 받은 PRF를 버리고 아무것도 바꾸지 않는다
+  const stepConfirmReplace = () => {
+    const go = h("button", { id: "rereg-replace" }, t("onb.rereg.confirmBtn")) as HTMLButtonElement;
+    go.addEventListener("click", () => {
+      go.disabled = true;
+      void createVault();
+    });
+    frame(
+      "account",
+      t("onb.rereg.confirmTitle"),
+      h("p", {}, t("onb.rereg.confirmBody")),
+      go,
+      h("button", { class: "secondary", id: "rereg-cancel", onclick: () => { reg = undefined; done(); } }, t("common.cancel")),
+    );
+  };
 
-  // 2. 계정 + 금고 패스키. 계정 패스키 하나로 서버 인증과 금고 PRF를 같이 받는다.
+  // 1. 홈 화면 앱. 홈 화면 앱으로 열었으면 이 단계는 끝난 것으로 보고 계정부터 시작한다(시안 A 01b)
+  const stepHome = () => {
+    if (env().standalone) return stepAccount();
+    frame("home", t("onb.home.title"), ...signupHomeBody(env(), stepAccount));
+  };
+
+  // 2. 계정 + 금고 패스키. 계정 패스키 하나로 서버 인증과 금고 PRF를 같이 받고, 그 PRF로 바로 금고를 만든다
   const stepAccount = () => {
     if (octx.hasDevice()) return stepRelock();
     frame(
       "account",
-      t("onb.step.account.server.name"),
+      t("onb.account.createVault"),
       h("p", { class: "muted small" }, t("onb.account.oneKey")),
       accountCard({
         newPrfSalt,
@@ -347,64 +453,130 @@ function startSignup(root: HTMLElement, done: () => void, mode: "new" | "reregis
     );
   };
 
-  // 3. 금고 만들기: 거래소 키 없이, 1회 한도 추천값으로 봉인해 저장한다
-  const stepVault = () => {
-    const policy = recommendedPolicy();
-    const out = h("div", {});
-    const btn = h("button", { id: "create-vault" }, t("onb.step.vault.name"));
-    btn.addEventListener("click", async () => {
-      btn.disabled = true;
-      out.replaceChildren(h("p", { class: "muted" }, t("onb.saving")));
+  // 2 끝. 금고 만들기(화면 없음, 사용자 결정 3번): 계정 단계 인증에서 받은 PRF로 거래소 키 없이, 1회 한도 추천값으로 봉인해 저장한다
+  const createVault = async () => {
+    const out = h("div", {}, h("p", { class: "muted", id: "vault-creating" }, t("onb.account.creating")));
+    frame("account", t("onb.account.createVault"), out);
+    try {
+      const payload: VaultPayload = { address_book: [], policy: recommendedPolicy() };
+      const sealed = await sealVault(payload, reg!.prfOutput, { user_id: newUserId(), credential_id: reg!.credentialId, prf_salt: prfSalt!, meta: newMeta(reg!, "none", "") });
+      // 이전 금고의 레코드·실행 키가 남지 않게 비우고 저장한다. 새 가입은 기존 금고가 있으면 거부한다(재등록만 바꾼다, Phoenix 위임 키 보호)
+      await saveNewKeylessVault(sealed, octx.dbName, { replace: mode === "reregister" });
+      reg = undefined;
+      record = sealed;
+      setSignupStage(sealed.user_id, "wallet");
+      persisted = await requestPersist();
+      void stepWallet();
+    } catch (e) {
+      // PRF는 이 화면의 메모리에 남아 있다: 다시 시도는 같은 값으로 봉인한다(새 생체 인증 없음). 두 번 눌러 겹치지 않게 바로 끈다
+      const retry = h("button", { id: "vault-retry" }, t("onb.account.retry")) as HTMLButtonElement;
+      retry.addEventListener("click", () => {
+        retry.disabled = true;
+        void createVault();
+      });
+      out.replaceChildren(h("p", { class: "bad" }, t("onb.saveFailed", { error: errorText(e) })), retry);
+    }
+  };
+
+  // 3. 지갑과 거래소(03): Phantom 연결 · 주소록 저장 확인 · Phoenix 위임 · Pacifica 준비 중
+  const stepWallet = async () => {
+    const box = h("div", {}, h("p", { class: "muted small" }, t("onb.wallet.loading")));
+    frame("wallet", t("onb.step.wallet.name"), persisted === false && h("p", { class: "muted small" }, t("onb.persistNote")), box);
+    if (!octx.phoenix) {
+      box.replaceChildren(h("p", { class: "bad small" }, t("onb.noServer")), h("button", { class: "secondary", id: "wallet-skip", onclick: toLimits }, t("onb.wallet.skip")));
+      return;
+    }
+    const w = octx.wallet ?? {};
+    const deps: WalletStepDeps = {
+      getRecord: () => record!,
+      setRecord: (n) => (record = n),
+      api: octx.api,
+      phoenix: octx.phoenix,
+      relay: octx.relay ?? null,
+      unlock: () => unlock(record!),
+      navigate: (url) => location.assign(phantomLaunchUrl(url, env().device)),
+      base: `${location.origin}${location.pathname}`,
+      go: (route) => (location.hash = route),
+      ...(octx.dbName ? { dbName: octx.dbName } : {}),
+      ...w,
+    };
+    try {
+      box.replaceChildren(await walletStepBody(deps, toLimits));
+    } catch (e) {
+      box.replaceChildren(h("p", { class: "bad small" }, errorText(e)), h("button", { class: "secondary", id: "wallet-skip", onclick: toLimits }, t("onb.wallet.skip")));
+    }
+  };
+
+  const toLimits = () => {
+    setSignupStage(record!.user_id, "limits");
+    stepLimits();
+  };
+
+  // 4. 한도(08): 추천값으로 시작(저장 없음 — 금고는 이미 추천값으로 봉인됨) 또는 직접 정하기(생체 인증 1회로 다시 봉인)
+  const stepLimits = () => {
+    const recommended = recommendedPolicy();
+    const form = policyForm({ limits: recommended.limits, daily: recommended.daily_limits, symbols: (s) => recommended.symbols.some((x) => x.symbol === s.symbol) }, "mexc");
+    const msg = h("p", { class: "small", role: "status", id: "limits-status" });
+    const save = h("button", { id: "limits-save" }, t("onb.limits.saveOwn"));
+    save.addEventListener("click", async () => {
+      const policy = form.read();
+      if (typeof policy === "string") return void ((msg.className = "bad small"), (msg.textContent = policy));
+      save.disabled = true;
       try {
-        const payload: VaultPayload = { address_book: [], policy };
-        const record = await sealVault(payload, reg!.prfOutput, { user_id: newUserId(), credential_id: reg!.credentialId, prf_salt: prfSalt!, meta: newMeta(reg!, "none", "") });
-        // 이전 금고의 레코드·실행 키가 남지 않게 비우고 저장한다. 새 가입은 기존 금고가 있으면 거부한다(재등록만 바꾼다, Phoenix 위임 키 보호)
-        await saveNewKeylessVault(record, undefined, { replace: mode === "reregister" });
-        reg = undefined;
-        stepPush(await requestPersist());
+        record = await updatePolicy(record!, await unlock(record!), policy, octx.dbName);
+        // 봉인한 한도가 바뀌었으니 승인 세션을 끝낸다
+        lockSession();
+        toDone();
       } catch (e) {
-        btn.disabled = false;
-        out.replaceChildren(h("p", { class: "bad" }, t("onb.saveFailed", { error: errorText(e) })));
+        save.disabled = false;
+        msg.className = "bad small";
+        msg.textContent = t("onb.saveFailed", { error: errorText(e) });
       }
     });
     frame(
-      "vault",
-      t("onb.step.vault.name"),
-      h("p", {}, t("onb.vault.body")),
-      h("h3", {}, t("onb.stored.recommendedLimits")),
-      policySummary(policy),
-      h("p", { class: "muted small" }, t("onb.vault.limitsNote")),
-      h("p", { class: "small" }, t("onb.vault.noKeys")),
-      btn,
-      out,
+      "limits",
+      t("onb.step.limits.name"),
+      h("p", {}, t("onb.limits.signupBody")),
+      policySummary(recommended),
+      h("button", { id: "limits-recommended", onclick: toDone }, t("onb.limits.recommended")),
+      h("details", { class: "other", id: "limits-own" }, h("summary", {}, t("onb.limits.own")), h("p", { class: "muted small" }, t("onb.limits.ownNote")), ...form.fields, msg, save),
     );
   };
 
-  // 4. 알림
-  const stepPush = (persisted: boolean | null) =>
-    frame(
-      "push",
-      t("onb.push.title"),
-      h("p", { class: "ok" }, t("onb.push.created")),
-      persisted === false ? h("p", { class: "muted small" }, t("onb.persistNote")) : "",
-      pushBox(octx.api),
-      h("button", { id: "signup-finish", onclick: finish }, t("onb.next")),
-    );
+  const toDone = () => {
+    setSignupStage(record!.user_id, "done");
+    stepDone();
+  };
 
-  // 끝: 무엇이 어디에 있는지 보여 주고 홈으로
-  const finish = () =>
+  // 5. 완료(09): 이 화면에서 알림을 켠다. 끝내면 진행 기록을 지운다
+  const stepDone = () => {
+    const finish = (route: string | null) => () => {
+      clearSignupStage();
+      if (route) location.hash = route;
+      else done();
+    };
     mount(
       root,
       h("header", { class: "top" }, h("h1", {}, title()), h("span", { class: "badge" }, t("onb.badge.done"))),
-      stepper(defs, defs.length + 1),
-      h("section", { class: "card" },
+      stepProgress(defs, stepNo(defs, "push")),
+      h("section", { class: "card", id: "signup-done" },
         h("h2", {}, t("onb.done.title")),
+        h("p", { class: "ok" }, t("onb.push.created")),
+        h("h3", {}, t("onb.push.title")),
+        pushBox(octx.api),
         h("p", { class: "small" }, h("strong", {}, t("onb.done.nextStrong")), t("onb.done.next")),
-        h("button", { onclick: () => (location.hash = "#/connect-ai") }, t("onb.done.howTo")),
-        h("button", { class: "secondary", id: "signup-home", onclick: done }, t("common.goHome"))),
+        h("button", { id: "signup-connect-ai", onclick: finish("#/connect-ai") }, t("onb.done.howTo")),
+        h("button", { class: "secondary", id: "signup-home", onclick: finish(null) }, t("common.goHome")),
+        whatAndWhy(defs[stepNo(defs, "push") - 1]!)),
       storedSummary(true, "mexc"),
     );
+  };
 
+  if (resume) {
+    if (resume.stage === "wallet") return void stepWallet();
+    if (resume.stage === "limits") return stepLimits();
+    return stepDone();
+  }
   stepHome();
 }
 

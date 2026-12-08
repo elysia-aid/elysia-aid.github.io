@@ -56,7 +56,8 @@ describe("home group in English (#134)", () => {
     useLangForTest("en");
     const root = document.createElement("div");
     root.append(...serverWelcomeView(noop, { prompts: "none", device: "android", standalone: true, real: true }));
-    expect(root.querySelector("#start")!.textContent).toBe("Sign up");
+    // 홈 화면 앱에서는 "금고 만들기"로 시작한다(#142 시안 A 01b)
+    expect(root.querySelector("#start")!.textContent).toBe("Create vault");
     // 실제 모드 안내: 메인넷·실제 자금을 그대로 알린다
     const note = root.querySelector("#real-mode-note")!.textContent!;
     expect(note).toContain("real mode");
@@ -156,7 +157,7 @@ describe("home group in Korean (#134)", () => {
     useLangForTest("ko");
     const root = document.createElement("div");
     root.append(...serverWelcomeView(noop, { prompts: "none", device: "android", standalone: true, real: true }));
-    expect(root.querySelector("#start")!.textContent).toBe("가입하기");
+    expect(root.querySelector("#start")!.textContent).toBe("금고 만들기");
     expect(bandBadgeFor("real", true)!.text).toBe("실제 모드");
     expect(updateBand(noop).textContent).toBe("새 버전이 있습니다새로고침");
   });

@@ -4,19 +4,22 @@ import { claudeSteps, codeCompareBox, connectedAiLine, deviceKind, firstPromptBo
 import { connectAiBody } from "../src/ui/connect-ai.js";
 
 describe("beginner guide pieces (#11)", () => {
-  it("claude.ai steps use the renamed menu: 설정 → 플러그인 → 커스텀 추가 (#124)", () => {
+  it("Claude app steps follow the latest menu: 설정 → 플러그인 → 추가 → 커스텀 커넥터 (#142, was #124)", () => {
     const steps = claudeSteps("https://aid.example/mcp", "AB12");
     const taps = [...steps.querySelectorAll(".shot-tap")].map((e) => e.textContent);
-    expect(taps.slice(0, 4)).toEqual(["내 이름", "설정", "플러그인", "커스텀 추가"]);
+    expect(taps.slice(0, 6)).toEqual(["설정", "설정", "플러그인", "플러그인", "추가", "커스텀 커넥터"]);
     expect(steps.textContent).toContain("URL: https://aid.example/mcp");
-    expect(steps.textContent).not.toContain("커넥터");
+    // 메뉴 이름 "커스텀 커넥터"(#142 시안 E) 말고는 이 앱을 "커넥터"라고 부르지 않는다(플러그인, #124)
+    expect(steps.textContent!.replaceAll("커스텀 커넥터", "")).not.toContain("커넥터");
     expect(firstPromptBox("mock-upbit").textContent).not.toContain("커넥터");
-    // 연결 화면: claude.ai 부분과 주소 안내에 "커넥터"가 없다(ChatGPT는 자기 메뉴 이름 "앱·커넥터"를 그대로 쓴다)
+    // 연결 화면: 주소 안내는 "플러그인 주소"(ChatGPT는 자기 메뉴 이름 "앱·커넥터"를 그대로 쓴다)
     const body = connectAiBody("https://aid.example/mcp", null, document.createElement("button"), document.createElement("div"));
     expect(body.textContent).toContain("플러그인 주소");
     const chatgpt = [...body.querySelectorAll("details")].find((d) => d.querySelector("summary")?.textContent?.startsWith("ChatGPT"));
     chatgpt?.remove();
-    expect(body.textContent).not.toContain("커넥터");
+    expect(body.textContent!.replaceAll("커스텀 커넥터", "")).not.toContain("커넥터");
+    // 한 화면에 한 단계씩(#142): 처음에는 1단계만 보인다
+    expect([...body.querySelectorAll<HTMLElement>("li.shot-step")].filter((li) => !li.hidden)).toHaveLength(1);
   });
 
   it("first prompts: three upbit examples; practice-account sentence only on mock servers", () => {

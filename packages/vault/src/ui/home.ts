@@ -59,23 +59,38 @@ export interface WelcomeEnv {
   practice?: boolean;
 }
 
-/** 서버 모드 시작 화면 본문(#128). 환경은 인자로만 받는다(미리보기·테스트가 예시 값으로 그린다) */
+/**
+ * 서버 모드 시작 화면 본문(#128, #142 시안 A). 환경은 인자로만 받는다(미리보기·테스트가 예시 값으로 그린다).
+ * - 폰(iPhone·Android)의 브라우저 탭: 가입 버튼 없이 "홈 화면에 추가" 안내만 보인다(설치한 앱에서 시작한다).
+ * - 홈 화면 앱(standalone): "금고 만들기"(01b)로 시작한다.
+ * - PC: 지금처럼 "가입하기".
+ */
 export function serverWelcomeView(go: (route: string) => void, env: { prompts: ExchangeKind; device: DeviceKind; standalone: boolean; real?: boolean }): HTMLElement[] {
+  const installOnly = !env.standalone && env.device !== "desktop";
   return [
     h("header", { class: "top" }, h("h1", {}, t("home.title"))),
     installGuide(env.device, env.standalone) || h("span", {}),
-    h(
-      "section",
-      { class: "card" },
-      h("h2", {}, t("home.welcome.noVault")),
-      h("p", {}, t("home.welcome.serverIntro")),
-      // 실제 모드 서버(#124, 규칙 11): 실제 자금이 움직일 수 있다는 것을 가입 전에 알린다
-      env.real && h("p", { class: "real-mode-note", id: "real-mode-note" }, t("home.welcome.realModeNote")),
-      h("button", { id: "start", onclick: () => go("#/onboarding") }, t("home.welcome.signup")),
-      h("p", { class: "muted small" }, t("home.welcome.signupNote")),
-      h("button", { class: "secondary", onclick: () => go("#/reregister") }, t("home.welcome.reregister")),
-      h("button", { class: "link", onclick: () => go("#/settings") }, t("home.welcome.settingsHelp")),
-    ),
+    installOnly
+      ? h(
+          "section",
+          { class: "card", id: "welcome-install-only" },
+          h("h2", {}, t("home.welcome.installFirst")),
+          h("p", {}, t("home.welcome.installFirstBody")),
+          env.real && h("p", { class: "real-mode-note", id: "real-mode-note" }, t("home.welcome.realModeNote")),
+          h("button", { class: "link", onclick: () => go("#/settings") }, t("home.welcome.settingsHelp")),
+        )
+      : h(
+          "section",
+          { class: "card" },
+          h("h2", {}, t("home.welcome.noVault")),
+          h("p", {}, t("home.welcome.serverIntro")),
+          // 실제 모드 서버(#124, 규칙 11): 실제 자금이 움직일 수 있다는 것을 가입 전에 알린다
+          env.real && h("p", { class: "real-mode-note", id: "real-mode-note" }, t("home.welcome.realModeNote")),
+          h("button", { id: "start", onclick: () => go("#/onboarding") }, env.standalone ? t("home.welcome.createVault") : t("home.welcome.signup")),
+          h("p", { class: "muted small" }, t("home.welcome.signupNote")),
+          h("button", { class: "secondary", onclick: () => go("#/reregister") }, t("home.welcome.reregister")),
+          h("button", { class: "link", onclick: () => go("#/settings") }, t("home.welcome.settingsHelp")),
+        ),
     h("section", { class: "card" }, h("h2", {}, t("home.welcome.whenReady")), firstPromptBox(env.prompts)),
     buildFooter(),
   ];

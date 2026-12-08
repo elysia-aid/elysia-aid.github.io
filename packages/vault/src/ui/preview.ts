@@ -4,7 +4,8 @@ import { h, mount } from "../dom.js";
 import type { VaultApi } from "../api.js";
 import { accountLine, chip } from "./space.js";
 import { serverWelcomeView, readinessView, buildFooter, stage1HomeView } from "./home.js";
-import { stepDefs, stepNo, stepper, storedSummary } from "./onboarding.js";
+import { stepDefs, stepNo, stepProgress, storedSummary, whatAndWhy } from "./onboarding.js";
+import { walletStepView, type WalletViewState } from "./signup-wallet.js";
 import { addKeyView, keyListView } from "./key-perms.js";
 import { STAGE_TITLE } from "../key-guide.js";
 import type { VaultKey } from "../envelope.js";
@@ -106,13 +107,17 @@ function sampleWithdraw(now: number): ExchangeApprovalRequest {
 const ex = () => exchangeDisplayName(sampleStatus().exchange);
 
 const top = (title: string) => h("header", { class: "top" }, h("h1", {}, title));
-// 가입 단계(#128: 계정 → 패스키 → 금고 → 알림). 거래소·가상거래소 단계는 없다
+// 가입 5단계(#142: 홈 화면 앱 → 계정 → 지갑과 거래소 → 한도 → 알림). 진행 표시는 한 줄 + 막대, 하는 일·왜는 카드 맨 아래에 접어 둔다
 const defs = () => stepDefs(true, false, "mexc");
 const signupFrame = (step: number, title: string, ...body: (Node | string | false)[]) => [
-  h("header", { class: "top" }, h("h1", {}, t("home.preview.signup")), h("span", { class: "badge" }, `${step}/${defs().length}`)),
-  stepper(defs(), step),
-  h("section", { class: "card" }, h("h2", {}, title), ...body),
+  h("header", { class: "top" }, h("h1", {}, t("home.preview.signup"))),
+  stepProgress(defs(), step),
+  h("section", { class: "card" }, h("h2", {}, title), ...body, whatAndWhy(defs()[step - 1]!)),
 ];
+/** 03 미리보기: 실제 화면과 같은 그리기 함수(walletStepView)에 예시 상태를 넣는다(저장·서버 호출 없음) */
+const SAMPLE_SOL = "7Np41oeYqPefeNQEHSv1UDhYrehxin3NStELsSKCT4K2";
+// 미리보기는 거래소 연결이 있는 서버의 화면(주소록 저장 칸이 보이는 쪽)을 보여 준다
+const walletPreview = (s: Omit<WalletViewState, "canSave">) => walletStepView({ ...s, canSave: true }, { onConnect: noop, onFinishConnect: noop, onSave: noop, onEnablePhoenix: noop, onNext: noop });
 const SAMPLE_POLICY = recommendedPolicy();
 
 function approvalScreen(req: ExchangeApprovalRequest, done: boolean): Node[] {
@@ -146,11 +151,18 @@ interface Screen {
 
 export const SCREENS: Screen[] = [
   {
+    slug: "welcome-browser",
+    get title() {
+      return t("home.preview.s.welcomeBrowser");
+    },
+    build: () => serverWelcomeView(noop, { prompts: "none", device: "ios", standalone: false }),
+  },
+  {
     slug: "welcome",
     get title() {
       return t("home.preview.s.welcome");
     },
-    build: () => serverWelcomeView(noop, { prompts: "none", device: "ios", standalone: false }),
+    build: () => serverWelcomeView(noop, { prompts: "none", device: "ios", standalone: true }),
   },
   {
     slug: "signup-account",
@@ -160,7 +172,7 @@ export const SCREENS: Screen[] = [
     build: () =>
       signupFrame(
         stepNo(defs(), "account"),
-        t("home.preview.accountPasskey"),
+        t("onb.account.createVault"),
         h("p", { class: "muted small" }, t("home.preview.passkeyNote")),
         h("label", {}, t("home.link.inviteLabel")),
         h("input", { value: "ABCDE-FGHJK" }),
@@ -172,42 +184,60 @@ export const SCREENS: Screen[] = [
       ),
   },
   {
-    slug: "signup-vault",
+    slug: "signup-wallet",
     get title() {
-      return t("home.preview.s.signupVault");
+      return t("home.preview.s.signupWallet");
+    },
+    build: () => signupFrame(stepNo(defs(), "wallet"), t("onb.step.wallet.name"), ...walletPreview({ phantom: "none", address: null, saved: null, enabled: 0, phoenixOpen: true, phoenixError: null })),
+  },
+  {
+    slug: "signup-wallet-connected",
+    get title() {
+      return t("home.preview.s.signupWalletConnected");
+    },
+    build: () => signupFrame(stepNo(defs(), "wallet"), t("onb.step.wallet.name"), ...walletPreview({ phantom: "connected", address: SAMPLE_SOL, saved: null, enabled: 0, phoenixOpen: true, phoenixError: null })),
+  },
+  {
+    slug: "signup-wallet-enabled",
+    get title() {
+      return t("home.preview.s.signupWalletEnabled");
+    },
+    build: () => signupFrame(stepNo(defs(), "wallet"), t("onb.step.wallet.name"), ...walletPreview({ phantom: "connected", address: SAMPLE_SOL, saved: t("onb.wallet.defaultLabel"), enabled: 1, phoenixOpen: true, phoenixError: null })),
+  },
+  {
+    slug: "signup-limits",
+    get title() {
+      return t("home.preview.s.signupLimits");
     },
     build: () =>
       signupFrame(
-        stepNo(defs(), "vault"),
-        t("home.stage1.create"),
-        h("p", {}, t("home.preview.vaultIntro")),
-        h("h3", {}, t("home.preview.recommended")),
+        stepNo(defs(), "limits"),
+        t("onb.step.limits.name"),
+        h("p", {}, t("onb.limits.signupBody")),
         h("dl", { class: "kv" }, ...Object.entries(SAMPLE_POLICY.limits).flatMap(([a, n]) => [h("dt", {}, t("home.preview.perTxMax", { a })), h("dd", {}, `${n} ${a}`)])),
-        h("p", { class: "small" }, t("home.preview.vaultNote")),
-        h("button", {}, t("home.stage1.create")),
+        h("button", {}, t("onb.limits.recommended")),
+        h("details", { class: "other" }, h("summary", {}, t("onb.limits.own")), ...policyForm({ limits: SAMPLE_POLICY.limits, symbols: () => true }, "mexc").fields, h("button", {}, t("onb.limits.saveOwn"))),
       ),
   },
   {
-    slug: "signup-push",
+    slug: "signup-done",
     get title() {
-      return t("home.preview.s.signupPush");
+      return t("home.preview.s.signupDone");
     },
-    build: () =>
-      signupFrame(
-        stepNo(defs(), "push"),
-        t("home.ready.push.action"),
-        h("p", { class: "ok" }, t("home.preview.vaultCreated")),
+    build: () => [
+      top(t("home.preview.signup")),
+      stepProgress(defs(), stepNo(defs(), "push")),
+      h("section", { class: "card" },
+        h("h2", {}, t("onb.done.title")),
+        h("p", { class: "ok" }, t("onb.push.created")),
+        h("h3", {}, t("onb.push.title")),
         h("p", { class: "muted small" }, t("home.preview.pushNote")),
         h("button", { class: "secondary" }, t("home.preview.pushRecommended")),
-        h("button", {}, t("home.preview.next")),
-      ),
-  },
-  {
-    slug: "stored",
-    get title() {
-      return t("home.preview.s.stored");
-    },
-    build: () => [top(t("home.preview.signup")), stepper(defs(), defs().length + 1), h("section", { class: "card" }, h("h2", {}, t("home.preview.signedUp")), h("button", {}, t("home.ready.ai.action")), h("button", { class: "secondary" }, t("common.goHome"))), storedSummary(true, "mexc")],
+        h("button", {}, t("onb.done.howTo")),
+        h("button", { class: "secondary" }, t("common.goHome")),
+        whatAndWhy(defs()[stepNo(defs(), "push") - 1]!)),
+      storedSummary(true, "mexc"),
+    ],
   },
   {
     slug: "no-vault-home",
