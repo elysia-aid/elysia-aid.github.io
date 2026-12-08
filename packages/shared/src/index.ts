@@ -18,6 +18,8 @@ export * from "./arb-loss.js";
 export * from "./arb-endpoints.js";
 export * from "./pacifica.js";
 export * from "./pacifica-agent.js";
+export * from "./pacifica-trade.js";
+export * from "./pacifica-api.js";
 export * from "./oracle-feed.js";
 export * from "./pyth.js";
 export * from "./solana-tx.js";

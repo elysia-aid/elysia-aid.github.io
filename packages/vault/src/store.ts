@@ -1,5 +1,6 @@
 import { VaultRecord } from "./envelope.js";
 import type { SealedPhoenixKey } from "./phoenix/sealed-key.js";
+import type { SealedPacificaKey } from "./pacifica/sealed-agent-key.js";
 import { isStoredPhantomSession, type StoredPhantomSession } from "./solana/phantom-session.js";
 // 이 파일은 트랜잭션 변수를 t로 쓰므로 문구 함수는 tr로 들여온다
 import { t as tr } from "./i18n/index.js";
@@ -285,6 +286,97 @@ export async function addPhoenixLedgerEntry(e: PhoenixLedgerEntry, today: string
   const list = (await loadPhoenixLedger(dbName)).filter((x) => x.day >= cutoff && x.approval_id !== e.approval_id);
   list.push(e);
   await tx("readwrite", (s) => s.put(list, PHOENIX_LEDGER), dbName, DEVICE_STORE);
+}
+
+/**
+ * Pacifica 메인넷 agent 키(#152). 메인넷 소액 수동 거래 전용이다. 개인키는 **금고 패스키 봉투 안에만** 있다(pacifica/sealed-agent-key.ts):
+ * 여기에는 암호문과 공개 정보만 둔다. 테스트넷 agent 키(PACIFICA_AGENT_KEY, #84)와 다른 칸이다.
+ * 이 키로 서명하는 것은 금고가 스스로 만든 IOC 주문·이 상품 주문의 취소·등록 확인(없는 주문 취소)뿐이고, 할 때마다 생체 인증으로 푼다.
+ */
+const PACIFICA_MAINNET_KEY = "pacifica_mainnet_agent_key";
+export interface StoredPacificaMainnetKey {
+  id: string;
+  sealed: SealedPacificaKey;
+  /** agent_wallet(base58) */
+  publicKey: string;
+  /** 메인 지갑 계정(base58) */
+  account: string;
+  network: "mainnet";
+  created_at: string;
+}
+
+/**
+ * 저장. 이미 다른 키가 있으면 거부한다(리뷰 1회차: 등록된 이전 키의 공개키를 잃으면 금고에서 해지를 만들 수 없다).
+ * 이전 키를 해지했거나(서버 연결 없음) 사용자가 버리기로 확인한 뒤에만 replace로 바꾼다. 확인과 저장은 한 트랜잭션이다.
+ */
+export async function savePacificaMainnetKey(k: StoredPacificaMainnetKey, dbName?: string, opts: { replace?: boolean } = {}): Promise<void> {
+  if ("privateKey" in k || !isSealedPhoenixKey(k.sealed)) throw new Error(tr("pact.store.sealed"));
+  if (k.network !== "mainnet") throw new Error(tr("pact.store.slot"));
+  const db = await openDb(dbName);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const t = db.transaction(STORE, "readwrite");
+      const s = t.objectStore(STORE);
+      let refused = false;
+      const cur = s.get(PACIFICA_MAINNET_KEY);
+      cur.onsuccess = () => {
+        const prev = cur.result as { id?: unknown } | undefined;
+        if (prev !== undefined && prev.id !== k.id && !opts.replace) {
+          refused = true;
+          t.abort();
+          return;
+        }
+        s.put(k, PACIFICA_MAINNET_KEY);
+      };
+      t.oncomplete = () => resolve();
+      t.onabort = () => reject(refused ? new Error(tr("pact.store.exists")) : t.error);
+      t.onerror = () => undefined;
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export async function loadPacificaMainnetKey(dbName?: string): Promise<StoredPacificaMainnetKey | null> {
+  const raw = (await tx("readonly", (s) => s.get(PACIFICA_MAINNET_KEY), dbName)) as Record<string, unknown> | undefined;
+  return raw && !("privateKey" in raw) && isSealedPhoenixKey(raw.sealed) && typeof raw.id === "string" && typeof raw.publicKey === "string" && typeof raw.account === "string" && raw.network === "mainnet"
+    ? (raw as unknown as StoredPacificaMainnetKey)
+    : null;
+}
+
+export async function deletePacificaMainnetKey(dbName?: string): Promise<void> {
+  await tx("readwrite", (s) => s.delete(PACIFICA_MAINNET_KEY), dbName);
+}
+
+/**
+ * 금고가 서명한 Pacifica 주문·취소 기록(#152). 하루 상한을 서버와 따로 금고가 센다(Phoenix 기록과 따로, 같은 모양).
+ * 취소는 0으로 넣는다(같은 승인에 두 번 서명하지 않는 가드와, 취소 대상이 이 금고가 서명한 주문인지 확인하는 데 쓴다).
+ */
+const PACIFICA_LEDGER = "pacifica_ledger";
+
+function ledgerEntries(raw: unknown): PhoenixLedgerEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (e): e is PhoenixLedgerEntry =>
+      !!e && typeof e === "object" && typeof e.approval_id === "string" && /^\d{4}-\d{2}-\d{2}$/.test(e.day) && typeof e.notional_micro === "string" && /^\d{1,20}$/.test(e.notional_micro),
+  );
+}
+
+export async function loadPacificaLedger(dbName?: string): Promise<PhoenixLedgerEntry[]> {
+  return ledgerEntries(await tx("readonly", (s) => s.get(PACIFICA_LEDGER), dbName, DEVICE_STORE));
+}
+
+/**
+ * 기록 추가. 읽기·거르기·쓰기를 한 DEVICE_STORE 트랜잭션에서 한다(리뷰 2회차: 두 탭이 동시에 승인해도 한쪽 기록이 덮이지 않게).
+ * 같은 승인 ID가 이미 있으면 거부한다(다른 탭이 먼저 예약한 승인에 다시 서명하지 않는다).
+ */
+export async function addPacificaLedgerEntry(e: PhoenixLedgerEntry, today: string, dbName?: string): Promise<void> {
+  const cutoff = new Date(Date.parse(`${today}T00:00:00Z`) - 30 * 86_400_000).toISOString().slice(0, 10);
+  await deviceUpdate(dbName, [PACIFICA_LEDGER], ([raw], s) => {
+    const cur = ledgerEntries(raw);
+    if (cur.some((x) => x.approval_id === e.approval_id)) throw new Error(tr("pact.flow.alreadyTried"));
+    s.put([...cur.filter((x) => x.day >= cutoff), e], PACIFICA_LEDGER);
+  });
 }
 
 /**

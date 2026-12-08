@@ -100,6 +100,21 @@ export async function buildAgentProbeRequests(o: BuildAgentProbeOptions): Promis
   return out;
 }
 
+/**
+ * 메인넷용 등록 확인 요청 하나(없는 주문 취소, agent 키 서명). 이슈 #152.
+ * CLAUDE.md 규칙 1 예외 1: 출금·이체를 실제로 시도해 보는 탐침은 테스트넷에서만 한다. 그래서 메인넷에서는 이 요청 하나만 만든다
+ * (돈이 움직이지 않는다: 이 계정에 없는 무작위 client_order_id의 취소). 출금·이체 권한 판정은 결론이 나지 않으므로 자동 실행(E8)은 계속 막힌다.
+ */
+export async function buildAgentBoundCheckRequest(o: BuildAgentProbeOptions): Promise<PacificaSignedRequest<"agent_bound">> {
+  if (!isPublicKey(o.account) || !isPublicKey(o.agentWallet)) throw new Error("pacifica bound check: account and agent wallet must be base58 32-byte public keys");
+  if (o.account === o.agentWallet) throw new Error("pacifica bound check: refused, the agent wallet is the main account");
+  const h: PacificaHeader = { type: "cancel_order", timestampMs: o.nowMs, expiryWindowMs: o.expiryWindowMs ?? PACIFICA_AGENT_EXPIRY_MS };
+  const data = { symbol: o.symbol ?? "BTC", client_order_id: uuidV4(o.random ?? defaultRandom) };
+  const message = pacificaMessage(h, data);
+  const signature = await o.sign(message);
+  return { step: "agent_bound", type: "cancel_order", path: PACIFICA_OPERATIONS.cancel_order, message, body: pacificaRequestBody(h, data, o.account, o.agentWallet, signature) };
+}
+
 // ── 등록·해지(메인 지갑 서명) ───────────────────────────────────────
 
 /**
