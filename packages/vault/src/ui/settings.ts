@@ -3,7 +3,8 @@ import type { VaultRecord } from "../envelope.js";
 import type { VaultApi } from "../api.js";
 import { isStandalone, prfCapability } from "../passkey.js";
 import { enablePush, notificationState, pushSetupText, pushSubscriptionCode, pushSubscriptionLabel, showTestNotification } from "../push.js";
-import { deleteRecord, requestPersist } from "../store.js";
+import { deleteRecord, loadPlanBookRaw, requestPersist, VaultDeleteBlockedError } from "../store.js";
+import { planBookBlocksDelete } from "../plan/state.js";
 import { buildFooter } from "./home.js";
 import { serverCard } from "./link.js";
 import type { DeviceLink } from "../store.js";
@@ -39,6 +40,57 @@ export function languageCard(rerender: () => void): HTMLElement {
     h("h2", {}, t("lang.title")),
     h("p", { class: "muted small" }, t("lang.desc")),
     h("div", { role: "radiogroup", "aria-label": t("lang.title") }, ...LANGS.map(option)));
+}
+
+/**
+ * 금고 삭제 칸(#131 운영 결정 2026-12-09): 살아 있을 수 있는 자동 실행이 있으면 삭제를 막고 "먼저 철회"로 보낸다.
+ * 철회 확인(enclave 서명 응답) 또는 탈출 만료 뒤에만 지운다. 화면 확인과 별도로 삭제 트랜잭션 안에서 다시 확인한다(store.ts deleteRecord).
+ */
+export function vaultDeleteArea(
+  go: (r: string) => void,
+  d: { loadPlan: () => Promise<unknown>; del: (refuseIfPlan: (raw: unknown) => boolean) => Promise<void>; lock: () => void; now?: () => number },
+): HTMLElement {
+  const now = d.now ?? Date.now;
+  const blocks = (raw: unknown) => planBookBlocksDelete(raw, Math.floor(now() / 1000));
+  const area = h("div", { id: "vault-delete" });
+  const showBlocked = () =>
+    area.replaceChildren(
+      h("p", { class: "warn", id: "vault-delete-blocked" }, t("set.del.planActive")),
+      h("button", { id: "vault-delete-to-plan", onclick: () => go("#/plan") }, t("set.del.toPlan")),
+      // 패스키를 잃었거나 기록을 읽을 수 없을 때의 길(#131 운영 결정 A와 같은 안내)
+      h("p", { class: "muted small", id: "vault-delete-lost-passkey" }, t("plan.guard.lostPasskey")),
+      h("button", { class: "secondary", onclick: () => area.replaceChildren(delBtn) }, t("common.cancel")),
+    );
+  const askDelete = async () => {
+    let raw: unknown;
+    try {
+      raw = await d.loadPlan();
+    } catch {
+      raw = {}; // 읽지 못하면 막는다(planBookBlocksDelete: 읽을 수 없는 기록)
+    }
+    if (blocks(raw)) return showBlocked();
+    area.replaceChildren(
+      h("p", { class: "warn" }, t("set.del.warn")),
+      h("button", {
+        class: "danger",
+        id: "vault-delete-confirm",
+        onclick: async () => {
+          try {
+            await d.del(blocks);
+          } catch (e) {
+            if (e instanceof VaultDeleteBlockedError) return showBlocked();
+            throw e;
+          }
+          d.lock();
+          go("#/");
+        },
+      }, t("set.del.confirm")),
+      h("button", { class: "secondary", onclick: () => area.replaceChildren(delBtn) }, t("common.cancel")),
+    );
+  };
+  const delBtn = h("button", { class: "danger", id: "vault-delete-btn", onclick: () => void askDelete() }, t("set.del.button"));
+  area.append(delBtn);
+  return area;
 }
 
 export async function renderSettings(
@@ -84,16 +136,11 @@ export async function renderSettings(
     try { to.textContent = await fn(); } catch (e) { to.textContent = errorText(e); }
   };
 
-  const delArea = h("div", {});
-  const askDelete = () => {
-    delArea.replaceChildren(
-      h("p", { class: "warn" }, t("set.del.warn")),
-      h("button", { class: "danger", onclick: async () => { lockSession(); await deleteRecord(); go("#/"); } }, t("set.del.confirm")),
-      h("button", { class: "secondary", onclick: () => delArea.replaceChildren(delBtn) }, t("common.cancel")),
-    );
-  };
-  const delBtn = h("button", { class: "danger", onclick: askDelete }, t("set.del.button"));
-  delArea.append(delBtn);
+  const delArea = vaultDeleteArea(go, {
+    loadPlan: () => loadPlanBookRaw(),
+    del: (refuseIfPlan) => deleteRecord(undefined, { refuseIfPlan }),
+    lock: lockSession,
+  });
 
   const account = SERVER_MODE() && device ? ((await api.onboardingStatus().catch(() => null))?.account ?? null) : null;
   mount(

@@ -16,6 +16,7 @@ import { exchangeDisplayName } from "../i18n/exchange-name.js";
 import { separateVaultNotice } from "./link.js";
 import type { VaultView } from "../session.js";
 import { fmtDateTime, t } from "../i18n/index.js";
+import { planReplaceBlockedView } from "./plan-guard.js";
 
 /**
  * 시작 화면.
@@ -154,7 +155,7 @@ export function stage1HomeView(go: (route: string) => void, readiness: HTMLEleme
   ];
 }
 
-export function renderReregister(root: HTMLElement, go: (route: string) => void): void {
+export function renderReregister(root: HTMLElement, go: (route: string) => void, planBlocked = false): void {
   mount(
     root,
     h("header", { class: "top" }, h("h1", {}, t("home.rereg.title"))),
@@ -179,7 +180,8 @@ export function renderReregister(root: HTMLElement, go: (route: string) => void)
         ),
         h("p", { class: "warn" }, t("home.rereg.mexcWarn")),
       ),
-      h("button", { onclick: () => go("#/reregister/start") }, t("home.rereg.start")),
+      // 살아 있을 수 있는 자동 실행이 있으면 시작 대신 "먼저 철회" 안내(#131 운영 결정 A)
+      planBlocked ? planReplaceBlockedView(go) : h("button", { id: "rereg-start", onclick: () => go("#/reregister/start") }, t("home.rereg.start")),
       h("button", { class: "secondary", onclick: () => go("#/") }, t("home.back")),
     ),
   );

@@ -198,7 +198,9 @@ test("allowlist (E3 review 1): measured non-real build PCR0 values are refused b
     reason: "test",
   });
   const list = (pcr0: string) => ({ format: "elysia-aid.enclave-allowlist", version: 1, entries: [entry(pcr0)], changes: [{ version: 1, date: "2026-12-08T00:00:00Z", summary: "x" }] });
-  assert.ok(KNOWN_NON_REAL_PCR0.length >= 2);
+  assert.ok(KNOWN_NON_REAL_PCR0.length >= 3);
+  // #172 실측: E4 test 빌드(커밋 4487dea, 공개 라벨 테스트 오라클)의 PCR0
+  assert.ok(KNOWN_NON_REAL_PCR0.some((k) => k.pcr0 === "d2854fd2893c3f1ed06cbc889ed056338837055160796e67f9211e48c4633b1845ee3591d4e2e0ff431e2bd78506f487"));
   for (const k of KNOWN_NON_REAL_PCR0) assert.throws(() => parseEnclaveAllowlist(list(k.pcr0)), k.note);
   assert.equal(parseEnclaveAllowlist(list("e".repeat(96))).entries.length, 1);
 });

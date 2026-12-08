@@ -8,6 +8,7 @@ import { hub } from "./hub.js";
 import { order } from "./order.js";
 import { pacifica } from "./pacifica.js";
 import { arbPair } from "./arb-pair.js";
+import { plan } from "./plan.js";
 
 /** 화면·용도별 사전. 키 앞머리(예: "onb.", "home.")가 겹치지 않게 파일마다 다른 앞머리를 쓴다 */
-export const DICTS = [common, onboarding, home, approvals, phoenix, settings, hub, order, pacifica, arbPair] as const;
+export const DICTS = [common, onboarding, home, approvals, phoenix, settings, hub, order, pacifica, arbPair, plan] as const;

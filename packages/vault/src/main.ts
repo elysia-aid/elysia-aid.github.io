@@ -48,6 +48,11 @@ import { renderPacifica } from "./ui/pacifica.js";
 import { HttpArbPairApi } from "./arb-pair/api.js";
 import { renderArbPair } from "./ui/arb-pair.js";
 import { applyDocumentLang, syncServiceWorkerLang, t } from "./i18n/index.js";
+import { HttpArbPlanApi } from "./plan/api.js";
+import { appPlanDeps, idbPlanStore } from "./plan/app.js";
+import { renderPlanApprove } from "./ui/plan-approve.js";
+import { planHomeCard, renderPlanRun } from "./ui/plan-run.js";
+import { replaceBlockedNow } from "./ui/plan-guard.js";
 
 const app = document.getElementById("app")!;
 let record: VaultRecord | null = null;
@@ -67,6 +72,8 @@ const arbPairSource = (
   phx: () => Promise<{ enabled: boolean }> = () => phoenixApi.info(),
   pac: () => Promise<{ enabled: boolean }> = () => pacificaApi.info(),
 ) => arbPairPendingSource(() => Promise.all([phx(), pac()]), () => arbPairApi.pending());
+/** 자동 아비트리지 계획 API(#131, 서버 경로는 E7). 서버 모드에서만 쓴다 */
+const planApi = new HttpArbPlanApi(__SERVER_ORIGIN__, () => device?.token ?? null);
 /** Phantom 응답 중계(#104). 서버 모드에서만 쓴다 */
 const phantomRelay = new HttpPhantomRelayApi(__SERVER_ORIGIN__, () => device?.token ?? null);
 
@@ -182,6 +189,8 @@ async function render(): Promise<void> {
     // 금고가 있는 기기에서 새 가입을 열면 홈으로(기존 금고·Phoenix 위임 키를 지우지 않게). 기존 금고를 바꾸는 길은 재등록뿐이다
     const mode = onboardingRoute(onb[1] as "onboarding" | "reregister/start", !!record);
     if (mode === "home") return go("#/");
+    // 살아 있을 수 있는 자동 실행이 있으면 재등록을 시작하지 않는다(#131 운영 결정 A). 저장 트랜잭션도 다시 확인한다
+    if (mode === "reregister" && (await replaceBlockedNow())) return go("#/reregister");
     const venue = (onb[2] as "upbit" | "mexc" | undefined) ?? defaultVenue();
     return startOnboarding(app, () => go("#/"), mode, signupCtx(), venue);
   }
@@ -192,7 +201,7 @@ async function render(): Promise<void> {
   if (sr === "resume" && stage && record) return resumeSignup(app, () => go("#/"), record, signupCtx(), stage);
   if (sr === "home") return replaceRoute("#/");
   if (sr === "signup") return replaceRoute("#/signup");
-  if (route === "#/reregister") return renderReregister(app, go);
+  if (route === "#/reregister") return renderReregister(app, go, await replaceBlockedNow());
   if (route === "#/settings") return renderSettings(app, record, api, go, device, unlink);
   if (route === "#/vault-edit" && record) return renderVaultEdit(app, record, api, go);
   if (route === "#/read-key" && SERVER_MODE()) return renderReadKey(app, api, go);
@@ -227,6 +236,12 @@ async function render(): Promise<void> {
   // Pacifica ↔ Phoenix 수동 아비트리지(#153): #/arb/<쌍 ID> 승인 화면(생체 인증 1회로 두 다리)
   const arb = route.match(/^#\/arb\/(arb_[A-Za-z0-9]{16})$/);
   if (arb && SERVER_MODE() && device) return renderArbPair(app, go, record, arbPairApi, arb[1]!);
+  // 자동 아비트리지 계획(#131): #/plan/<계획 ID> 승인(G4), #/plan 실행 중·재봉인·철회·종료(G5~G7). 자동 실행 알림도 #/plan으로 온다
+  const plan = route.match(/^#\/plan(?:\/(plan_[A-Za-z0-9]{16,64}))?$/);
+  if (plan && SERVER_MODE() && device) {
+    const deps = await appPlanDeps(record, planApi);
+    return plan[1] ? renderPlanApprove(app, go, plan[1], deps) : renderPlanRun(app, go, deps);
+  }
   // Phoenix 메인넷 소액 수동 거래(#100): 서버에 연결된 기기에서만. 열림 여부는 화면이 서버에 묻는다
   // #/phoenix/<승인 ID>: 알림에서 온 주문으로 옮겨 강조한다(#123)
   const phx = route.match(/^#\/phoenix(?:\/(apv_[A-Za-z0-9_-]{1,64}))?$/);
@@ -289,11 +304,12 @@ async function renderHub(rec: VaultRecord): Promise<void> {
   // Pacifica 열림 여부(#152)도 한 번만 묻고 승인함·거래소 목록이 같이 쓴다
   const pacInfoP = pacificaApi.info();
   pacInfoP.catch(() => {});
-  const [pending, venues, st, phantomCard] = await Promise.all([
+  const [pending, venues, st, phantomCard, planCard] = await Promise.all([
     collectPending({ approvals: () => api.pending(), limits: () => api.limitRequests(), phoenix: phoenixPendingSource(() => infoP, () => phoenixApi.pending()), pacifica: pacificaSource(() => pacInfoP), arbPair: arbPairSource(() => infoP, () => pacInfoP) }),
     loadVenueState({ info: () => infoP }, idbPhantomStore(), () => loadPhoenixDelegateKey(), Date.now, { info: () => pacInfoP, loadKey: () => loadPacificaMainnetKey() }),
     loadOnboarding(api),
     phantomPendingCard(go),
+    planHomeCard(go, () => idbPlanStore().load()),
   ]);
   const enabled = enabledVenues(venues);
   const venueCard = venuesCard(venues, go);
@@ -309,6 +325,7 @@ async function renderHub(rec: VaultRecord): Promise<void> {
     askClaudeCard(enabled),
     inboxCard(pending, go),
     phantomCard,
+    planCard,
     venueCard,
     gap.el,
     st && readinessView(st, api, go, () => void render(), { compact: true, ...(v === "off" || v === "wallet" || v === "enabled" || v === "check" ? { venue: v } : {}) }),

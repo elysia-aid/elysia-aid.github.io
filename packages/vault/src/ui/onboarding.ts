@@ -11,7 +11,8 @@ import { updatePolicy } from "../vault-edit.js";
 import { lockSession } from "../approval-session.js";
 import { clearSignupStage, setSignupStage, type SignupStage } from "../signup-progress.js";
 import { walletStepBody, type WalletStepDeps } from "./signup-wallet.js";
-import { requestPersist, saveNewKeylessVault, saveNewVault } from "../store.js";
+import { requestPersist, saveNewKeylessVault, saveNewVault, VaultReplaceBlockedError } from "../store.js";
+import { planReplaceBlockedView } from "./plan-guard.js";
 import { newSigningKey, type VaultExchange } from "../signing-key.js";
 import { FORM_CHOICES, policyForm, recommendedPolicy } from "./policy-form.js";
 import { parseUpbitWallet, UPBIT_NET_TYPES } from "../upbit-wallet.js";
@@ -468,6 +469,12 @@ function startSignup(root: HTMLElement, done: () => void, mode: "new" | "reregis
       persisted = await requestPersist();
       void stepWallet();
     } catch (e) {
+      // 살아 있을 수 있는 자동 실행이 있어 막혔다(#131 운영 결정 A): 아무것도 지우지 않았다. 받은 PRF를 버리고 "먼저 철회"로 안내한다
+      if (e instanceof VaultReplaceBlockedError) {
+        reg = undefined;
+        out.replaceChildren(planReplaceBlockedView(goRoute));
+        return;
+      }
       // PRF는 이 화면의 메모리에 남아 있다: 다시 시도는 같은 값으로 봉인한다(새 생체 인증 없음). 두 번 눌러 겹치지 않게 바로 끈다
       const retry = h("button", { id: "vault-retry" }, t("onb.account.retry")) as HTMLButtonElement;
       retry.addEventListener("click", () => {
@@ -832,6 +839,12 @@ function startDemoOnboarding(root: HTMLElement, done: () => void, mode: "new" | 
       root.querySelector("section.card")?.after(storedSummary(false, venue));
       root.querySelector(":scope > button.link")?.remove();
     } catch (e) {
+      // 살아 있을 수 있는 자동 실행이 있어 막혔다(#131 운영 결정 A): 아무것도 지우지 않았다
+      if (e instanceof VaultReplaceBlockedError) {
+        d.reg = undefined;
+        out.replaceChildren(planReplaceBlockedView((r) => (location.hash = r)));
+        return;
+      }
       out.replaceChildren(h("p", { class: "bad" }, t("onb.saveFailed", { error: errorText(e) })), h("button", { class: "secondary", onclick: done }, t("onb.restart")));
     }
   };

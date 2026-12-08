@@ -17,6 +17,7 @@ export * from "./arb-pair.js";
 export * from "./arb-cleanup.js";
 export * from "./arb-mandate.js";
 export * from "./arb-loss.js";
+export * from "./arb-plan.js";
 export * from "./arb-endpoints.js";
 export * from "./enclave-bundle.js";
 export * from "./pacifica.js";

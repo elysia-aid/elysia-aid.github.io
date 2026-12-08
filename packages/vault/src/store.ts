@@ -4,6 +4,7 @@ import type { SealedPacificaKey } from "./pacifica/sealed-agent-key.js";
 import { isStoredPhantomSession, type StoredPhantomSession } from "./solana/phantom-session.js";
 // 이 파일은 트랜잭션 변수를 t로 쓰므로 문구 함수는 tr로 들여온다
 import { t as tr } from "./i18n/index.js";
+import { planBookBlocksDelete } from "./plan/state.js";
 
 /** IndexedDB에 금고 레코드 1개를 둔다(기기별 금고, 서버에는 암호문도 두지 않음 — D3). */
 const DB_NAME = "aid-vault";
@@ -54,20 +55,103 @@ export async function saveRecord(record: VaultRecord, dbName?: string): Promise<
 
 /**
  * 금고 삭제: 레코드와 모든 서명 키(주 키 + 추가 키, #42)를 함께 지운다.
- * 불변 조건: STORE("vault")에는 금고 레코드와 서명 키만 둔다. 다른 값은 DEVICE_STORE 등 별도 저장소에 둔다(여기 두면 금고 삭제 때 함께 지워진다).
+ * 불변 조건: STORE("vault")에는 금고 레코드와 서명 키(금고 패스키에 묶인 키·계획 기록 포함)만 둔다. 다른 값은 DEVICE_STORE 등 별도 저장소에 둔다(여기 두면 금고 삭제 때 함께 지워진다).
  */
-export async function deleteRecord(dbName?: string): Promise<void> {
-  await tx("readwrite", (s) => s.clear(), dbName);
+export async function deleteRecord(dbName?: string, opts: { refuseIfPlan?: (planBookRaw: unknown) => boolean } = {}): Promise<void> {
+  if (!opts.refuseIfPlan) {
+    await tx("readwrite", (s) => s.clear(), dbName);
+    return;
+  }
+  // 계획 기록 확인과 삭제를 한 트랜잭션에서 한다: 확인과 삭제 사이에 다른 탭이 승인해도 철회 비밀을 지우지 않게(#131)
+  const refuse = opts.refuseIfPlan;
+  const db = await openDb(dbName);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const t = db.transaction(STORE, "readwrite");
+      const s = t.objectStore(STORE);
+      let refused = false;
+      const plan = s.get(ARB_PLAN);
+      plan.onsuccess = () => {
+        if (refuse(plan.result as unknown)) {
+          refused = true;
+          t.abort();
+          return;
+        }
+        s.clear();
+      };
+      t.oncomplete = () => resolve();
+      t.onabort = () => reject(refused ? new VaultDeleteBlockedError() : t.error);
+      t.onerror = () => undefined;
+    });
+  } finally {
+    db.close();
+  }
+}
+
+/** 살아 있을 수 있는 자동 실행이 있어 금고 삭제를 막았다(먼저 철회해야 한다, #131) */
+export class VaultDeleteBlockedError extends Error {
+  constructor() {
+    super("vault_delete_blocked_by_active_plan");
+    this.name = "VaultDeleteBlockedError";
+  }
+}
+
+/** 살아 있을 수 있는 자동 실행이 있어 금고 재등록·새 금고 저장을 막았다(먼저 철회해야 한다, #131 운영 결정 A) */
+export class VaultReplaceBlockedError extends Error {
+  constructor() {
+    super("vault_replace_blocked_by_active_plan");
+    this.name = "VaultReplaceBlockedError";
+  }
+}
+
+/**
+ * 재등록·새 금고 저장으로 STORE를 비울 때(#131 운영 결정 A, 사용자 2026-12-09):
+ * - 계획 기록에 살아 있을 수 있는 실행(planBookBlocksDelete, 금고 삭제와 같은 판단)이 있으면 막는다(철회 비밀을 지우지 않게).
+ * - 허용 측정값 목록 승인 기록(최고 승인 버전)은 남긴다(되돌리기 방지). 같은 트랜잭션에서 읽고 비운 뒤 다시 넣는다.
+ * 확인·비우기·넣기가 한 트랜잭션이라 사이에 다른 탭이 승인해도 지우지 않는다.
+ */
+function replaceStore(t: IDBTransaction, s: IDBObjectStore, nowMs: number, onBlocked: () => void, fill: () => void): void {
+  const plan = s.get(ARB_PLAN);
+  plan.onsuccess = () => {
+    if (planBookBlocksDelete(plan.result as unknown, Math.floor(nowMs / 1000))) {
+      onBlocked();
+      t.abort();
+      return;
+    }
+    const approval = s.get(ENCLAVE_ALLOWLIST_APPROVAL);
+    approval.onsuccess = () => {
+      const keep = approval.result as unknown;
+      s.clear();
+      if (keep !== undefined) s.put(keep, ENCLAVE_ALLOWLIST_APPROVAL);
+      fill();
+    };
+  };
 }
 
 /**
  * 새 금고 저장(온보딩): 이전 금고의 레코드·서명 키(추가 키 포함)를 비우고, 새 주 키와 레코드를 한 트랜잭션으로 넣는다.
- * 재온보딩 때 이전 금고의 추가 키가 참조 없이 남지 않게 한다.
+ * 재온보딩 때 이전 금고의 추가 키가 참조 없이 남지 않게 한다. 살아 있을 수 있는 실행이 있으면 VaultReplaceBlockedError(replaceStore).
  */
-export async function saveNewVault(record: VaultRecord, k: StoredSigningKey, dbName?: string): Promise<void> {
+export async function saveNewVault(record: VaultRecord, k: StoredSigningKey, dbName?: string, opts: { nowMs?: number } = {}): Promise<void> {
   if (k.key.extractable) throw new Error(tr("onb.err.extractable"));
   const valid = VaultRecord.parse(record);
-  await tx("readwrite", (s) => (s.clear(), s.put(k, SIGNING_KEY), s.put(valid, KEY)), dbName);
+  const db = await openDb(dbName);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const t = db.transaction(STORE, "readwrite");
+      const s = t.objectStore(STORE);
+      let blocked = false;
+      replaceStore(t, s, opts.nowMs ?? Date.now(), () => (blocked = true), () => {
+        s.put(k, SIGNING_KEY);
+        s.put(valid, KEY);
+      });
+      t.oncomplete = () => resolve();
+      t.onabort = () => reject(blocked ? new VaultReplaceBlockedError() : t.error);
+      t.onerror = () => undefined;
+    });
+  } finally {
+    db.close();
+  }
 }
 
 /** 이미 금고가 있는 기기에서 새 가입으로 금고를 덮어쓰려 할 때(#128 운영 리뷰). 재등록만 기존 금고를 바꾼다. 지금 언어(#134) */
@@ -78,7 +162,7 @@ export const vaultExistsText = (): string => tr("onb.err.vaultExists");
  * STORE를 비우면 Phoenix 위임 키(봉인)도 지워진다. 그래서 기존 금고가 있으면 replace(재등록)일 때만 비운다.
  * 확인과 저장은 한 트랜잭션이라 사이에 다른 탭이 금고를 만들어도 덮어쓰지 않는다. 막히면 아무것도 바꾸지 않고 VAULT_EXISTS로 거부한다.
  */
-export async function saveNewKeylessVault(record: VaultRecord, dbName?: string, opts: { replace?: boolean } = {}): Promise<void> {
+export async function saveNewKeylessVault(record: VaultRecord, dbName?: string, opts: { replace?: boolean; nowMs?: number } = {}): Promise<void> {
   const valid = VaultRecord.parse(record);
   const db = await openDb(dbName);
   try {
@@ -86,6 +170,7 @@ export async function saveNewKeylessVault(record: VaultRecord, dbName?: string, 
       const t = db.transaction(STORE, "readwrite");
       const s = t.objectStore(STORE);
       let refused = false;
+      let blocked = false;
       const existing = s.get(KEY);
       existing.onsuccess = () => {
         if (existing.result !== undefined && !opts.replace) {
@@ -93,11 +178,11 @@ export async function saveNewKeylessVault(record: VaultRecord, dbName?: string, 
           t.abort();
           return;
         }
-        s.clear();
-        s.put(valid, KEY);
+        // 살아 있을 수 있는 실행이 있으면 막고, 허용 목록 승인 기록은 남긴다(replaceStore)
+        replaceStore(t, s, opts.nowMs ?? Date.now(), () => (blocked = true), () => s.put(valid, KEY));
       };
       t.oncomplete = () => resolve();
-      t.onabort = () => reject(refused ? new Error(vaultExistsText()) : t.error);
+      t.onabort = () => reject(blocked ? new VaultReplaceBlockedError() : refused ? new Error(vaultExistsText()) : t.error);
       t.onerror = () => undefined;
     });
   } finally {
@@ -684,4 +769,33 @@ export async function saveDevice(link: DeviceLink, dbName?: string): Promise<voi
 
 export async function deleteDevice(dbName?: string): Promise<void> {
   await tx("readwrite", (s) => s.delete("link"), dbName, DEVICE_STORE);
+}
+
+/**
+ * 자동 아비트리지 계획 기록(#131, plan/state.ts PlanBook). 거래 전용 키·철회 비밀은 패스키 PRF로 암호화한 칸에만 있다.
+ * 금고 패스키에 묶인 값이라 서명 키처럼 STORE에 두어 금고 삭제 때 함께 지운다. 모양 검사는 plan/state.ts가 한다.
+ * 설정 화면의 금고 삭제는 살아 있을 수 있는 실행이 있으면 막는다(deleteRecord refuseIfPlan, plan/state.ts planBookBlocksDelete).
+ */
+const ARB_PLAN = "arb_plan";
+
+export async function loadPlanBookRaw(dbName?: string): Promise<unknown> {
+  return (await tx("readonly", (s) => s.get(ARB_PLAN), dbName)) as unknown;
+}
+
+export async function savePlanBookRaw(book: unknown, dbName?: string): Promise<void> {
+  await tx("readwrite", (s) => s.put(book, ARB_PLAN), dbName);
+}
+
+/**
+ * enclave 허용 측정값 목록 승인 기록(#156·#131, enclave/allowlist-approval.ts). 비밀은 아니지만 이 금고에서 사용자가 승인한 기록이라
+ * 금고와 함께 지운다. 모양·되돌리기 검사는 allowlistState가 한다(읽을 수 없는 기록은 "승인 없음"이 아니라 거부).
+ */
+const ENCLAVE_ALLOWLIST_APPROVAL = "enclave_allowlist_approval";
+
+export async function loadAllowlistApprovalRaw(dbName?: string): Promise<unknown> {
+  return ((await tx("readonly", (s) => s.get(ENCLAVE_ALLOWLIST_APPROVAL), dbName)) as unknown) ?? null;
+}
+
+export async function saveAllowlistApprovalRaw(rec: unknown, dbName?: string): Promise<void> {
+  await tx("readwrite", (s) => s.put(rec, ENCLAVE_ALLOWLIST_APPROVAL), dbName);
 }

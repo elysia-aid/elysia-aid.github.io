@@ -37,6 +37,7 @@ const AllowedPcr = z
 export const KNOWN_NON_REAL_PCR0: readonly { pcr0: string; note: string }[] = Object.freeze([
   { pcr0: "5023b8bd23b9c989fde3c76afd183e72775f4eb6aab66043def407d3697a38aa9cd89ec3f68d4438244fe48d5749ae11", note: "E1 skeleton build (commit 82993cb, #136 fixture), signing disabled" },
   { pcr0: "7f2617b56b68bae42a44d03b0aa1c4c916cb7a7b3a5f5af6ecbbab0c9c413bceefcfe7f05c5ce2cf56b7adc4bdfeb996", note: "E1 skeleton build measured in #136 and reproduced in #155" },
+  { pcr0: "d2854fd2893c3f1ed06cbc889ed056338837055160796e67f9211e48c4633b1845ee3591d4e2e0ff431e2bd78506f487", note: "E4 test build (commit 4487dea, public-label test oracle, mode test) measured in #172" },
 ]);
 
 /** 측정한 시험용 빌드의 PCR0인지 */
