@@ -108,9 +108,23 @@ export type ArbMaybe<T> = T | ArbUnknown;
  * 조건부 실행 다리의 거래소. mock-* 는 개발·테스트 모드의 가상 거래소(EXCHANGE=mock 계열)이고,
  * 실제 거래소는 기능표가 확인되기 전까지 어느 모드에서도 열지 않는다(닫힌 기본값).
  * pacifica-testnet은 Pacifica 테스트넷(개발·테스트 모드 전용, 이슈 #83 사용자 결정 3)이다. 실측 전에는 기능표 값이 모두 미확인이라 열리지 않는다.
+ * mock-phoenix는 가상 Phoenix(개발·테스트 모드 전용, 이슈 #157)다. 메인넷 phoenix 칸은 규칙 1 개정(사용자 결정) 전까지 닫혀 있다.
  */
-export const ARB_VENUES = ["mock-cex-a", "mock-cex-b", "mock-dex", "mexc", "pacifica", "pacifica-testnet", "phoenix"] as const;
+export const ARB_VENUES = ["mock-cex-a", "mock-cex-b", "mock-dex", "mexc", "pacifica", "pacifica-testnet", "phoenix", "mock-phoenix"] as const;
 export type ArbVenue = (typeof ARB_VENUES)[number];
+
+/**
+ * Phoenix 실행 키에 보내는 수수료 SOL의 상한(lamports). 위임장 phoenix_account.fee_sol_sent_lamports가 이보다 크면 승인하지 않는다(checkArbParams).
+ * "소액 1회"(이슈 #157 E-2)를 수로 묶은 값: 0.05 SOL = 주문 우선 수수료 상한(0.00001 SOL) + 서명 수수료로 수천 건 분량.
+ * 사용자가 정한 값이 아니라 막는 쪽 기본값으로 둔 것이다. 바꾸는 PR은 사람이 리뷰한다
+ */
+export const PHOENIX_FEE_SOL_MAX_LAMPORTS = 50_000_000n;
+
+/** Phoenix 계열 다리: 위임장 다리에 phoenix_account(메인 지갑·수수료 지불자)가 있어야 하고, 서명은 Solana 트랜잭션 메시지다 */
+export const PHOENIX_VENUES = ["phoenix", "mock-phoenix"] as const satisfies readonly ArbVenue[];
+export function isPhoenixVenue(venue: string): venue is (typeof PHOENIX_VENUES)[number] {
+  return (PHOENIX_VENUES as readonly string[]).includes(venue);
+}
 
 export type ArbInstrument = "perp" | "spot";
 
@@ -262,6 +276,25 @@ export const ARB_VENUE_CAPABILITIES: Readonly<Record<ArbVenue, ArbVenueCapabilit
     replayProtection: "unknown",
     takerFeeBps: "unknown",
     sources: ["미확인: 운용 컨트랙트(외부 감사 전)·트리거 주문 유무 [상품 팀 확인](design-arb-solana S21)"],
+  },
+  // 가상 Phoenix(이슈 #157). 메인넷 phoenix 칸과 따로 둔다: 메인넷 칸은 규칙 1 개정(같은 지갑 계정 사이 담보 이동, P2-5) 전까지 닫혀 있다
+  "mock-phoenix": {
+    venue: "mock-phoenix",
+    kind: "mock",
+    openIn: ["test"],
+    instruments: ["perp"],
+    // 위임 키가 TP/SL을 취소할 수 있어 (가)의 조건 ①을 거래소 동작으로 충족하지 못한다 → (나) 따로 보내는 손절 + 작은 한도(사용자 결정 2026-12-08, #157)
+    attachedStop: false,
+    separateStop: true,
+    signatureValiditySec: { min: 1, max: 60 },
+    isolatedMargin: true,
+    replayProtection: true,
+    takerFeeBps: 10,
+    sources: [
+      "가상 거래소 명세(packages/shared/src/phoenix-mock.ts가 기준). 진입·탈출은 메인넷 Phoenix IOC 명령 바이트(phoenix.ts)를 가짜 프로그램 ID로 쓴다",
+      "손절 방식 (나)·작은 한도: 사용자 결정 2026-12-08(#157 질문 3). 근거: docs/arb-solana-phoenix-delegate.md 2.1 11번(위임 키가 TP/SL 생성·취소 가능), P1",
+      "isolatedMargin·takerFeeBps는 가상 값이다. 메인넷 Phoenix의 마진 방식·수수료는 메인넷 칸을 열 때 따로 확인한다",
+    ],
   },
 } satisfies Record<ArbVenue, ArbVenueCapabilities>);
 

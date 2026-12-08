@@ -326,11 +326,21 @@ function gapBody(s: GapState): HTMLElement {
  * 켠 거래소 수에 따른 버튼: 0곳 "Enable both venues"(Phoenix부터), 1곳 켜지 않은 쪽 켜기(그 서버에서 닫혀 있으면 비활성), 2곳 "Try it in Claude".
  * 1곳일 때 Phoenix만 켜졌으면 Pacifica 화면으로, Pacifica만 켜졌으면 Phoenix 화면으로 간다(#152)
  */
-function gapAction(v: VenueState, go: (r: string) => void): HTMLElement {
+/**
+ * "Try it in Claude" 예시 문장. 갭이 보이면 카드의 값과 잇는다: 낮은 가격 쪽 롱, 높은 쪽 숏, 본 갭(참고).
+ * 금액은 소액 상한 안의 예시(50 USDC)이고, 실제 값은 AI가 요청을 만들고 금고 승인 화면에서 확인한다.
+ */
+export function gapExample(s: GapState): string {
+  if (s.kind !== "ok") return t("hub.ask.ex.arb");
+  const pacLow = Number(s.quote.pacifica) < Number(s.quote.phoenix);
+  return t("hub.ask.ex.arbGap", { long: pacLow ? "Pacifica" : "Phoenix", short: pacLow ? "Phoenix" : "Pacifica", pct: s.pct });
+}
+
+function gapAction(v: VenueState, go: (r: string) => void, s: GapState = { kind: "soon" }): HTMLElement {
   const enabled = enabledVenues(v);
   const phoenixOpen = v.phoenix.kind !== "closed";
   const pacOpen = pacificaOpen(v);
-  if (enabled >= 2) return h("div", { id: "gap-action", "data-venues": "2" }, copyButton(t("hub.ask.ex.arb"), t("hub.gap.try"), ""));
+  if (enabled >= 2) return h("div", { id: "gap-action", "data-venues": "2", "data-example": s.kind === "ok" ? "gap" : "plain" }, copyButton(gapExample(s), t("hub.gap.try"), ""));
   if (enabled === 1) {
     const needPacifica = v.pacifica.kind !== "enabled";
     const open = needPacifica ? pacOpen : phoenixOpen;
@@ -352,7 +362,7 @@ export function gapCardView(s: GapState, v: VenueState, go: (r: string) => void)
     { class: "card", id: "gap-card" },
     h("h2", {}, t("hub.gap.title"), " ", h("span", { class: "muted small" }, "SOL-PERP")),
     gapBody(s),
-    gapAction(v, go),
+    gapAction(v, go, s),
     h("p", { class: "muted small", id: "gap-info" }, t("hub.gap.info")),
   );
 }
@@ -372,6 +382,8 @@ export function gapCard(source: GapSource | null, v: VenueState, go: (r: string)
     .catch((): GapState => ({ kind: "failed" }))
     .then((s) => {
       el.querySelector("#gap-state")!.replaceWith(gapBody(s));
+      // 예시 문장을 본 갭과 잇는다(두 곳을 켰을 때만 복사 버튼이 있다)
+      el.querySelector("#gap-action")!.replaceWith(gapAction(v, go, s));
       return s;
     });
   return { el, done };

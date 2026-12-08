@@ -446,7 +446,13 @@ describe("Gap Arbitrage card (I-2)", () => {
     expect(b2.textContent).toBe("Try it in Claude (copy example)");
     b2.click();
     await flush();
-    expect(cb.copied).toEqual(["Start a SOL-PERP gap arbitrage between Pacifica and Phoenix with 50 USDC"]);
+    // 갭이 보이면 예시는 카드 값과 이어진다(#153 할 일 6): 낮은 가격(Phoenix 150.00) 롱, 높은 쪽 숏, 본 갭
+    expect(cb.copied).toEqual(["Start a 50 USDC SOL-PERP gap arbitrage: long Phoenix / short Pacifica (the vault home showed a 0.200% gap; check it again at current prices)"]);
+    // 갭이 없으면 일반 예시
+    const plain = gapCardView({ kind: "loading" }, venues("enabled", "enabled"), () => {});
+    plain.querySelector<HTMLButtonElement>("#gap-action button")!.click();
+    await flush();
+    expect(cb.copied.at(-1)).toBe("Start a SOL-PERP gap arbitrage between Pacifica and Phoenix with 50 USDC");
     for (const c of [zero, one, two]) {
       expect(c.querySelector("#gap-info")!.textContent).toBe("For information only. Not investment advice.");
       expect(c.textContent).not.toMatch(HANGUL);
@@ -481,14 +487,18 @@ describe("Gap Arbitrage card (I-2)", () => {
     expect((await pending.done).kind).toBe("ok");
     expect(pending.el.querySelector("#gap-pct")!.textContent).toBe("Gap 0.200%");
     expect(pending.el.querySelector("#gap-prices")!.textContent).toBe("Pacifica150.30Phoenix150.00");
+    // 시세가 오면 예시 문장도 그 갭으로 바뀐다
+    expect(pending.el.querySelector("#gap-action")!.getAttribute("data-example")).toBe("gap");
 
     const none = gapCard(async () => ({ pacifica: "150", phoenix: "150" }), venues("enabled", "enabled"), () => {});
     await none.done;
     expect(none.el.querySelector("#gap-state")!.textContent).toContain("No price gap right now.");
+    expect(none.el.querySelector("#gap-action")!.getAttribute("data-example")).toBe("plain");
 
     const fail = gapCard(async () => Promise.reject(new Error("timeout")), venues("enabled", "enabled"), () => {});
     expect(await fail.done).toEqual({ kind: "failed" });
     expect(fail.el.querySelector("#gap-state .bad")!.textContent).toBe("Couldn't load prices. Try again later.");
+    expect(fail.el.querySelector("#gap-action")!.getAttribute("data-example")).toBe("plain");
   });
 
   it("Korean text stays Korean", () => {

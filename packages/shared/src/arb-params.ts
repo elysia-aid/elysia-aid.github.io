@@ -5,6 +5,8 @@ import {
   ARB_POLICY,
   ARB_VENUES,
   ARB_VENUE_CAPABILITIES,
+  PHOENIX_FEE_SOL_MAX_LAMPORTS,
+  isPhoenixVenue,
   looserPolicyKeys,
   resolveStopMode,
   type ArbMode,
@@ -23,6 +25,28 @@ import {
 const Bps = z.number().int().min(1).max(10_000);
 /** 유닉스 시각(초) */
 const UnixSec = z.number().int().min(1).max(4_102_444_800); // 2100-01-01 이전
+/**
+ * Solana 공개키 모양(base58 32~44자). 32바이트로 풀리는지는 enclave가 봉인을 열 때 본다
+ * (solana-tx.ts를 여기서 가져오면 pacifica → arb-mandate → arb-params 순환 import가 생긴다)
+ */
+const SolanaPubkeyShape = z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/, "solana public key");
+
+/**
+ * Phoenix 계열 다리의 계정 값(이슈 #157). 금고가 승인 화면에 보여 주고 위임장에 고정한다.
+ * - authority: 트레이더 계정 주인(메인 지갑). 위임 키가 주문을 내는 계정이 이 지갑의 계정이다
+ * - trader_pda_index: Phoenix는 지금 지갑당 계정 하나(0번)만 쓴다(phoenix.ts PHOENIX_TRADER_PDA_INDEX)
+ * - fee_payer: 수수료 지불자 고정 주소. 메인 지갑과는 달라야 한다. 지금 결정은 실행 키(위임 키) 자신이 낸다(사용자 결정 2026-12-08 운영 답변 2).
+ *   대납 키로 나누는 방법(추후 보완)은 이 칸에 그 주소를 넣으면 된다
+ * - fee_sol_sent_lamports: 계획 승인 때 메인 지갑이 실행 키로 보낸 수수료 SOL(lamports). enclave의 반환 이체 상한이다(반환 누적 ≤ 이 값).
+ *   없으면 반환 이체를 서명하지 않는다. PHOENIX_FEE_SOL_MAX_LAMPORTS 이하
+ */
+export const ArbPhoenixAccount = z.strictObject({
+  authority: SolanaPubkeyShape,
+  trader_pda_index: z.literal(0),
+  fee_payer: SolanaPubkeyShape,
+  fee_sol_sent_lamports: z.string().regex(/^[1-9]\d{0,19}$/, "lamports").optional(),
+});
+export type ArbPhoenixAccount = z.infer<typeof ArbPhoenixAccount>;
 
 export const ArbLeg = z.strictObject({
   venue: z.enum(ARB_VENUES),
@@ -55,6 +79,8 @@ export const ArbLeg = z.strictObject({
    * shared인데 false이면 그 다리를 열지 않는다(규칙 12 예외, 사용자 결정 13-1·S22)
    */
   personal_reduction_accepted: z.boolean(),
+  /** Phoenix 계열 다리에만 있다(checkArbParams venue_account_invalid) */
+  phoenix_account: ArbPhoenixAccount.optional(),
 });
 export type ArbLeg = z.infer<typeof ArbLeg>;
 
@@ -127,7 +153,8 @@ export type ArbFailure =
   | "over_exit_grace"
   | "reentry_not_allowed"
   | "over_entry_round_window"
-  | "one_leg_wait_out_of_range";
+  | "one_leg_wait_out_of_range"
+  | "venue_account_invalid";
 
 /** 거절 사유의 사람 말. 금고 화면과 서버 안내가 같은 문구를 쓴다 */
 export const ARB_FAILURE_TEXT: Record<ArbFailure, string> = {
@@ -159,6 +186,7 @@ export const ARB_FAILURE_TEXT: Record<ArbFailure, string> = {
   reentry_not_allowed: "재진입은 허용되지 않습니다",
   over_entry_round_window: "진입 기간(첫 진입부터 진입을 받는 시간)이 정책 상한을 넘습니다",
   one_leg_wait_out_of_range: "한쪽 다리 대기 상한이 허용 범위 밖입니다",
+  venue_account_invalid: "Phoenix 다리의 계정 값(메인 지갑·수수료 지불자·수수료 SOL)이 없거나 맞지 않습니다. 수수료 지불자는 메인 지갑과 다른 키여야 하고, 수수료 SOL은 상한 이하여야 합니다",
 };
 
 export type ArbCheckResult = { ok: true } | { ok: false; reasons: { code: ArbFailure; detail: string }[] };
@@ -248,6 +276,13 @@ export function checkArbParams(p: ArbRunParams, ctx: ArbCheckContext): ArbCheckR
     if (leg.instrument === "spot" && leg.side === "short") fail("spot_short", tag);
     if (leg.instrument === "perp" && c.isolatedMargin !== true) fail("isolated_margin_unsupported", tag);
     if (leg.account_scope === "shared" && !leg.personal_reduction_accepted) fail("personal_reduction_not_accepted", tag);
+    // Phoenix 계열 다리만 계정 값을 갖는다. 수수료 지불자는 메인 지갑과 달라야 한다(위임 키와 다른지는 enclave가 봉인을 열 때 본다)
+    const pa = leg.phoenix_account;
+    if (isPhoenixVenue(leg.venue) !== (pa !== undefined)) fail("venue_account_invalid", `${tag}: phoenix_account ${pa ? "on a non-Phoenix leg" : "missing"}`);
+    else if (pa && pa.fee_payer === pa.authority) fail("venue_account_invalid", `${tag}: fee payer is the main wallet`);
+    else if (pa?.fee_sol_sent_lamports !== undefined && BigInt(pa.fee_sol_sent_lamports) > PHOENIX_FEE_SOL_MAX_LAMPORTS) {
+      fail("venue_account_invalid", `${tag}: fee SOL ${pa.fee_sol_sent_lamports} lamports > ${PHOENIX_FEE_SOL_MAX_LAMPORTS}`);
+    }
   });
 
   // 다리: 헤지 모양

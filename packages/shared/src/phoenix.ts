@@ -2,7 +2,7 @@ import { z } from "zod";
 import { sha256 } from "@noble/hashes/sha256";
 import { ApprovalId } from "./approval.js";
 import { CanonicalDecimal, decimalToUnits, microToUsdc, usdcToMicro } from "./arb-decimal.js";
-import { base58Encode } from "./pacifica.js";
+import { base58Encode, pacificaClientOrderId, parsePacificaClientOrderId, type PacificaCidFields } from "./pacifica.js";
 import {
   base64ToBytes,
   bytesEqual,
@@ -14,6 +14,7 @@ import {
   parseTransaction,
   pubkeyBytes,
   serializeTransaction,
+  systemTransferInstruction,
   verifySolanaSignature,
   type SolanaInstruction,
 } from "./solana-tx.js";
@@ -48,6 +49,22 @@ export const PHOENIX_PROGRAM_ID = "EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih"
 export const PHOENIX_LOG_AUTHORITY = "GdxfTLSsdSY37G6fZoYtdGDSfgFnbT2EmRpuePZxWShS";
 /** PDA ["global"] */
 export const PHOENIX_GLOBAL_CONFIGURATION = "2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ";
+
+/**
+ * Phoenix 프로그램 배치: 프로그램 ID와 그 PDA(log authority·global configuration). 메인넷은 아래 값이다.
+ * 가상 Phoenix(mock-phoenix, phoenix-mock.ts)는 메인넷에 없는 가짜 프로그램 ID를 써서, 개발·테스트 모드에서 서명한 메시지가
+ * 메인넷 Phoenix에서 실행될 수 없게 한다(규칙 11). 명령 바이트를 만드는 코드는 두 배치가 같은 한 벌이다(이슈 #157)
+ */
+export interface PhoenixDeployment {
+  programId: string;
+  logAuthority: string;
+  globalConfiguration: string;
+}
+export const PHOENIX_MAINNET_DEPLOYMENT: PhoenixDeployment = Object.freeze({
+  programId: PHOENIX_PROGRAM_ID,
+  logAuthority: PHOENIX_LOG_AUTHORITY,
+  globalConfiguration: PHOENIX_GLOBAL_CONFIGURATION,
+});
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
 const disc = (s: string) => sha256(utf8(s)).slice(0, 8);
@@ -249,6 +266,27 @@ export function phoenixClientOrderId(approvalId: string): string {
 const U64_MAX = (1n << 64n) - 1n;
 const SCALE = 10n ** 18n;
 
+// ── 실행 주문 ID(사람 없이 도는 실행, 이슈 #157) ────────────────────────
+
+/**
+ * 실행 주문 ID(u128 10진수). 128비트 배치는 Pacifica 실행 UUID(pacificaClientOrderId: 실행 해시·위임장 일련번호·종류·손절 세대·꼬리)와
+ * 같은 한 벌이고, Phoenix client order id가 u128이라 그 16바이트를 10진수로 쓴다.
+ * 수동 주문 ID(phoenixClientOrderId, 승인 ID의 해시, 2^120 미만)도 우연히 이 배치로 읽힐 수 있다. 그래서 enclave는 모양만으로
+ * 실행 주문이라고 보지 않고, 취소·손절 재서명은 이 실행이 서명한 ID(서명 기록)에만 한다(공유 계정의 사람 주문을 건드리지 않게, 규칙 12).
+ */
+export function phoenixRunClientOrderId(f: PacificaCidFields): string {
+  return BigInt(`0x${pacificaClientOrderId(f).replace(/-/g, "")}`).toString();
+}
+
+/** 실행 주문 ID 해석. 정규 10진수(앞자리 0 없음), u128 범위, 실행 UUID 배치가 아니면 null */
+export function parsePhoenixRunClientOrderId(cid: unknown): PacificaCidFields | null {
+  if (typeof cid !== "string" || !/^[1-9]\d{0,38}$/.test(cid)) return null;
+  const v = BigInt(cid);
+  if (v >= 1n << 128n) return null;
+  const h = v.toString(16).padStart(32, "0");
+  return parsePacificaClientOrderId(`${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`);
+}
+
 export interface PhoenixOrderAmounts {
   priceInTicks: bigint;
   numBaseLots: bigint;
@@ -266,6 +304,29 @@ const toMicroCeil = (priceUnits: bigint, sizeUnits: bigint): bigint => {
   const div = (SCALE * SCALE) / 1_000_000n;
   return (priceUnits * sizeUnits + div - 1n) / div;
 };
+
+/** 가격(기초자산 1개당 USDC)을 틱 수로. 틱의 양의 배수가 아니면 예외(반올림해서 다른 값에 서명하지 않게). 손절 트리거·지정가에도 쓴다 */
+export function phoenixPriceTicks(price: string, m: PhoenixMarket): bigint {
+  const p = decimalToUnits(price);
+  const tick = decimalToUnits(m.tick_size_usdc);
+  if (tick <= 0n) throw new Error("phoenix: market table has a zero tick size");
+  if (p <= 0n || p % tick !== 0n) throw new Error(`가격이 틱 크기(${m.tick_size_usdc} USDC)의 양의 배수가 아닙니다.`);
+  const ticks = p / tick;
+  if (ticks > U64_MAX) throw new Error("phoenix: price out of range");
+  return ticks;
+}
+
+/** 수량(기초자산 개수)을 lot 수로. lot의 양의 배수가 아니거나 주문당 수량 상한을 넘으면 예외. 손절 수량에도 쓴다 */
+export function phoenixBaseLots(size: string, m: PhoenixMarket): bigint {
+  const s = decimalToUnits(size);
+  const lot = decimalToUnits(m.base_lot_size);
+  if (lot <= 0n) throw new Error("phoenix: market table has a zero lot size");
+  if (s <= 0n || s % lot !== 0n) throw new Error(`수량이 lot 크기(${m.base_lot_size})의 양의 배수가 아닙니다.`);
+  if (s > decimalToUnits(m.max_base_size)) throw new Error(`주문당 수량 상한 ${m.max_base_size} ${m.symbol}를 넘습니다.`);
+  const lots = s / lot;
+  if (lots > U64_MAX) throw new Error("phoenix: size out of range");
+  return lots;
+}
 
 /** 수량·지정가를 틱·lot으로 바꾼다. 틱·lot 단위로 나누어떨어지지 않으면 거부한다(반올림해서 다른 값에 서명하지 않게) */
 export function phoenixOrderAmounts(p: Pick<PhoenixOrderParams, "side" | "size" | "limit_price">, m: PhoenixMarket): PhoenixOrderAmounts {
@@ -315,14 +376,14 @@ export const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0
 
 // ── 주소 ─────────────────────────────────────────────────────────────
 
-export function phoenixTraderAccount(authority: string, traderPdaIndex: number, subaccountIndex = PHOENIX_SUBACCOUNT_INDEX): string {
+export function phoenixTraderAccount(authority: string, traderPdaIndex: number, subaccountIndex = PHOENIX_SUBACCOUNT_INDEX, programId = PHOENIX_PROGRAM_ID): string {
   if (!Number.isInteger(traderPdaIndex) || traderPdaIndex < 0 || traderPdaIndex > 255) throw new Error("phoenix: trader pda index out of range");
   if (!Number.isInteger(subaccountIndex) || subaccountIndex < 0 || subaccountIndex > 255) throw new Error("phoenix: subaccount index out of range");
-  return findProgramAddress(["trader", pubkeyBytes(authority), Uint8Array.of(traderPdaIndex), Uint8Array.of(subaccountIndex)], PHOENIX_PROGRAM_ID).address;
+  return findProgramAddress(["trader", pubkeyBytes(authority), Uint8Array.of(traderPdaIndex), Uint8Array.of(subaccountIndex)], programId).address;
 }
 
-export function phoenixSplineCollection(orderbook: string): string {
-  return findProgramAddress(["spline", pubkeyBytes(orderbook)], PHOENIX_PROGRAM_ID).address;
+export function phoenixSplineCollection(orderbook: string, programId = PHOENIX_PROGRAM_ID): string {
+  return findProgramAddress(["spline", pubkeyBytes(orderbook)], programId).address;
 }
 
 // ── 명령 ─────────────────────────────────────────────────────────────
@@ -331,11 +392,18 @@ const ro = (pubkey: string) => ({ pubkey, isSigner: false, isWritable: false });
 const rw = (pubkey: string) => ({ pubkey, isSigner: false, isWritable: true });
 const roSigner = (pubkey: string) => ({ pubkey, isSigner: true, isWritable: false });
 
-function u64le(v: bigint): Uint8Array {
+/** u64 little-endian(가상 Phoenix 명령 phoenix-mock.ts도 같은 함수를 쓴다) */
+export function phoenixU64le(v: bigint): Uint8Array {
   if (v < 0n || v > U64_MAX) throw new Error("phoenix: u64 out of range");
   const b = new Uint8Array(8);
   new DataView(b.buffer).setBigUint64(0, v, true);
   return b;
+}
+const u64le = phoenixU64le;
+
+/** u128 little-endian */
+export function phoenixU128le(v: bigint): Uint8Array {
+  return u128le(v);
 }
 
 function u128le(v: bigint): Uint8Array {
@@ -388,24 +456,84 @@ export function encodePhoenixIocOrder(p: PhoenixIocPacket): Uint8Array {
   return out;
 }
 
-export function phoenixIocOrderInstruction(args: { delegate: string; traderAccount: string; market: PhoenixMarket; table: PhoenixMainnetTable; packet: PhoenixIocPacket }): SolanaInstruction {
+export function phoenixIocOrderInstruction(args: {
+  delegate: string;
+  traderAccount: string;
+  market: PhoenixMarket;
+  table: PhoenixMainnetTable;
+  packet: PhoenixIocPacket;
+  /** 기본은 메인넷. 가상 Phoenix는 PHOENIX_MOCK_DEPLOYMENT */
+  deployment?: PhoenixDeployment;
+}): SolanaInstruction {
   const { table, market } = args;
+  const d = args.deployment ?? PHOENIX_MAINNET_DEPLOYMENT;
   return {
-    programId: PHOENIX_PROGRAM_ID,
+    programId: d.programId,
     accounts: [
-      ro(PHOENIX_PROGRAM_ID),
-      ro(PHOENIX_LOG_AUTHORITY),
-      rw(PHOENIX_GLOBAL_CONFIGURATION),
+      ro(d.programId),
+      ro(d.logAuthority),
+      rw(d.globalConfiguration),
       roSigner(args.delegate),
       rw(args.traderAccount),
       rw(table.perp_asset_map),
       ...table.global_trader_index.map(rw),
       ...table.active_trader_buffer.map(rw),
       rw(market.orderbook),
-      rw(phoenixSplineCollection(market.orderbook)),
+      rw(phoenixSplineCollection(market.orderbook, d.programId)),
     ],
     data: encodePhoenixIocOrder(args.packet),
   };
+}
+
+export interface PhoenixIocMessageArgs {
+  /** 기본은 메인넷 */
+  deployment?: PhoenixDeployment;
+  table: PhoenixMainnetTable;
+  market: PhoenixMarket;
+  /** 메인 지갑(트레이더 계정 주인) */
+  authority: string;
+  traderPdaIndex: number;
+  /** 위임 키(주문 서명자) */
+  delegate: string;
+  /** 수수료 지불자(메시지의 첫 계정) */
+  feePayer: string;
+  side: "buy" | "sell";
+  size: string;
+  limitPrice: string;
+  clientOrderId: bigint;
+  reduceOnly: boolean;
+  lastValidSlot: bigint;
+  recentBlockhash: string;
+}
+
+export interface BuiltPhoenixIocMessage {
+  message: Uint8Array;
+  /** 서명자(메시지 계정 순서 그대로). 앞이 수수료 지불자 */
+  signers: string[];
+  traderAccount: string;
+  amounts: PhoenixOrderAmounts;
+}
+
+/**
+ * IOC 주문 트랜잭션 메시지(우선 수수료 + PlaceMarketOrder). 수동 주문(buildPhoenixOrderMessage, 금고·서버)과
+ * enclave의 Phoenix 다리(enclave-rules endpoints.ts)가 같이 쓰는 한 벌이다(이슈 #157). 수량·지정가 검사(phoenixOrderAmounts)도 여기서 한다.
+ */
+export function buildPhoenixIocMessage(a: PhoenixIocMessageArgs): BuiltPhoenixIocMessage {
+  const d = a.deployment ?? PHOENIX_MAINNET_DEPLOYMENT;
+  if (a.delegate === a.authority) throw new Error("위임 키가 메인 지갑과 같습니다.");
+  const amounts = phoenixOrderAmounts({ side: a.side, size: a.size, limit_price: a.limitPrice }, a.market);
+  const traderAccount = phoenixTraderAccount(a.authority, a.traderPdaIndex, PHOENIX_SUBACCOUNT_INDEX, d.programId);
+  const ix = phoenixIocOrderInstruction({
+    delegate: a.delegate,
+    traderAccount,
+    market: a.market,
+    table: a.table,
+    deployment: d,
+    packet: { side: a.side, priceInTicks: amounts.priceInTicks, numBaseLots: amounts.numBaseLots, clientOrderId: a.clientOrderId, lastValidSlot: a.lastValidSlot, reduceOnly: a.reduceOnly },
+  });
+  const message = compileLegacyMessage(a.feePayer, [...computeBudgetInstructions(PHOENIX_ORDER_CU_LIMIT, PHOENIX_CU_PRICE_MICRO_LAMPORTS), ix], a.recentBlockhash);
+  const signers = a.feePayer === a.delegate ? [a.feePayer] : [a.feePayer, a.delegate];
+  return { message, signers, traderAccount, amounts };
 }
 
 export function phoenixDelegateInstruction(authority: string, traderAccount: string, newPositionAuthority: string): SolanaInstruction {
@@ -458,26 +586,23 @@ export function buildPhoenixOrderMessage(approval: PhoenixOrderApproval, ctx: Ph
   if (a.delegate === a.authority) throw new Error("위임 키가 메인 지갑과 같습니다.");
   const feePayerMode = phoenixFeePayerMode(a, table);
   if (!feePayerMode) throw new Error("허용하지 않는 수수료 지불자입니다(메인 지갑·위임 키·표의 대납 키만).");
-  const amounts = phoenixOrderAmounts(a.params, market);
-  const traderAccount = phoenixTraderAccount(a.authority, a.trader_pda_index);
   const lastValidSlot = lastValidSlotFrom(c.slot);
-  const ix = phoenixIocOrderInstruction({
-    delegate: a.delegate,
-    traderAccount,
-    market,
+  const built = buildPhoenixIocMessage({
     table,
-    packet: {
-      side: a.params.side,
-      priceInTicks: amounts.priceInTicks,
-      numBaseLots: amounts.numBaseLots,
-      clientOrderId: BigInt(a.params.client_order_id),
-      lastValidSlot,
-      reduceOnly: a.params.reduce_only,
-    },
+    market,
+    authority: a.authority,
+    traderPdaIndex: a.trader_pda_index,
+    delegate: a.delegate,
+    feePayer: a.fee_payer,
+    side: a.params.side,
+    size: a.params.size,
+    limitPrice: a.params.limit_price,
+    clientOrderId: BigInt(a.params.client_order_id),
+    reduceOnly: a.params.reduce_only,
+    lastValidSlot,
+    recentBlockhash: c.recent_blockhash,
   });
-  const message = compileLegacyMessage(a.fee_payer, [...computeBudgetInstructions(PHOENIX_ORDER_CU_LIMIT, PHOENIX_CU_PRICE_MICRO_LAMPORTS), ix], c.recent_blockhash);
-  const signers = a.fee_payer === a.delegate ? [a.fee_payer] : [a.fee_payer, a.delegate];
-  return { message, signers, feePayerMode, traderAccount, market, amounts, lastValidSlot: lastValidSlot.toString() };
+  return { message: built.message, signers: built.signers, feePayerMode, traderAccount: built.traderAccount, market, amounts: built.amounts, lastValidSlot: lastValidSlot.toString() };
 }
 
 /**
@@ -488,6 +613,16 @@ export function buildPhoenixOrderMessage(approval: PhoenixOrderApproval, ctx: Ph
 export const PHOENIX_ORDER_CU_LIMIT = 1_000_000;
 export const PHOENIX_DELEGATE_CU_LIMIT = 200_000;
 export const PHOENIX_CU_PRICE_MICRO_LAMPORTS = 10_000n;
+
+/**
+ * 수수료 SOL 반환 메시지(이슈 #157, 규칙 1 "Phoenix 위임 키의 예외"): 실행 키(위임 키) → 메인 지갑, System Program 이체 한 건.
+ * 실행 키가 수수료 지불자이자 유일한 서명자다. 다른 명령(우선 수수료 포함)은 넣지 않는다(받는 쪽이 이체 한 건만 보게).
+ * 수령처·금액 검사는 부르는 쪽(enclave)이 한다. 여기서는 위임 키와 메인 지갑이 같으면 거부한다.
+ */
+export function buildPhoenixFeeReturnMessage(a: { delegate: string; authority: string; lamports: bigint; recentBlockhash: string }): Uint8Array {
+  if (a.delegate === a.authority) throw new Error("위임 키가 메인 지갑과 같습니다.");
+  return compileLegacyMessage(a.delegate, [systemTransferInstruction(a.delegate, a.authority, a.lamports)], a.recentBlockhash);
+}
 
 export interface PhoenixDelegateArgs {
   authority: string;

@@ -42,9 +42,11 @@ import { HttpPhantomRelayApi } from "./solana/phantom-relay-api.js";
 import { phantomPendingCard, phantomRedirectRoute, renderPhantomRelayDrop, renderPhantomReturn, shareDirectResponse } from "./ui/phantom-return.js";
 import { idbPhantomStore } from "./phoenix/phantom-flow.js";
 import { loadPacificaMainnetKey, loadPhantomPending } from "./store.js";
-import { collectPending, pacificaPendingSource, pendingTarget, phoenixPendingSource, renderPendingList } from "./ui/pending.js";
+import { arbPairPendingSource, collectPending, pacificaPendingSource, pendingTarget, phoenixPendingSource, renderPendingList } from "./ui/pending.js";
 import { HttpPacificaApi } from "./pacifica/api.js";
 import { renderPacifica } from "./ui/pacifica.js";
+import { HttpArbPairApi } from "./arb-pair/api.js";
+import { renderArbPair } from "./ui/arb-pair.js";
 import { applyDocumentLang, syncServiceWorkerLang, t } from "./i18n/index.js";
 
 const app = document.getElementById("app")!;
@@ -58,6 +60,13 @@ const phoenixApi = new HttpPhoenixApi(__SERVER_ORIGIN__, () => device?.token ?? 
 const pacificaApi = new HttpPacificaApi(__SERVER_ORIGIN__, () => device?.token ?? null);
 /** Pacifica 대기 목록 출처(닫힌 서버는 빈 목록). info를 한 번만 묻게 넘길 수 있다 */
 const pacificaSource = (info: () => Promise<{ enabled: boolean }> = () => pacificaApi.info()) => pacificaPendingSource(info, () => pacificaApi.pending());
+/** Pacifica ↔ Phoenix 수동 아비트리지 API(#153). 서버 모드에서만 쓴다 */
+const arbPairApi = new HttpArbPairApi(__SERVER_ORIGIN__, () => device?.token ?? null);
+/** 아비트리지 쌍 대기 목록 출처: 두 거래소가 모두 열렸을 때만 묻는다. info를 한 번만 묻게 넘길 수 있다 */
+const arbPairSource = (
+  phx: () => Promise<{ enabled: boolean }> = () => phoenixApi.info(),
+  pac: () => Promise<{ enabled: boolean }> = () => pacificaApi.info(),
+) => arbPairPendingSource(() => Promise.all([phx(), pac()]), () => arbPairApi.pending());
 /** Phantom 응답 중계(#104). 서버 모드에서만 쓴다 */
 const phantomRelay = new HttpPhantomRelayApi(__SERVER_ORIGIN__, () => device?.token ?? null);
 
@@ -204,6 +213,7 @@ async function render(): Promise<void> {
       limits: () => api.limitRequests(),
       phoenix: () => phoenixApi.pending(),
       pacifica: pacificaSource(),
+      arbPair: arbPairSource(),
     });
     // 뒤로 가기로 #/pending에 다시 오지 않게 바꿔 끼운다. 여러 건이면 홈(위쪽 통합 승인함, #143)
     return replaceRoute(failed ? "#/" : pendingTarget(items));
@@ -211,9 +221,12 @@ async function render(): Promise<void> {
   if (route === "#/pending") return replaceRoute("#/");
   // 전체 요청 목록(#143, 홈 승인함의 "All requests >")
   if (route === "#/requests" && SERVER_MODE() && device) {
-    const c = await collectPending({ approvals: () => api.pending(), limits: () => api.limitRequests(), phoenix: phoenixPendingSource(() => phoenixApi.info(), () => phoenixApi.pending()), pacifica: pacificaSource() });
+    const c = await collectPending({ approvals: () => api.pending(), limits: () => api.limitRequests(), phoenix: phoenixPendingSource(() => phoenixApi.info(), () => phoenixApi.pending()), pacifica: pacificaSource(), arbPair: arbPairSource() });
     return renderPendingList(app, c, go);
   }
+  // Pacifica ↔ Phoenix 수동 아비트리지(#153): #/arb/<쌍 ID> 승인 화면(생체 인증 1회로 두 다리)
+  const arb = route.match(/^#\/arb\/(arb_[A-Za-z0-9]{16})$/);
+  if (arb && SERVER_MODE() && device) return renderArbPair(app, go, record, arbPairApi, arb[1]!);
   // Phoenix 메인넷 소액 수동 거래(#100): 서버에 연결된 기기에서만. 열림 여부는 화면이 서버에 묻는다
   // #/phoenix/<승인 ID>: 알림에서 온 주문으로 옮겨 강조한다(#123)
   const phx = route.match(/^#\/phoenix(?:\/(apv_[A-Za-z0-9_-]{1,64}))?$/);
@@ -277,15 +290,15 @@ async function renderHub(rec: VaultRecord): Promise<void> {
   const pacInfoP = pacificaApi.info();
   pacInfoP.catch(() => {});
   const [pending, venues, st, phantomCard] = await Promise.all([
-    collectPending({ approvals: () => api.pending(), limits: () => api.limitRequests(), phoenix: phoenixPendingSource(() => infoP, () => phoenixApi.pending()), pacifica: pacificaSource(() => pacInfoP) }),
+    collectPending({ approvals: () => api.pending(), limits: () => api.limitRequests(), phoenix: phoenixPendingSource(() => infoP, () => phoenixApi.pending()), pacifica: pacificaSource(() => pacInfoP), arbPair: arbPairSource(() => infoP, () => pacInfoP) }),
     loadVenueState({ info: () => infoP }, idbPhantomStore(), () => loadPhoenixDelegateKey(), Date.now, { info: () => pacInfoP, loadKey: () => loadPacificaMainnetKey() }),
     loadOnboarding(api),
     phantomPendingCard(go),
   ]);
   const enabled = enabledVenues(venues);
   const venueCard = venuesCard(venues, go);
-  // 가격 출처는 후속 이슈(사용자 결정 2026-12-08 1번): 지금은 없으므로 "준비 중"으로 보인다
-  const gap = gapCard(null, venues, go);
+  // 가격 출처(#153 할 일 6): 서버가 고정 경로로 받은 두 곳의 SOL-PERP 공개 가격(참고용). Pacifica가 닫힌 서버면 카드가 "준비 중"으로 둔다
+  const gap = gapCard(() => arbPairApi.gap().then((q) => ({ pacifica: q.pacifica, phoenix: q.phoenix })), venues, go);
   const p = venues.phoenix;
   const v = p.kind === "enabled" && p.keyMismatch ? "check" : p.kind;
   mount(

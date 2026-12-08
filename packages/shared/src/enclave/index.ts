@@ -7,4 +7,5 @@ export * from "./wire.js";
 export * from "./attestation.js";
 export * from "./measurement.js";
 export * from "./revoke.js";
+export * from "./fee-return.js";
 export * from "./allowlist.js";

@@ -210,15 +210,24 @@ export interface PacificaApproveDeps {
 /** 이 금고(탭)에서 Pacifica 승인은 한 번에 하나만 처리한다(하루 상한 확인과 기록 사이에 다른 승인이 끼지 않게) */
 let approving = false;
 
+/** Pacifica 승인 잠금. 아비트리지 쌍 승인(#153)도 Pacifica 사용량을 예약하므로 같은 잠금을 쓴다 */
+export async function withPacificaApprovalLock<T>(fn: () => Promise<T>): Promise<T> {
+  if (approving) throw new Error(t("pact.flow.busy"));
+  approving = true;
+  try {
+    return await fn();
+  } finally {
+    approving = false;
+  }
+}
+
 /**
  * 주문·취소 승인: 검토 → 생체 인증(PRF)으로 agent 키 풀기 → 기록을 다시 읽어 재검토·같은 승인 재서명 막기·사용량 예약
  * → 금고가 메시지를 만들어 서명 → 스스로 재검증(서버와 같은 함수) → 서버 전송. 어느 단계든 실패하면 보내지 않는다.
  * 사용량은 서명 전에 예약하고 실패해도 되돌리지 않는다(막는 쪽).
  */
 export async function approvePacifica(raw: unknown, d: PacificaApproveDeps): Promise<PacificaSendResponse> {
-  if (approving) throw new Error(t("pact.flow.busy"));
-  approving = true;
-  try {
+  return withPacificaApprovalLock(async () => {
     const first = await d.ledger();
     const before = reviewPacifica(raw, d.key, d.table, first, d.now());
     if (!before) throw new Error(t("pact.flow.malformed"));
@@ -240,7 +249,5 @@ export async function approvePacifica(raw: unknown, d: PacificaApproveDeps): Pro
     const self = await verifyPacificaTradeSubmission(signed.body, a, d.table, d.now());
     if (!self.ok) throw new Error(t("pact.flow.selfCheck", { reason: `${self.reason}${self.detail ? `: ${self.detail}` : ""}` }));
     return await d.api.submit(a.approval_id, signed.body);
-  } finally {
-    approving = false;
-  }
+  });
 }

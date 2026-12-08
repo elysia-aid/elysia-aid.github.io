@@ -1,4 +1,4 @@
-import type { ExchangeApprovalRequest, LimitRequest, PacificaApproval, PhoenixOrderApproval } from "@elysia-aid/shared";
+import type { ArbPairApproval, ExchangeApprovalRequest, LimitRequest, PacificaApproval, PhoenixOrderApproval } from "@elysia-aid/shared";
 import { errorText, h, mount } from "../dom.js";
 import { UnpairedError } from "../api.js";
 import { replacedCard } from "./guide.js";
@@ -15,7 +15,7 @@ import { fmtTime, t } from "../i18n/index.js";
  */
 
 export interface PendingItem {
-  kind: "approval" | "phoenix" | "pacifica" | "limits";
+  kind: "approval" | "phoenix" | "pacifica" | "arb" | "limits";
   /** 이동할 금고 경로 */
   route: string;
   label: string;
@@ -29,6 +29,13 @@ export interface PendingSources {
   phoenix: () => Promise<PhoenixOrderApproval[]>;
   /** Pacifica 주문·취소(#152). 닫혀 있으면 빈 목록(pacificaPendingSource). 없으면 모으지 않는다 */
   pacifica?: () => Promise<PacificaApproval[]>;
+  /** Pacifica ↔ Phoenix 수동 아비트리지 쌍(#153). 두 거래소가 모두 열렸을 때만 목록이 있다(닫히면 빈 목록). 없으면 모으지 않는다 */
+  arbPair?: () => Promise<ArbPairApproval[]>;
+}
+
+/** 아비트리지 쌍 대기 목록 출처(#153): 두 거래소가 모두 열렸을 때만 묻는다(닫힌 서버는 빈 목록, info 실패는 실패로 센다) */
+export function arbPairPendingSource(infos: () => Promise<{ enabled: boolean }[]>, pending: () => Promise<ArbPairApproval[]>): () => Promise<ArbPairApproval[]> {
+  return async () => ((await infos()).every((i) => i.enabled) ? pending() : []);
 }
 
 /** Pacifica 대기 목록 출처(#152): Phoenix와 같은 규칙(닫힌 서버는 빈 목록, info 실패는 실패로 센다) */
@@ -47,8 +54,9 @@ export function phoenixPendingSource(info: () => Promise<{ enabled: boolean }>, 
 
 const APPROVAL_ID = /^apv_[A-Za-z0-9_-]{1,64}$/;
 const LIMIT_ID = /^lim_[A-Za-z0-9_-]{1,64}$/;
+const ARB_ID = /^arb_[A-Za-z0-9]{16}$/;
 
-export type PendingSourceName = "approvals" | "limits" | "phoenix" | "pacifica";
+export type PendingSourceName = "approvals" | "limits" | "phoenix" | "pacifica" | "arbPair";
 
 export interface CollectedPending {
   items: PendingItem[];
@@ -65,8 +73,21 @@ export interface CollectedPending {
  * 모양이 맞지 않는 ID는 넣지 않는다(경로에 그대로 들어가므로).
  */
 export async function collectPending(src: PendingSources): Promise<CollectedPending> {
-  const [a, l, p, c] = await Promise.allSettled([src.approvals(), src.limits(), src.phoenix(), src.pacifica ? src.pacifica() : Promise.resolve([] as PacificaApproval[])]);
+  const [a, l, p, c, r] = await Promise.allSettled([
+    src.approvals(),
+    src.limits(),
+    src.phoenix(),
+    src.pacifica ? src.pacifica() : Promise.resolve([] as PacificaApproval[]),
+    src.arbPair ? src.arbPair() : Promise.resolve([] as ArbPairApproval[]),
+  ]);
   const items: PendingItem[] = [];
+  if (r.status === "fulfilled") {
+    for (const x of r.value) {
+      if (!ARB_ID.test(x.arb_id)) continue;
+      const label = x.kind === "open" ? t("home.pending.arbOpen", { market: x.legs.pacifica.params.symbol, size: x.legs.pacifica.params.amount }) : t("home.pending.arbClose", { market: x.legs.pacifica.params.symbol, size: x.legs.pacifica.params.amount });
+      items.push({ kind: "arb", route: `#/arb/${x.arb_id}`, label, expires_at: x.expires_at });
+    }
+  }
   if (a.status === "fulfilled") {
     for (const x of a.value) {
       if (!APPROVAL_ID.test(x.approval_id)) continue;
@@ -96,9 +117,9 @@ export async function collectPending(src: PendingSources): Promise<CollectedPend
       items.push({ kind: "limits", route: `#/limits/${x.id}`, label: t("home.pending.limitsLabel"), expires_at: x.expires_at });
     }
   }
-  const failedSources: PendingSourceName[] = ([["approvals", a], ["limits", l], ["phoenix", p], ["pacifica", c]] as const).filter(([, r]) => r.status === "rejected").map(([n]) => n);
-  // 모두 실패: 모은 목록이 모두 실패(Pacifica 출처가 없으면 세 목록)
-  const failed = failedSources.length === (src.pacifica ? 4 : 3);
+  const failedSources: PendingSourceName[] = ([["approvals", a], ["limits", l], ["phoenix", p], ["pacifica", c], ["arbPair", r]] as const).filter(([, x]) => x.status === "rejected").map(([n]) => n);
+  // 모두 실패: 모은 목록이 모두 실패(Pacifica·아비트리지 출처가 없으면 세 목록)
+  const failed = failedSources.length === 3 + (src.pacifica ? 1 : 0) + (src.arbPair ? 1 : 0);
   // 모두 실패했을 때의 이유(끊김 안내용): 일반 승인 목록의 오류를 쓴다(기기 토큰이 끊기면 세 목록이 같은 이유로 실패한다)
   return failed ? { items, failed, error: a.status === "rejected" ? a.reason : undefined, failedSources } : { items, failed, failedSources };
 }

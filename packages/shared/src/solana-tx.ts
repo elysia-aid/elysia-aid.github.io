@@ -244,6 +244,28 @@ export function parseTransaction(tx: Uint8Array): { signatures: Uint8Array[]; me
 
 export const emptySignature = (): Uint8Array => new Uint8Array(64);
 
+/**
+ * System Program Transfer(명령 번호 2, u32 LE + lamports u64 LE). 계정: 보내는 쪽(서명·쓰기), 받는 쪽(쓰기).
+ * 형식: https://docs.solana.com/developing/runtime-facilities/programs#system-program (SystemInstruction::Transfer).
+ * 쓰는 곳은 Phoenix 실행 키의 수수료 SOL 반환 한 곳뿐이다(phoenix.ts buildPhoenixFeeReturnMessage, 이슈 #157)
+ */
+export function systemTransferInstruction(from: string, to: string, lamports: bigint): SolanaInstruction {
+  if (lamports <= 0n || lamports > (1n << 64n) - 1n) throw new Error("solana: transfer lamports out of range");
+  if (from === to) throw new Error("solana: transfer to self");
+  const data = new Uint8Array(12);
+  const v = new DataView(data.buffer);
+  v.setUint32(0, 2, true);
+  v.setBigUint64(4, lamports, true);
+  return {
+    programId: SYSTEM_PROGRAM_ID,
+    accounts: [
+      { pubkey: from, isSigner: true, isWritable: true },
+      { pubkey: to, isSigner: false, isWritable: true },
+    ],
+    data,
+  };
+}
+
 /** Ed25519 서명 검증(WebCrypto). 형식이 틀리면 false */
 export async function verifySolanaSignature(pubkey: string, message: Uint8Array, signature: Uint8Array, subtle: SubtleCrypto = globalThis.crypto.subtle): Promise<boolean> {
   try {
