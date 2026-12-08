@@ -6,3 +6,5 @@ export * from "./frame.js";
 export * from "./wire.js";
 export * from "./attestation.js";
 export * from "./measurement.js";
+export * from "./revoke.js";
+export * from "./allowlist.js";

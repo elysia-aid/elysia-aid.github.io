@@ -13,12 +13,16 @@ import {
   gapStateOf,
   inboxCard,
   loadVenueState,
-  PACIFICA_READY,
+  pacificaBoundOf,
+  pacificaVenueOf,
   phoenixVenueOf,
   venuesCard,
   type GapQuote,
+  type PacificaVenue,
   type VenueState,
 } from "../src/ui/hub.js";
+import type { PacificaInfoResponse, PacificaLink } from "@elysia-aid/shared";
+import type { StoredPacificaMainnetKey } from "../src/store.js";
 import { collectPending, pendingButton, phoenixPendingSource, renderPendingList } from "../src/ui/pending.js";
 import { readinessView } from "../src/ui/home.js";
 import { UnpairedError, type VaultApi } from "../src/api.js";
@@ -49,9 +53,10 @@ const info = (o: Partial<PhoenixInfoResponse> = {}): PhoenixInfoResponse => ({
 const link = { authority: WALLET, delegate: DELEGATE, trader_pda_index: 0, delegated_at: "2026-12-08T00:00:00.000Z" };
 const key = (o: Partial<StoredPhoenixDelegateKey> = {}) => ({ authority: WALLET, publicKey: DELEGATE, ...o }) as unknown as StoredPhoenixDelegateKey;
 
-const venues = (kind: "off" | "wallet" | "enabled", pacificaReady = false): VenueState => ({
+const pacVenue = (k: PacificaVenue["kind"]): PacificaVenue => (k === "closed" ? { kind: "closed", reasons: ["PACIFICA_LIVE is not set"], hasKey: false } : { kind: k });
+const venues = (kind: "off" | "wallet" | "enabled" | "closed", pac: PacificaVenue["kind"] = "closed"): VenueState => ({
   phoenix: kind === "enabled" ? { kind, keyMismatch: false } : { kind },
-  pacificaReady,
+  pacifica: pacVenue(pac),
 });
 
 const phoenixOrder = (id: string): PhoenixOrderApproval =>
@@ -107,14 +112,58 @@ describe("venue state: Phoenix enabled = server delegation record (link) (#143, 
     expect((await loadVenueState(api(new Error("down")), store(WALLET), async () => key())).phoenix).toEqual({ kind: "unknown" });
     const throwing = { loadSession: async () => Promise.reject(new Error("idb")) } as unknown as PhantomStore;
     expect((await loadVenueState(api(info()), throwing, async () => Promise.reject(new Error("idb")))).phoenix).toEqual({ kind: "off" });
-    expect((await loadVenueState(api(info()), store(null), async () => null)).pacificaReady).toBe(PACIFICA_READY);
+    // Pacifica 출처가 없으면 unknown
+    expect((await loadVenueState(api(info()), store(null), async () => null)).pacifica).toEqual({ kind: "unknown" });
   });
 
-  it("enabled venue count: Pacifica is coming soon, so only Phoenix counts", () => {
-    expect(PACIFICA_READY).toBe(false);
+  it("enabled venue count: Phoenix enabled + Pacifica enabled (registration check passed)", () => {
     expect(enabledVenues(venues("off"))).toBe(0);
     expect(enabledVenues(venues("wallet"))).toBe(0);
     expect(enabledVenues(venues("enabled"))).toBe(1);
+    expect(enabledVenues(venues("enabled", "registered"))).toBe(1);
+    expect(enabledVenues(venues("off", "enabled"))).toBe(1);
+    expect(enabledVenues(venues("enabled", "enabled"))).toBe(2);
+  });
+});
+
+describe("venue state: Pacifica from GET /vault/pacifica/info (#152)", () => {
+  const ACC = WALLET;
+  const AGENT = DELEGATE;
+  const pkey = (o: Partial<StoredPacificaMainnetKey> = {}) => ({ account: ACC, publicKey: AGENT, ...o }) as unknown as StoredPacificaMainnetKey;
+  const plink = (probe: PacificaLink["probe"]): PacificaLink => ({ account: ACC, agent_wallet: AGENT, bound_at: "2026-12-08T00:00:00.000Z", probe });
+  const probe = (agent_bound: NonNullable<PacificaLink["probe"]>["agent_bound"]) => ({ checked_at: "2026-12-08T00:01:00.000Z", agent_bound, verdict: "blocked" as const, reasons: [] });
+  const pinfo = (o: Partial<PacificaInfoResponse> = {}): PacificaInfoResponse => ({ enabled: true, mode: "test", reasons: [], link: null, max_order_usdc: "100", max_daily_usdc: "300", used_today_usdc: "0", ...o });
+
+  it("closed shows the reasons; unreadable → unknown; open without record → off", () => {
+    expect(pacificaVenueOf(pinfo({ enabled: false, reasons: ["PACIFICA_LIVE is not set"] }), pkey())).toEqual({ kind: "closed", reasons: ["PACIFICA_LIVE is not set"], hasKey: true });
+    expect(pacificaVenueOf(pinfo({ enabled: false, reasons: [] }), null)).toEqual({ kind: "closed", reasons: [], hasKey: false });
+    expect(pacificaVenueOf(null, pkey())).toEqual({ kind: "unknown" });
+    expect(pacificaVenueOf(pinfo(), pkey())).toEqual({ kind: "off" });
+  });
+
+  it("enabled only when this vault's key is registered AND the registration check confirmed it", () => {
+    expect(pacificaVenueOf(pinfo({ link: plink(null) }), pkey())).toEqual({ kind: "registered" });
+    expect(pacificaVenueOf(pinfo({ link: plink(probe("other_refused")) }), pkey())).toEqual({ kind: "enabled" });
+    expect(pacificaVenueOf(pinfo({ link: plink(probe("permission_refused")) }), pkey())).toEqual({ kind: "enabled" });
+    // 허용 목록: 서명 오류가 아닌 거부만 등록으로 본다. 인증 오류·응답 없음·받아들여짐(예상 밖)은 아니다(리뷰 1회차)
+    expect(pacificaBoundOf(plink(probe("auth_refused")), pkey())).toBe("refused");
+    expect(pacificaBoundOf(plink(probe("no_response")), pkey())).toBe("refused");
+    expect(pacificaBoundOf(plink(probe("accepted")), pkey())).toBe("refused");
+    expect(pacificaVenueOf(pinfo({ link: plink(probe("accepted")) }), pkey()).kind).toBe("registered");
+    expect(pacificaVenueOf(pinfo({ link: plink(probe("auth_refused")) }), pkey()).kind).toBe("registered");
+    // 다른 키·다른 계정·키 없음은 켜짐이 아니다
+    expect(pacificaBoundOf(plink(probe("accepted")), pkey({ publicKey: ACC }))).toBe("other");
+    expect(pacificaBoundOf(plink(probe("accepted")), pkey({ account: AGENT }))).toBe("other");
+    expect(pacificaBoundOf(plink(probe("accepted")), null)).toBe("other");
+    expect(pacificaBoundOf(null, pkey())).toBe("none");
+  });
+
+  it("loadVenueState reads Pacifica info and the key; failures give unknown", async () => {
+    const store = { loadSession: async () => null } as unknown as PhantomStore;
+    const papi = { info: async () => info() } as unknown as PhoenixApi;
+    const src = (i: PacificaInfoResponse | Error) => ({ info: async () => (i instanceof Error ? Promise.reject(i) : i), loadKey: async () => pkey() });
+    expect((await loadVenueState(papi, store, async () => null, Date.now, src(pinfo({ link: plink(probe("other_refused")) })))).pacifica).toEqual({ kind: "enabled" });
+    expect((await loadVenueState(papi, store, async () => null, Date.now, src(new Error("down")))).pacifica).toEqual({ kind: "unknown" });
   });
 });
 
@@ -265,15 +314,26 @@ describe("unified inbox (#123 #/pending promoted to the home)", () => {
   });
 });
 
-describe("venue list: Phoenix entrance and Pacifica coming soon", () => {
-  it("Pacifica is coming soon with a disabled button; Phoenix entrance goes to #/phoenix", () => {
+describe("venue list: Phoenix entrance and Pacifica (#152)", () => {
+  it("Pacifica closed on the server: coming soon and the server's reasons; with a key on this phone the button goes to the revoke screen, without one it is disabled (#160 decision)", () => {
     useLangForTest("en");
     const went: string[] = [];
     const card = venuesCard(venues("wallet"), (r) => went.push(r));
-    const pac = card.querySelector("#venue-pacifica")!;
-    expect(pac.getAttribute("data-state")).toBe("soon");
+    const pac = card.querySelector("#venue-pacifica-item")!;
+    expect(pac.getAttribute("data-state")).toBe("closed");
     expect(pac.querySelector("#venue-pacifica-soon")!.textContent).toBe("Coming soon");
-    expect(pac.querySelector<HTMLButtonElement>("button")!.disabled).toBe(true);
+    expect(pac.querySelector("#venue-pacifica-reasons")!.textContent).toBe("PACIFICA_LIVE is not set");
+    // 키 없음 → 막힘
+    expect(card.querySelector<HTMLButtonElement>("#venue-pacifica")!.disabled).toBe(true);
+    // 키 있음 → 해지하러 #/pacifica로 간다
+    const withKey = venuesCard({ ...venues("wallet"), pacifica: { kind: "closed", reasons: ["PACIFICA_LIVE is not set"], hasKey: true } }, (r) => went.push(r));
+    const revoke = withKey.querySelector<HTMLButtonElement>("#venue-pacifica")!;
+    expect(revoke.disabled).toBe(false);
+    expect(revoke.textContent).toBe("Revoke key");
+    expect(withKey.querySelector("#venue-pacifica-soon")).not.toBeNull();
+    revoke.click();
+    expect(went).toEqual(["#/pacifica"]);
+    went.length = 0;
     expect(card.querySelector("#venue-phoenix-status")!.textContent).toBe("Wallet connected · not enabled yet");
     const go = card.querySelector<HTMLButtonElement>("#venue-phoenix-go")!;
     expect(go.textContent).toBe("Enable");
@@ -281,6 +341,26 @@ describe("venue list: Phoenix entrance and Pacifica coming soon", () => {
     expect(went).toEqual(["#/phoenix"]);
     expect(card.querySelector("#phoenix-balance")).toBeNull();
     expect(card.textContent).not.toMatch(HANGUL);
+  });
+
+  it("Pacifica open: off / registered / enabled, and the button goes to #/pacifica", () => {
+    useLangForTest("en");
+    const went: string[] = [];
+    for (const [k, status, label] of [
+      ["off", "Off", "Enable"],
+      ["registered", "Agent key registered · registration check needed", "Enable"],
+      ["enabled", "Enabled (this vault's agent key, check passed)", "Open"],
+    ] as const) {
+      const card = venuesCard(venues("off", k), (r) => went.push(r));
+      expect(card.querySelector("#venue-pacifica-item")!.getAttribute("data-state")).toBe(k);
+      expect(card.querySelector("#venue-pacifica-soon")).toBeNull();
+      expect(card.querySelector("#venue-pacifica-status")!.textContent).toBe(status);
+      const b = card.querySelector<HTMLButtonElement>("#venue-pacifica")!;
+      expect(b.disabled).toBe(false);
+      expect(b.textContent).toBe(label);
+      b.click();
+    }
+    expect(went).toEqual(["#/pacifica", "#/pacifica", "#/pacifica"]);
   });
 
   it("enabled Phoenix shows status, then fills the balance from the server (fake); failure and no account are shown as such", async () => {
@@ -302,10 +382,10 @@ describe("venue list: Phoenix entrance and Pacifica coming soon", () => {
 
   it("closed server: no Phoenix button; key mismatch is flagged", () => {
     useLangForTest("en");
-    const closed = venuesCard({ phoenix: { kind: "closed" }, pacificaReady: false }, () => {});
+    const closed = venuesCard(venues("closed"), () => {});
     expect(closed.querySelector("#venue-phoenix-go")).toBeNull();
     expect(closed.querySelector("#venue-phoenix-status")!.textContent).toBe("Not available on this server");
-    const mm = venuesCard({ phoenix: { kind: "enabled", keyMismatch: true }, pacificaReady: false }, () => {});
+    const mm = venuesCard({ phoenix: { kind: "enabled", keyMismatch: true }, pacifica: pacVenue("closed") }, () => {});
     expect(mm.querySelector("#venue-phoenix-mismatch")).not.toBeNull();
     // 이 폰의 키와 다르면 "이 금고에 위임됨"이라고 하지 않는다(리뷰 1회차)
     expect(mm.querySelector("#venue-phoenix-status")!.textContent).toBe("Enabled (delegated to another device or key)");
@@ -324,28 +404,44 @@ describe("Gap Arbitrage card (I-2)", () => {
     expect(gapStateOf({ pacifica: "abc", phoenix: "150" }).kind).toBe("failed");
   });
 
-  it("buttons by enabled venue count: 0 → enable both (Phoenix only for now), 1 → enable Pacifica (disabled while coming soon), 2 → try it in Claude (copies the example)", async () => {
+  it("buttons by enabled venue count: 0 → enable both, 1 → enable the other venue (disabled if closed there), 2 → try it in Claude (copies the example)", async () => {
     useLangForTest("en");
     const went: string[] = [];
-    const zero = gapCardView({ kind: "soon" }, 0, false, (r) => went.push(r));
+    const zero = gapCardView({ kind: "soon" }, venues("off"), (r) => went.push(r));
     const a0 = zero.querySelector("#gap-action")!;
     expect(a0.getAttribute("data-venues")).toBe("0");
     expect(a0.querySelector("button")!.textContent).toBe("Enable both venues");
     expect(a0.textContent).toContain("enable Phoenix only");
     a0.querySelector<HTMLButtonElement>("button")!.click();
     expect(went).toEqual(["#/phoenix"]);
-    // Phoenix가 닫힌 서버에서는 켤 수 없는 곳으로 보내지 않는다(리뷰 2회차)
-    const closedGap = gapCard(null, { phoenix: { kind: "closed" }, pacificaReady: false }, () => {}).el;
+    // 두 곳 모두 닫힌 서버에서는 켤 수 없는 곳으로 보내지 않는다(리뷰 2회차)
+    const closedGap = gapCard(null, venues("closed"), () => {}).el;
     expect(closedGap.querySelector<HTMLButtonElement>("#gap-action button")!.disabled).toBe(true);
+    // Phoenix만 닫혀 있고 Pacifica가 열려 있으면 Pacifica부터
+    const pacFirst = gapCardView({ kind: "soon" }, venues("closed", "off"), (r) => went.push(r));
+    pacFirst.querySelector<HTMLButtonElement>("#gap-action button")!.click();
+    expect(went.at(-1)).toBe("#/pacifica");
 
-    const one = gapCardView({ kind: "soon" }, 1, false, () => {});
+    const one = gapCardView({ kind: "soon" }, venues("enabled"), () => {});
     const b1 = one.querySelector<HTMLButtonElement>("#gap-action button")!;
     expect(b1.textContent).toBe("Enable Pacifica to try it");
     expect(b1.disabled).toBe(true);
+    // Pacifica가 열려 있으면 Pacifica 화면으로
+    const oneOpen = gapCardView({ kind: "soon" }, venues("enabled", "off"), (r) => went.push(r));
+    const b1o = oneOpen.querySelector<HTMLButtonElement>("#gap-action button")!;
+    expect(b1o.disabled).toBe(false);
+    b1o.click();
+    expect(went.at(-1)).toBe("#/pacifica");
+    // Pacifica만 켜졌으면 Phoenix 켜기
+    const onePac = gapCardView({ kind: "soon" }, venues("off", "enabled"), (r) => went.push(r));
+    const b1p = onePac.querySelector<HTMLButtonElement>("#gap-action button")!;
+    expect(b1p.textContent).toBe("Enable Phoenix to try it");
+    b1p.click();
+    expect(went.at(-1)).toBe("#/phoenix");
 
     const cb = captureClipboard();
     restoreClipboard = cb.restore;
-    const two = gapCardView({ kind: "ok", quote, pct: "0.200" }, 2, true, () => {});
+    const two = gapCardView({ kind: "ok", quote, pct: "0.200" }, venues("enabled", "enabled"), () => {});
     const b2 = two.querySelector<HTMLButtonElement>("#gap-action button")!;
     expect(b2.textContent).toBe("Try it in Claude (copy example)");
     b2.click();
@@ -357,14 +453,14 @@ describe("Gap Arbitrage card (I-2)", () => {
     }
   });
 
-  it("while Pacifica is coming soon (or there is no price source) it shows 'coming soon', not a failure", async () => {
+  it("while Pacifica is closed on the server (or there is no price source) it shows 'coming soon', not a failure", async () => {
     useLangForTest("en");
     let called = false;
     const src = async () => {
       called = true;
       return quote;
     };
-    for (const g of [gapCard(null, venues("enabled"), () => {}), gapCard(src, venues("enabled", false), () => {})]) {
+    for (const g of [gapCard(null, venues("enabled", "enabled"), () => {}), gapCard(src, venues("enabled", "closed"), () => {})]) {
       expect(await g.done).toEqual({ kind: "soon" });
       const s = g.el.querySelector("#gap-state")!;
       expect(s.getAttribute("data-state")).toBe("soon");
@@ -378,7 +474,7 @@ describe("Gap Arbitrage card (I-2)", () => {
   it("with a (fake) price source: loading, then the gap and both prices; none; failure", async () => {
     useLangForTest("en");
     let resolve!: (q: GapQuote) => void;
-    const pending = gapCard(() => new Promise<GapQuote>((r) => (resolve = r)), venues("enabled", true), () => {});
+    const pending = gapCard(() => new Promise<GapQuote>((r) => (resolve = r)), venues("enabled", "enabled"), () => {});
     expect(pending.el.querySelector("#gap-state")!.getAttribute("data-state")).toBe("loading");
     expect(pending.el.querySelector("#gap-state")!.textContent).toBe("Loading prices…");
     resolve(quote);
@@ -386,18 +482,18 @@ describe("Gap Arbitrage card (I-2)", () => {
     expect(pending.el.querySelector("#gap-pct")!.textContent).toBe("Gap 0.200%");
     expect(pending.el.querySelector("#gap-prices")!.textContent).toBe("Pacifica150.30Phoenix150.00");
 
-    const none = gapCard(async () => ({ pacifica: "150", phoenix: "150" }), venues("enabled", true), () => {});
+    const none = gapCard(async () => ({ pacifica: "150", phoenix: "150" }), venues("enabled", "enabled"), () => {});
     await none.done;
     expect(none.el.querySelector("#gap-state")!.textContent).toContain("No price gap right now.");
 
-    const fail = gapCard(async () => Promise.reject(new Error("timeout")), venues("enabled", true), () => {});
+    const fail = gapCard(async () => Promise.reject(new Error("timeout")), venues("enabled", "enabled"), () => {});
     expect(await fail.done).toEqual({ kind: "failed" });
     expect(fail.el.querySelector("#gap-state .bad")!.textContent).toBe("Couldn't load prices. Try again later.");
   });
 
   it("Korean text stays Korean", () => {
     useLangForTest("ko");
-    const c = gapCardView({ kind: "soon" }, 0, false, () => {});
+    const c = gapCardView({ kind: "soon" }, venues("off"), () => {});
     expect(c.querySelector("#gap-info")!.textContent).toBe("정보 제공용입니다. 투자 권유가 아닙니다.");
     expect(c.querySelector("#gap-action button")!.textContent).toBe("두 곳 모두 켜기");
   });

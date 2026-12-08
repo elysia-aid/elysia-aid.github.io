@@ -41,8 +41,10 @@ import { PHANTOM_REQUEST_PARAM, readPhantomRedirect } from "./solana/phantom-dee
 import { HttpPhantomRelayApi } from "./solana/phantom-relay-api.js";
 import { phantomPendingCard, phantomRedirectRoute, renderPhantomRelayDrop, renderPhantomReturn, shareDirectResponse } from "./ui/phantom-return.js";
 import { idbPhantomStore } from "./phoenix/phantom-flow.js";
-import { loadPhantomPending } from "./store.js";
-import { collectPending, pendingTarget, phoenixPendingSource, renderPendingList } from "./ui/pending.js";
+import { loadPacificaMainnetKey, loadPhantomPending } from "./store.js";
+import { collectPending, pacificaPendingSource, pendingTarget, phoenixPendingSource, renderPendingList } from "./ui/pending.js";
+import { HttpPacificaApi } from "./pacifica/api.js";
+import { renderPacifica } from "./ui/pacifica.js";
 import { applyDocumentLang, syncServiceWorkerLang, t } from "./i18n/index.js";
 
 const app = document.getElementById("app")!;
@@ -52,6 +54,10 @@ let device: DeviceLink | null = null;
 const api = createApi(() => device);
 /** Phoenix 수동 주문 API(#100). 서버 모드에서만 쓴다 */
 const phoenixApi = new HttpPhoenixApi(__SERVER_ORIGIN__, () => device?.token ?? null);
+/** Pacifica 메인넷 소액 수동 거래 API(#152). 서버 모드에서만 쓴다 */
+const pacificaApi = new HttpPacificaApi(__SERVER_ORIGIN__, () => device?.token ?? null);
+/** Pacifica 대기 목록 출처(닫힌 서버는 빈 목록). info를 한 번만 묻게 넘길 수 있다 */
+const pacificaSource = (info: () => Promise<{ enabled: boolean }> = () => pacificaApi.info()) => pacificaPendingSource(info, () => pacificaApi.pending());
 /** Phantom 응답 중계(#104). 서버 모드에서만 쓴다 */
 const phantomRelay = new HttpPhantomRelayApi(__SERVER_ORIGIN__, () => device?.token ?? null);
 
@@ -197,6 +203,7 @@ async function render(): Promise<void> {
       approvals: () => api.pending(),
       limits: () => api.limitRequests(),
       phoenix: () => phoenixApi.pending(),
+      pacifica: pacificaSource(),
     });
     // 뒤로 가기로 #/pending에 다시 오지 않게 바꿔 끼운다. 여러 건이면 홈(위쪽 통합 승인함, #143)
     return replaceRoute(failed ? "#/" : pendingTarget(items));
@@ -204,13 +211,16 @@ async function render(): Promise<void> {
   if (route === "#/pending") return replaceRoute("#/");
   // 전체 요청 목록(#143, 홈 승인함의 "All requests >")
   if (route === "#/requests" && SERVER_MODE() && device) {
-    const c = await collectPending({ approvals: () => api.pending(), limits: () => api.limitRequests(), phoenix: phoenixPendingSource(() => phoenixApi.info(), () => phoenixApi.pending()) });
+    const c = await collectPending({ approvals: () => api.pending(), limits: () => api.limitRequests(), phoenix: phoenixPendingSource(() => phoenixApi.info(), () => phoenixApi.pending()), pacifica: pacificaSource() });
     return renderPendingList(app, c, go);
   }
   // Phoenix 메인넷 소액 수동 거래(#100): 서버에 연결된 기기에서만. 열림 여부는 화면이 서버에 묻는다
   // #/phoenix/<승인 ID>: 알림에서 온 주문으로 옮겨 강조한다(#123)
   const phx = route.match(/^#\/phoenix(?:\/(apv_[A-Za-z0-9_-]{1,64}))?$/);
   if (phx && SERVER_MODE() && device) return renderPhoenix(app, go, record, phoenixApi, { phantom: { relay: phantomRelay }, ...(phx[1] ? { focus: phx[1] } : {}) });
+  // Pacifica 메인넷 소액 수동 거래(#152): 같은 방식. #/pacifica/<승인 ID>는 그 주문 하나(12, 꺼져 있으면 I-3)
+  const pac = route.match(/^#\/pacifica(?:\/(apv_[A-Za-z0-9_-]{1,64}))?$/);
+  if (pac && SERVER_MODE() && device) return renderPacifica(app, go, record, pacificaApi, { phantom: { relay: phantomRelay }, ...(pac[1] ? { focus: pac[1] } : {}) });
   // Phantom에서 돌아온 응답 마무리(#104): 바로 돌아온 응답(phantomDirect) 또는 서버 중계에서 받는다
   if (route === "#/phantom-return" && SERVER_MODE() && device) {
     const direct = phantomDirect;
@@ -218,7 +228,7 @@ async function render(): Promise<void> {
     phantomDirect = null;
     phantomShared = null;
     // 가입 중(#142)이면 마무리 뒤 "돌아가기"가 가입 03으로 간다
-    return renderPhantomReturn(app, go, record, phoenixApi, phantomRelay, direct, { shared, inBrowserTab: !isStandalone(), ...(signupStage(record.user_id) ? { backRoute: "#/signup" } : {}) });
+    return renderPhantomReturn(app, go, record, phoenixApi, phantomRelay, direct, { shared, inBrowserTab: !isStandalone(), pacifica: pacificaApi, ...(signupStage(record.user_id) ? { backRoute: "#/signup" } : {}) });
   }
   // 바로 돌아온 응답이 있는데 이 기기가 서버에 연결돼 있지 않으면 조용히 버리지 않고 알린다
   if (route === "#/phantom-return" && phantomDirect) {
@@ -263,9 +273,12 @@ async function renderHub(rec: VaultRecord): Promise<void> {
   // Phoenix 열림 여부(info)는 한 번만 묻고 승인함·거래소 목록이 같이 쓴다(닫힌 서버는 승인함 경고에서 뺀다, 리뷰 2회차)
   const infoP = phoenixApi.info();
   infoP.catch(() => {});
+  // Pacifica 열림 여부(#152)도 한 번만 묻고 승인함·거래소 목록이 같이 쓴다
+  const pacInfoP = pacificaApi.info();
+  pacInfoP.catch(() => {});
   const [pending, venues, st, phantomCard] = await Promise.all([
-    collectPending({ approvals: () => api.pending(), limits: () => api.limitRequests(), phoenix: phoenixPendingSource(() => infoP, () => phoenixApi.pending()) }),
-    loadVenueState({ info: () => infoP }, idbPhantomStore(), () => loadPhoenixDelegateKey()),
+    collectPending({ approvals: () => api.pending(), limits: () => api.limitRequests(), phoenix: phoenixPendingSource(() => infoP, () => phoenixApi.pending()), pacifica: pacificaSource(() => pacInfoP) }),
+    loadVenueState({ info: () => infoP }, idbPhantomStore(), () => loadPhoenixDelegateKey(), Date.now, { info: () => pacInfoP, loadKey: () => loadPacificaMainnetKey() }),
     loadOnboarding(api),
     phantomPendingCard(go),
   ]);

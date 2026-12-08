@@ -20,7 +20,9 @@ import {
 import { reviewOrder, type OrderReview } from "../phoenix/flow.js";
 import { phoenixKeyBinding } from "../phoenix/sealed-key.js";
 import { depositPhantomResponse, type PhantomRelayApi } from "../solana/phantom-relay-api.js";
-import { loadPhoenixDelegateKey, loadPhoenixLedger } from "../store.js";
+import { loadPacificaMainnetKey, loadPhoenixDelegateKey, loadPhoenixLedger, type StoredPacificaMainnetKey } from "../store.js";
+import type { PacificaApi } from "../pacifica/api.js";
+import { pacificaPhantomStepsView } from "./pacifica-order.js";
 import { orderDoneView, orderSummaryView, phantomStepsView, tickOrder } from "./phoenix-order.js";
 import { t, fmtTime } from "../i18n/index.js";
 
@@ -140,6 +142,15 @@ function describe(r: PhantomReturnResult): HTMLElement[] {
     case "phoenix-order":
       // 완료 화면 조각(#144): 결과·거래 서명·Solscan 링크
       return [orderDoneView(r.result.send, { slot: r.result.slot, last: r.result.lastValidSlot })];
+    case "pacifica-agent": {
+      // detail은 서버가 준 문구다
+      const ok = r.response.delivery === "accepted";
+      return [
+        h("p", { class: ok ? "ok" : "bad", id: "pacifica-agent-result", "data-delivery": r.response.delivery },
+          ok ? (r.agent_kind === "bind" ? t("pact.ui.agent.bound") : t("pact.ui.agent.revoked")) : t("pact.ui.agent.failed", { delivery: r.response.delivery, detail: r.response.detail ?? String(r.response.status ?? "") })),
+        ok && r.agent_kind === "bind" ? h("p", { class: "small" }, t("pact.ui.agent.nextCheck")) : h("span", {}),
+      ];
+    }
   }
 }
 
@@ -155,8 +166,12 @@ export interface PhantomReturnOptions {
   shared?: boolean | null;
   /** 설치한 앱이 아니라 브라우저 탭에서 열렸는지(안내 문구만 바꾼다) */
   inBrowserTab?: boolean;
-  /** "돌아가기" 버튼이 갈 곳. 기본은 Phoenix 화면, 가입 중이면 가입 03(#/signup, #142) */
+  /** "돌아가기" 버튼이 갈 곳. 기본은 Phoenix 화면(Pacifica 등록이면 Pacifica 화면), 가입 중이면 가입 03(#/signup, #142) */
   backRoute?: string;
+  /** Pacifica agent 키 등록·해지 마무리(#152). 없으면 그 요청은 마무리하지 않는다 */
+  pacifica?: PacificaApi;
+  /** Pacifica agent 키 읽기(시험에서 바꿔 넣는다) */
+  loadPacificaKey?: () => Promise<StoredPacificaMainnetKey | null>;
 }
 
 /** 기다림 화면의 자동 확인 간격(#119). 서버 중계 받기 제한(기기 토큰 기준 분당 60회, 등록과 함께)보다 넉넉히 낮다 */
@@ -202,7 +217,8 @@ export async function renderPhantomReturn(
   const discardButton = h("button", { class: "secondary", id: "phantom-discard", onclick: () => void discard() }, pending?.purpose.kind === "phoenix-order" ? t("phx.ret.discardOrder") : t("phx.ret.discard")) as HTMLButtonElement;
   // 주문 화면에서 Phoenix를 켜러(위임·연결) 갔으면 같은 주문으로 돌아간다(#144, I-3). 모양이 맞는 주문 경로만 받는다
   const orderRoute = orderReturnRoute(pending?.return_to);
-  const backRoute = orderRoute ?? opts.backRoute ?? "#/phoenix";
+  const isPacifica = pending?.purpose.kind === "pacifica-agent";
+  const backRoute = orderRoute ?? opts.backRoute ?? (isPacifica ? "#/pacifica" : "#/phoenix");
   const backButton = () =>
     h("button", { id: "phantom-back", onclick: () => go(backRoute) }, orderRoute ? t("ord.ret.backToOrder") : backRoute === "#/signup" ? t("phx.ret.backSignup") : t("phx.ret.back"));
 
@@ -329,6 +345,7 @@ export async function renderPhantomReturn(
         key: await loadPhoenixDelegateKey(),
         table,
         ledger: loadPhoenixLedger,
+        ...(opts.pacifica ? { pacifica: { api: opts.pacifica, key: await (opts.loadPacificaKey ?? loadPacificaMainnetKey)().catch(() => null) } } : {}),
       });
       finished = true;
       body.replaceChildren(...describe(res), backButton());
@@ -347,7 +364,13 @@ export async function renderPhantomReturn(
   if (!pending) {
     body.replaceChildren(h("p", { class: "muted" }, t("phx.ret.noPending")), backButton());
   } else {
-    const what = pending.purpose.kind === "connect" ? t("phx.ret.whatConnect") : pending.purpose.kind === "phoenix-delegate" ? t("phx.ret.whatDelegate") : pending.purpose.kind === "phoenix-order" ? t("phx.ret.whatOrder") : t("phx.ret.whatDisconnect");
+    const pk = pending.purpose.kind;
+    const what =
+      pk === "connect" ? t("phx.ret.whatConnect")
+      : pk === "phoenix-delegate" ? t("phx.ret.whatDelegate")
+      : pk === "phoenix-order" ? t("phx.ret.whatOrder")
+      : pk === "pacifica-agent" ? (pending.purpose.agent_kind === "bind" ? t("pact.ui.ret.whatBind") : t("pact.ui.ret.whatRevoke"))
+      : t("phx.ret.whatDisconnect");
     const where = !direct
       ? t("phx.ret.whereRelay")
       : opts.inBrowserTab
@@ -361,6 +384,8 @@ export async function renderPhantomReturn(
     body.replaceChildren(
       h("p", {}, t("phx.ret.finishing", { what })),
       ...orderSummary,
+      // Pacifica 등록·해지(#152): Phantom 2단계 중 2단계와 30초 유효 시간 안내
+      ...(isPacifica ? [pacificaPhantomStepsView(2)] : []),
       h("p", { class: "muted small", id: "phantom-return-where" }, where),
       h("p", { class: "muted small" }, t("phx.ret.checks")),
       h("p", { class: "muted small" }, t("phx.ret.mismatchKept")),

@@ -1,0 +1,12 @@
+{
+  "format": "elysia-aid.enclave-allowlist",
+  "version": 1,
+  "entries": [],
+  "changes": [
+    {
+      "version": 1,
+      "date": "2026-12-08T00:00:00Z",
+      "summary": "Initial empty list. No real-mode enclave build has been measured yet, so the vault seals to no enclave. Test-mode builds are never listed."
+    }
+  ]
+}

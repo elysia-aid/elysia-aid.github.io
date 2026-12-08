@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import {
   AttestationFormatError,
   CborError,
+  ENCLAVE_MAX_REQUEST_BYTES,
   EnclaveAttestRequest,
+  EnclaveRevokeAck,
+  EnclaveRevokeRequest,
+  REVOKE_ACK_FORMAT,
+  revokeMacMessage,
   EnclaveBootInfo,
   EnclaveMeasurement,
   EnclaveRequest,
@@ -166,9 +171,47 @@ test("wire: boot info refuses private key material and response union covers err
   const boot = { format: "elysia-aid.enclave-boot", version: 1, boot_id: "0".repeat(32), signing: "disabled", seal_public_key: jwk, sign_public_key: jwk };
   assert.ok(EnclaveBootInfo.safeParse(boot).success);
   assert.equal(EnclaveBootInfo.safeParse({ ...boot, seal_public_key: { ...jwk, d: "C".repeat(43) } }).success, false);
-  assert.equal(EnclaveBootInfo.safeParse({ ...boot, signing: "enabled" }).success, false);
+  // E2(이슈 #154): signing은 disabled(E1 기록)·enabled, mode는 test만
+  assert.ok(EnclaveBootInfo.safeParse({ ...boot, signing: "enabled", mode: "test" }).success);
+  assert.equal(EnclaveBootInfo.safeParse({ ...boot, signing: "on" }).success, false);
+  assert.equal(EnclaveBootInfo.safeParse({ ...boot, signing: "enabled", mode: "real" }).success, false);
   assert.ok(EnclaveResponse.safeParse({ v: 1, id: null, ok: false, code: "bad_json", detail: "x" }).success);
   assert.equal(EnclaveResponse.safeParse({ v: 1, id: "a", ok: false, code: "whatever", detail: "x" }).success, false);
+  // 규칙 거부: rule·reasons, 규칙 결과: result
+  assert.ok(EnclaveResponse.safeParse({ v: 1, id: "a", ok: false, code: "refused", rule: "no_mandate", detail: "x" }).success);
+  assert.ok(EnclaveResponse.safeParse({ v: 1, id: "a", ok: false, code: "refused", rule: "mandate_rejected", detail: "x", reasons: [{ code: "over_leverage", detail: "5 > 3" }] }).success);
+  assert.equal(EnclaveResponse.safeParse({ v: 1, id: "a", ok: false, code: "refused", rule: "Bad Code", detail: "x" }).success, false);
+  assert.ok(EnclaveResponse.safeParse({ v: 1, id: "a", ok: true, type: "sign", result: { messages: [], receipt: null } }).success);
+  assert.equal(EnclaveResponse.safeParse({ v: 1, id: "a", ok: true, type: "withdraw", result: {} }).success, false);
+});
+
+test("wire (E2): open/sign/receipt/revoke requests; values inside are checked by the enclave rules", () => {
+  assert.ok(EnclaveRequest.safeParse({ v: 1, id: "a", type: "open", sealed: {}, oracle: {} }).success);
+  assert.ok(EnclaveRequest.safeParse({ v: 1, id: "a", type: "sign", request: { endpoint: "order.entry" } }).success);
+  assert.ok(EnclaveRequest.safeParse({ v: 1, id: "a", type: "receipt", run_id: "run_x" }).success);
+  assert.ok(EnclaveRequest.safeParse({ v: 1, id: "a", type: "revoke", revoke: {} }).success);
+  assert.equal(EnclaveRequest.safeParse({ v: 1, id: "a", type: "sign", request: {}, payload: "x" }).success, false);
+  assert.equal(EnclaveRequest.safeParse({ v: 1, id: "a", type: "receipt", run_id: "" }).success, false);
+  assert.equal(ENCLAVE_MAX_REQUEST_BYTES, 1024 * 1024);
+});
+
+test("revoke format (#154): MAC input is line-separated with a domain tag; run ids cannot carry a newline; ack body is strict", () => {
+  assert.equal(revokeMacMessage("run_abc", 2, "00".repeat(32)), `elysia-aid.enclave-revoke v1\nrun_abc\n2\n${"00".repeat(32)}`);
+  const req = { run_id: "run_0123456789abcdefTEST", serial: 1, nonce: "11".repeat(32), mac: "22".repeat(32) };
+  assert.ok(EnclaveRevokeRequest.safeParse(req).success);
+  // 위임장 serial과 같은 범위(안전한 정수까지)
+  assert.ok(EnclaveRevokeRequest.safeParse({ ...req, serial: Number.MAX_SAFE_INTEGER }).success);
+  assert.equal(EnclaveRevokeRequest.safeParse({ ...req, serial: Number.MAX_SAFE_INTEGER + 1 }).success, false);
+  for (const bad of [{ ...req, run_id: "run_a\n2" }, { ...req, run_id: "run a" }, { ...req, serial: 0 }, { ...req, nonce: "11".repeat(16) }, { ...req, mac: "ZZ".repeat(32) }, { ...req, extra: 1 }]) {
+    assert.equal(EnclaveRevokeRequest.safeParse(bad).success, false, JSON.stringify(bad).slice(0, 80));
+  }
+  const ack = {
+    ack: { format: REVOKE_ACK_FORMAT, version: 1, boot_id: "0".repeat(32), run_id: req.run_id, serial: 1, nonce: req.nonce, revoked_at_s: 1796515200, receipt: { format: "elysia-aid.arb-usage-receipt", run_id: req.run_id, serial: 1, legs: [] } },
+    signature: "33".repeat(64),
+  };
+  assert.ok(EnclaveRevokeAck.safeParse(ack).success);
+  assert.equal(EnclaveRevokeAck.safeParse({ ...ack, ack: { ...ack.ack, revoke_secret: "44".repeat(32) } }).success, false);
+  assert.equal(EnclaveRevokeAck.safeParse({ ...ack, ack: { ...ack.ack, receipt: { format: "other", run_id: req.run_id, serial: 1 } } }).success, false);
 });
 
 test("wire: sealKeySec1 builds the 65-byte uncompressed point from the JWK", () => {

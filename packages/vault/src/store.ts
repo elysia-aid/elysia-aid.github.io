@@ -468,12 +468,23 @@ export type PhantomPendingPurpose =
        * (#117 리뷰 1회차: 예전에는 시작 때의 위임 키 서명이 이 고정 역할을 했다). 없으면(예전 기록) 쓰지 않는다
        */
       message_sha256?: string;
+    }
+  | {
+      /**
+       * Pacifica agent 키 등록·해지(#152): Phantom signMessage로 메인 지갑 서명을 받는다. 돌아와서 금고가 같은 값으로 메시지를 다시 만들어
+       * 서명을 검증한다(받은 메시지를 믿지 않는다). timestamp는 시작할 때 메시지에 넣은 시각(ms, 유효 30초)
+       */
+      kind: "pacifica-agent";
+      agent_kind: "bind" | "revoke";
+      account: string;
+      agent_wallet: string;
+      timestamp: number;
     };
 
 export interface PhantomPendingRequest {
   /** 요청 ID(redirect_link 쿼리·서버 중계 열쇠) */
   id: string;
-  method: "connect" | "signTransaction" | "disconnect";
+  method: "connect" | "signTransaction" | "signMessage" | "disconnect";
   /** 이 요청을 보낸 Phantom 세션 id */
   session_id: string;
   /** 금고가 이 요청에 쓴 nonce(base58). connect는 null */
@@ -485,7 +496,7 @@ export interface PhantomPendingRequest {
   purpose: PhantomPendingPurpose;
   /**
    * 마무리 뒤 "돌아가기"가 갈 금고 경로(#144: 주문 화면에서 Phoenix를 켜러 갔으면 같은 주문으로). 화면 이동에만 쓰고 서명·검사에는 쓰지 않는다.
-   * 읽는 쪽이 모양(#/phoenix/<승인 ID>)을 다시 확인한다
+   * 읽는 쪽이 모양(#/phoenix/<승인 ID> 또는 #/pacifica/<승인 ID>)을 다시 확인한다
    */
   return_to?: string;
   /** 받았지만 아직 쓰지 않은 응답(검사 전, 암호문). 사용자 결정 (다): 검사에서 떨어진 응답은 버리고 요청은 남긴다 */

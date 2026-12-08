@@ -1,4 +1,4 @@
-import type { ExchangeApprovalRequest, LimitRequest, PhoenixOrderApproval } from "@elysia-aid/shared";
+import type { ExchangeApprovalRequest, LimitRequest, PacificaApproval, PhoenixOrderApproval } from "@elysia-aid/shared";
 import { errorText, h, mount } from "../dom.js";
 import { UnpairedError } from "../api.js";
 import { replacedCard } from "./guide.js";
@@ -8,14 +8,14 @@ import { fmtTime, t } from "../i18n/index.js";
 
 /**
  * 알림을 누르면 여는 경로 #/pending(#123). 푸시는 페이로드가 없으므로(무엇이 왔는지 모른다) 금고가 서버의 대기 목록을 받아 갈 곳을 정한다.
- * - 일반 승인(#/approval/…), Phoenix 주문(#/phoenix/<승인 ID>), 한도 공유 요청(#/limits/…)을 모은다.
+ * - 일반 승인(#/approval/…), Phoenix 주문(#/phoenix/<승인 ID>), Pacifica 주문·취소(#/pacifica/<승인 ID>, #152), 한도 공유 요청(#/limits/…)을 모은다.
  * - 0건 → 홈, 1건 → 그 화면, 여러 건 → 홈(#143: 홈 위쪽의 통합 승인함으로 승격했다).
  * - 전체 목록은 "All requests >"(#/requests, renderPendingList)에서 본다.
  * 목록의 글자는 서버가 준 값이어도 textContent로만 넣는다(dom.ts). 경로는 금고가 ID 모양을 확인해 만든다.
  */
 
 export interface PendingItem {
-  kind: "approval" | "phoenix" | "limits";
+  kind: "approval" | "phoenix" | "pacifica" | "limits";
   /** 이동할 금고 경로 */
   route: string;
   label: string;
@@ -27,6 +27,13 @@ export interface PendingSources {
   limits: () => Promise<LimitRequest[]>;
   /** Phoenix가 닫혀 있거나 서버에 없으면 빈 목록(또는 예외 — 무시한다) */
   phoenix: () => Promise<PhoenixOrderApproval[]>;
+  /** Pacifica 주문·취소(#152). 닫혀 있으면 빈 목록(pacificaPendingSource). 없으면 모으지 않는다 */
+  pacifica?: () => Promise<PacificaApproval[]>;
+}
+
+/** Pacifica 대기 목록 출처(#152): Phoenix와 같은 규칙(닫힌 서버는 빈 목록, info 실패는 실패로 센다) */
+export function pacificaPendingSource(info: () => Promise<{ enabled: boolean }>, pending: () => Promise<PacificaApproval[]>): () => Promise<PacificaApproval[]> {
+  return async () => ((await info()).enabled ? pending() : []);
 }
 
 /**
@@ -41,7 +48,7 @@ export function phoenixPendingSource(info: () => Promise<{ enabled: boolean }>, 
 const APPROVAL_ID = /^apv_[A-Za-z0-9_-]{1,64}$/;
 const LIMIT_ID = /^lim_[A-Za-z0-9_-]{1,64}$/;
 
-export type PendingSourceName = "approvals" | "limits" | "phoenix";
+export type PendingSourceName = "approvals" | "limits" | "phoenix" | "pacifica";
 
 export interface CollectedPending {
   items: PendingItem[];
@@ -58,7 +65,7 @@ export interface CollectedPending {
  * 모양이 맞지 않는 ID는 넣지 않는다(경로에 그대로 들어가므로).
  */
 export async function collectPending(src: PendingSources): Promise<CollectedPending> {
-  const [a, l, p] = await Promise.allSettled([src.approvals(), src.limits(), src.phoenix()]);
+  const [a, l, p, c] = await Promise.allSettled([src.approvals(), src.limits(), src.phoenix(), src.pacifica ? src.pacifica() : Promise.resolve([] as PacificaApproval[])]);
   const items: PendingItem[] = [];
   if (a.status === "fulfilled") {
     for (const x of a.value) {
@@ -74,14 +81,24 @@ export async function collectPending(src: PendingSources): Promise<CollectedPend
       items.push({ kind: "phoenix", route: `#/phoenix/${x.approval_id}`, label: t("home.pending.phoenixLabel", { market: x.params.market, side: x.params.side === "buy" ? t("home.pending.buy") : t("home.pending.sell"), size: x.params.size }), expires_at: x.expires_at });
     }
   }
+  if (c.status === "fulfilled") {
+    for (const x of c.value) {
+      if (!APPROVAL_ID.test(x.approval_id)) continue;
+      const label = x.kind === "order"
+        ? t("home.pending.pacificaLabel", { market: x.params.symbol, side: x.params.side === "buy" ? t("home.pending.buy") : t("home.pending.sell"), size: x.params.amount })
+        : t("home.pending.pacificaCancel", { market: x.params.symbol });
+      items.push({ kind: "pacifica", route: `#/pacifica/${x.approval_id}`, label, expires_at: x.expires_at });
+    }
+  }
   if (l.status === "fulfilled") {
     for (const x of l.value) {
       if (!LIMIT_ID.test(x.id)) continue;
       items.push({ kind: "limits", route: `#/limits/${x.id}`, label: t("home.pending.limitsLabel"), expires_at: x.expires_at });
     }
   }
-  const failedSources = ([["approvals", a], ["limits", l], ["phoenix", p]] as const).filter(([, r]) => r.status === "rejected").map(([n]) => n);
-  const failed = failedSources.length === 3;
+  const failedSources: PendingSourceName[] = ([["approvals", a], ["limits", l], ["phoenix", p], ["pacifica", c]] as const).filter(([, r]) => r.status === "rejected").map(([n]) => n);
+  // 모두 실패: 모은 목록이 모두 실패(Pacifica 출처가 없으면 세 목록)
+  const failed = failedSources.length === (src.pacifica ? 4 : 3);
   // 모두 실패했을 때의 이유(끊김 안내용): 일반 승인 목록의 오류를 쓴다(기기 토큰이 끊기면 세 목록이 같은 이유로 실패한다)
   return failed ? { items, failed, error: a.status === "rejected" ? a.reason : undefined, failedSources } : { items, failed, failedSources };
 }

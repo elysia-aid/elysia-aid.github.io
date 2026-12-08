@@ -8,19 +8,27 @@ import {
   phoenixFeePayerMode,
   serializeTransaction,
   PhantomRedirectParams,
+  PACIFICA_ADMIN_EXPIRY_MS,
+  agentManageMessage,
+  verifyPacificaSignature,
+  type PacificaAgentResponse,
   type PhoenixMainnetTable,
   type PhoenixSendResponse,
 } from "@elysia-aid/shared";
+import type { PacificaApi } from "../pacifica/api.js";
+import { openPacificaPrivateKey } from "../pacifica/sealed-agent-key.js";
 import { walletTransactionRequest, walletTransactionSignature } from "../solana/main-wallet.js";
 import {
   PhantomError,
   checkResponseNonce,
   decodeConnectResponse,
+  decodeSignMessageResponse,
   decodeSignTransactionResponse,
   newPhantomRequestId,
   phantomConnectUrl,
   phantomDisconnectUrl,
   phantomRedirectLink,
+  phantomSignMessageUrl,
   phantomSignTransactionUrl,
 } from "../solana/phantom-deeplink.js";
 import { connectedSession, newConnectingSession, newPhantomSealKey, openPhantomSession, phantomSessionExpired, type OpenedPhantomSession, type StoredPhantomSession } from "../solana/phantom-session.js";
@@ -42,6 +50,7 @@ import {
   savePhantomSession,
   type PhantomPendingPurpose,
   type PhantomPendingRequest,
+  type StoredPacificaMainnetKey,
   type StoredPhoenixDelegateKey,
 } from "../store.js";
 import type { PhoenixApi } from "./api.js";
@@ -127,9 +136,9 @@ export interface PhantomDeps {
   returnTo?: string;
 }
 
-/** 주문 화면 경로(#/phoenix/<승인 ID>)만 돌아갈 곳으로 받는다(#144). 다른 값은 null */
+/** 주문 화면 경로(#/phoenix/<승인 ID>, #/pacifica/<승인 ID>)만 돌아갈 곳으로 받는다(#144, #152). 다른 값은 null */
 export function orderReturnRoute(route: unknown): string | null {
-  return typeof route === "string" && /^#\/phoenix\/apv_[A-Za-z0-9_-]{1,64}$/.test(route) ? route : null;
+  return typeof route === "string" && /^#\/(phoenix|pacifica)\/apv_[A-Za-z0-9_-]{1,64}$/.test(route) ? route : null;
 }
 
 /** 기다리는 요청에 적을 돌아갈 곳(없으면 필드를 두지 않는다) */
@@ -256,6 +265,43 @@ export async function startPhantomDelegate(kind: "delegate" | "revoke", key: Sto
       new_position_authority: plan.newPositionAuthority,
       recent_blockhash: prep.recent_blockhash,
     });
+  });
+}
+
+/**
+ * Phantom으로 Pacifica agent 키 등록·해지(#152): 금고가 bind_agent_wallet·revoke_agent_wallet 메시지를 만들고(agentManageMessage)
+ * Phantom signMessage로 메인 지갑 서명만 받는다. 지갑 확장 경로(trade-flow.ts runAgentManage)와 같이, 지갑에 묻기 전에 생체 인증으로
+ * 이 금고의 agent 키 봉투가 풀리는지 확인한다(푼 키로는 아무것도 서명하지 않는다).
+ * 돌아오면 finishPhantomReturn이 같은 값으로 메시지를 다시 만들어 서명을 계정 공개키로 검증한 뒤에만 서버로 보낸다.
+ * 주의: 메시지의 유효 시간은 30초(PACIFICA_ADMIN_EXPIRY_MS)다. Phantom에서 서명하고 돌아와 마무리하는 데 30초를 넘기면
+ * 금고가 보내지 않고 다시 하라고 알린다(돈은 움직이지 않는다). 시각은 중계 등록 뒤, Phantom으로 가기 직전에 정한다.
+ * startPhantomDelegate와 같이 이것은 금고 화면 단계의 확인이고, 같은 출처 스크립트가 Phantom 세션으로 임의 메시지 서명을 요청하는 것은 막지 못한다
+ * (남는 관문은 Phantom 승인 화면, docs/arb-solana-phoenix-delegate.md "6."과 같은 받아들인 위험).
+ */
+export async function startPhantomAgentManage(kind: "bind" | "revoke", key: StoredPacificaMainnetKey, d: PhantomDeps, unlock: () => Promise<BufferSource>): Promise<string> {
+  await sweepPhantomPending(d.store, d.now());
+  const o = await openConnected(d);
+  if (o.pub.address !== key.account) throw new Error(t("pact.flow.walletMismatch"));
+  // 사람 확인(생체 인증). 취소하면 아무것도 바뀌지 않는다(이전 요청도 그대로)
+  await openPacificaPrivateKey(key, await unlock(), d.binding);
+  const replaced = await replacePreviousRequest(d);
+  return noteReplaced(replaced, async () => {
+    const id = await registerRequest(d);
+    const timestamp = d.now();
+    const m = agentManageMessage(kind, { account: key.account, agentWallet: key.publicKey, nowMs: timestamp });
+    const { url, nonce } = phantomSignMessageUrl({ dappPublicKey: o.dappPublicKey, sharedKey: o.sharedKey, session: o.session, redirectLink: phantomRedirectLink(d.base, id), message: m.message });
+    await d.store.savePending({
+      id,
+      method: "signMessage",
+      session_id: o.pub.id,
+      request_nonce: nonce,
+      relayed: !!d.relay,
+      created_at: new Date(timestamp).toISOString(),
+      expires_at: new Date(timestamp + PHANTOM_PENDING_TTL_MS).toISOString(),
+      purpose: { kind: "pacifica-agent", agent_kind: kind, account: key.account, agent_wallet: key.publicKey, timestamp },
+      ...returnField(d),
+    });
+    return url;
   });
 }
 
@@ -451,9 +497,12 @@ export type PhantomReturnResult =
   | { kind: "connected"; address: string }
   | { kind: "disconnected" }
   | { kind: "phoenix-delegate"; plan_kind: "delegate" | "revoke"; send: PhoenixSendResponse }
-  | { kind: "phoenix-order"; result: ApproveResult };
+  | { kind: "phoenix-order"; result: ApproveResult }
+  | { kind: "pacifica-agent"; agent_kind: "bind" | "revoke"; response: PacificaAgentResponse };
 
 export interface PhantomReturnDeps extends PhantomDeps {
+  /** Pacifica agent 키 등록·해지 마무리(#152). 없으면 그 요청은 마무리하지 않는다 */
+  pacifica?: { api: PacificaApi; key: StoredPacificaMainnetKey | null };
   /** 생체 인증 → 이 금고 패스키의 PRF(위임 키 봉투를 푼다). 주문 마무리에서만, 응답 검사를 통과한 뒤 한 번 부른다(#123) */
   unlock: () => Promise<BufferSource>;
   api: PhoenixApi;
@@ -510,7 +559,19 @@ async function finishPhantomReturnOnce(requestId: string, incoming: readonly Pha
   const stored = await d.store.loadSession();
   if (!stored || stored.id !== pending.session_id) throw new Error(t("phx.pflow.noSession"));
   const key = d.key;
-  if (purpose.kind !== "connect") {
+  const pacKey = d.pacifica?.key ?? null;
+  if (purpose.kind === "pacifica-agent") {
+    if (pending.method !== "signMessage" || !d.pacifica) throw new Error(t("phx.pflow.notSignRequest"));
+    if (!pacKey) throw new Error(t("pact.review.noKey"));
+    if (stored.address !== pacKey.account) throw new Error(t("pact.flow.walletMismatch"));
+    // 기다리는 요청의 기록이 지금 이 금고의 agent 키와 같아야 한다(키를 바꿨으면 쓰지 않는다)
+    if (purpose.account !== pacKey.account || purpose.agent_wallet !== pacKey.publicKey) throw new Error(t("pact.ret.record"));
+    // 유효 시간(30초)이 지났으면 거래소가 받지 않는다: 요청을 버리고 다시 하라고 알린다(돈은 움직이지 않는다)
+    if (d.now() - purpose.timestamp > PACIFICA_ADMIN_EXPIRY_MS) {
+      await d.store.discardPending(pending.id);
+      throw new Error(t("pact.ret.stale"));
+    }
+  } else if (purpose.kind !== "connect") {
     if (pending.method !== "signTransaction") throw new Error(t("phx.pflow.notSignRequest"));
     if (!key) throw new Error(t("phx.review.noKey"));
     if (stored.address !== key.authority) throw new Error(t("phx.pflow.walletMismatch"));
@@ -595,6 +656,21 @@ async function finishPhantomReturnOnce(requestId: string, incoming: readonly Pha
 
   if (opened.pub.state !== "connected" || !opened.sharedKey || !opened.pub.address) throw new Error(t("phx.pflow.notSignRequest"));
   const sharedKey = opened.sharedKey;
+
+  if (purpose.kind === "pacifica-agent") {
+    const pk = pacKey!;
+    // 금고가 시작할 때와 같은 값으로 메시지를 다시 만든다(돌아온 응답의 메시지를 믿지 않는다). 서명은 그 UTF-8 바이트에 대해 계정 공개키로 검증한다
+    const m = agentManageMessage(purpose.agent_kind, { account: pk.account, agentWallet: pk.publicKey, nowMs: purpose.timestamp });
+    const { c, out: signature } = await tryAll(async (c) => {
+      const sig = decodeSignMessageResponse(c, sharedKey);
+      if (!(await verifyPacificaSignature(pk.account, m.message, sig))) throw new Error(t("phx.mw.sigVerify"));
+      return sig;
+    });
+    await claim(c);
+    const response = await d.pacifica!.api.agent({ kind: purpose.agent_kind, account: pk.account, agent_wallet: pk.publicKey, timestamp: purpose.timestamp, signature });
+    return { kind: "pacifica-agent", agent_kind: purpose.agent_kind, response };
+  }
+
   const k = key!;
   /** 금고가 다시 만든 메시지와 같거나 Lighthouse만 규칙대로 덧붙였고(checkWalletAdditions, #117) 지갑 서명이 검증되는 응답만 */
   const walletSigFor = (message: Uint8Array) => (c: Usable) => walletTransactionSignature(message, k.authority, decodeSignTransactionResponse(c, sharedKey), { allowWalletAdditions: true });

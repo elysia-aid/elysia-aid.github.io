@@ -13,7 +13,10 @@ import { t } from "../i18n/index.js";
  * - Phantom 세션은 Phantom 쪽에서 만료되지 않는다. 금고가 따로 만료를 둔다(phantom-session.ts).
  *
  * 이 모듈은 URL과 응답만 다룬다. 비밀키·세션 보관(패스키 봉투), 요청 기록, 트랜잭션 비교는 phantom-session.ts·phantom-flow.ts가 한다.
- * signAllTransactions·signMessage는 지금 쓰는 곳이 없어 만들지 않았다(위임 설정·해지, 주문 모두 트랜잭션 하나).
+ * - signMessage(#152 Pacifica agent 키 등록·해지): dapp_encryption_public_key, nonce, redirect_link, payload{message(base58), session, display}
+ *   → 응답 nonce, data{signature(base58)}. 문서: https://docs.phantom.com/phantom-deeplinks/provider-methods/signmessage (2026-12-08에 읽음).
+ *   문서는 서명 대상 바이트를 밝히지 않는다. 금고는 보낸 UTF-8 바이트 그대로에 대한 Ed25519 서명인지 계정 공개키로 검증하고, 아니면 쓰지 않는다.
+ * signAllTransactions는 지금 쓰는 곳이 없어 만들지 않았다.
  */
 
 export const PHANTOM_UL_BASE = "https://phantom.com/ul/v1/";
@@ -21,7 +24,7 @@ export const PHANTOM_CLUSTER = "mainnet-beta";
 /** redirect_link에 붙이는 요청 ID 쿼리 이름(Phantom은 이 뒤에 응답 쿼리를 덧붙인다) */
 export const PHANTOM_REQUEST_PARAM = "phantom_req";
 
-export type PhantomMethod = "connect" | "signTransaction" | "disconnect";
+export type PhantomMethod = "connect" | "signTransaction" | "signMessage" | "disconnect";
 
 /** Phantom이 오류로 돌려보낸 경우 */
 export class PhantomError extends Error {
@@ -86,7 +89,7 @@ export function phantomConnectUrl(o: { dappPublicKey: Uint8Array; appUrl: string
 
 /** 암호화된 payload를 담은 요청 URL. 돌려준 nonce는 이 요청의 nonce(응답 nonce와 같으면 거부하려고 기록한다) */
 export function phantomEncryptedUrl(
-  method: "signTransaction" | "disconnect",
+  method: "signTransaction" | "signMessage" | "disconnect",
   o: { dappPublicKey: Uint8Array; sharedKey: Uint8Array; redirectLink: string; payload: Record<string, unknown> },
 ): { url: string; nonce: string } {
   const { nonce, payload } = encryptPhantomPayload(o.payload, o.sharedKey);
@@ -97,6 +100,11 @@ export function phantomEncryptedUrl(
 /** 서명 칸이 빈 트랜잭션을 Phantom signTransaction 요청으로 */
 export function phantomSignTransactionUrl(o: { dappPublicKey: Uint8Array; sharedKey: Uint8Array; session: string; redirectLink: string; transaction: Uint8Array }) {
   return phantomEncryptedUrl("signTransaction", { ...o, payload: { transaction: base58Encode(o.transaction), session: o.session } });
+}
+
+/** 금고가 만든 문자열(UTF-8)을 Phantom signMessage 요청으로(#152). 문자열 그대로 보이게 display=utf8 */
+export function phantomSignMessageUrl(o: { dappPublicKey: Uint8Array; sharedKey: Uint8Array; session: string; redirectLink: string; message: string }) {
+  return phantomEncryptedUrl("signMessage", { ...o, payload: { message: base58Encode(new TextEncoder().encode(o.message)), session: o.session, display: "utf8" } });
 }
 
 export function phantomDisconnectUrl(o: { dappPublicKey: Uint8Array; sharedKey: Uint8Array; session: string; redirectLink: string }) {
@@ -188,6 +196,21 @@ export function decodeSignTransactionResponse(params: PhantomRedirectParams, sha
   } catch {
     throw new Error(t("phx.dl.badTx"));
   }
+}
+
+/** signMessage 응답: 서명(base58, 64바이트). 검증 전이다 — 부르는 쪽이 금고가 만든 메시지와 계정 공개키로 검증한다 */
+export function decodeSignMessageResponse(params: PhantomRedirectParams, sharedKey: Uint8Array): string {
+  const p = encrypted(params);
+  const body = decryptPhantomPayload(p.data, p.nonce, sharedKey) as { signature?: unknown } | null;
+  if (!body || typeof body !== "object" || typeof body.signature !== "string" || body.signature.length > 100) throw new Error(t("phx.dl.noSig"));
+  let sig: Uint8Array;
+  try {
+    sig = base58Decode(body.signature);
+  } catch {
+    throw new Error(t("phx.dl.noSig"));
+  }
+  if (sig.length !== 64) throw new Error(t("phx.dl.noSig"));
+  return body.signature;
 }
 
 /** disconnect 응답: 값이 없으면 성공 */

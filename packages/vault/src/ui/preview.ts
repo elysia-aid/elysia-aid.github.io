@@ -339,13 +339,13 @@ export const SCREENS: Screen[] = [
     build: (now) => {
       const order = sampleOrder(now);
       const st = { ...sampleStatus(), exchange: "none", read_key_required: false, address_book: 0 } as OnboardingStatus;
-      const venues: VenueState = { phoenix: { kind: "enabled", keyMismatch: false }, pacificaReady: false };
+      const venues: VenueState = { phoenix: { kind: "enabled", keyMismatch: false }, pacifica: { kind: "closed", reasons: [], hasKey: false } };
       return [
         h("header", { class: "top" }, h("h1", {}, t("home.title")), h("button", { class: "link settings-link" }, t("home.settings"))),
         askClaudeCard(enabledVenues(venues)),
         inboxCard({ items: [{ kind: "approval", route: "#/preview/approve-order", label: `${ex()} · ${approvalSummary(order)}`, expires_at: order.expires_at }], failed: false, failedSources: [] }, noop),
         venuesCard(venues, noop, { kind: "ok", usdc: "48.20" }),
-        gapCardView({ kind: "soon" }, enabledVenues(venues), venues.pacificaReady, noop),
+        gapCardView({ kind: "soon" }, venues, noop),
         readinessView(st, previewApi, noop, noop, { compact: true, venue: "enabled" }),
         connectionRow(st.ai_clients, accountLine(st.account), connectedAiLine(st.ai_client_names, st.ai_clients)),
         buildFooter(),

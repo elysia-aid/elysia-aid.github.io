@@ -5,7 +5,10 @@ import { base64UrlToBytes } from "./bytes.js";
  * Nitro enclave와 호스트(부모 인스턴스) 사이 vsock 요청·응답 형식(이슈 #136, 자동 실행 E1).
  *
  * - 본문은 UTF-8 JSON이고 프레임(frame.ts)에 담아 보낸다. 호스트 중계는 본문을 바꾸지 않는다.
- * - E1이 받는 요청은 ping, boot_info, attest뿐이다. 위임장 봉인 열기·서명 요청(E2)은 signing_disabled로 거부한다.
+ * - E1 요청: ping, boot_info, attest. E2 요청(이슈 #154): open(봉인 묶음 열기), sign(구조화된 서명 요청), receipt(사용량 영수증),
+ *   revoke(철회). E2 요청의 안쪽 값(sealed·oracle·request·revoke)은 enclave 규칙(packages/enclave-rules)이 검사한다.
+ *   규칙이 거부하면 code "refused"와 규칙 코드(rule)를 돌려준다.
+ * - enclave는 요청자를 믿지 않는다: 누가 보냈든 봉인 묶음 안 위임장의 범위로만 판단한다(호출자 인증은 중계 쪽 보조, enclave-host).
  * - attest는 NSM 증명 문서를 돌려준다. 문서의 public_key는 이번 부팅 봉인 공개키(SEC1 비압축 65바이트),
  *   nonce·user_data는 요청 값 그대로다. 문서의 서명·인증서 사슬 검증은 금고(E4)가 한다.
  * - user_data는 호출자(호스트·BAS)가 정한 값이다. enclave의 주장이 아니므로 키 묶기 근거로 쓰지 않는다
@@ -15,8 +18,8 @@ import { base64UrlToBytes } from "./bytes.js";
 export const ENCLAVE_WIRE_VERSION = 1 as const;
 /** enclave가 vsock에서 듣는 포트 */
 export const ENCLAVE_VSOCK_PORT = 5000;
-/** 요청 프레임 상한(E2 봉인 묶음을 받을 때 다시 정한다) */
-export const ENCLAVE_MAX_REQUEST_BYTES = 64 * 1024;
+/** 요청 프레임 상한: 봉인 묶음(실행 목록 포함)과 Pyth 갱신(hex 128 KiB)을 받도록 1 MiB(이슈 #154) */
+export const ENCLAVE_MAX_REQUEST_BYTES = 1024 * 1024;
 /** 응답 프레임 상한(증명 문서 base64 포함) */
 export const ENCLAVE_MAX_RESPONSE_BYTES = 256 * 1024;
 
@@ -57,17 +60,32 @@ export const EnclaveAttestRequest = z.strictObject({
   nonce: hexBytes(ATTEST_NONCE_MIN_BYTES, ATTEST_NONCE_MAX_BYTES),
   user_data: hexBytes(0, ATTEST_USER_DATA_MAX_BYTES).optional(),
 });
-export const EnclaveRequest = z.discriminatedUnion("type", [EnclavePingRequest, EnclaveBootInfoRequest, EnclaveAttestRequest]);
+/**
+ * 봉인 묶음 열기: sealed = 봉인(금고가 이번 부팅 봉인 공개키에), oracle = 첫 다리 피드의 서명 가격.
+ * oracle이 없으면 겉모양 오류(bad_request)가 아니라 규칙이 oracle_invalid로 거부한다(가짜 enclave와 같은 답).
+ */
+export const EnclaveOpenRequest = z.strictObject({ ...base, type: z.literal("open"), sealed: z.unknown(), oracle: z.unknown().optional() });
+/** 서명: request = 구조화된 서명 요청(endpoint·run_id·venue·market·값·oracle). 문자열을 그대로 서명하지 않는다(규칙 3) */
+export const EnclaveSignRequest = z.strictObject({ ...base, type: z.literal("sign"), request: z.unknown() });
+export const EnclaveReceiptRequest = z.strictObject({ ...base, type: z.literal("receipt"), run_id: z.string().min(1).max(80) });
+/** 철회: revoke = EnclaveRevokeRequest(revoke.ts) */
+export const EnclaveRevokeWireRequest = z.strictObject({ ...base, type: z.literal("revoke"), revoke: z.unknown() });
+
+export const EnclaveRequest = z.discriminatedUnion("type", [
+  EnclavePingRequest,
+  EnclaveBootInfoRequest,
+  EnclaveAttestRequest,
+  EnclaveOpenRequest,
+  EnclaveSignRequest,
+  EnclaveReceiptRequest,
+  EnclaveRevokeWireRequest,
+]);
 export type EnclaveRequest = z.infer<typeof EnclaveRequest>;
 
-/** E1이 처리하는 요청 종류 */
-export const ENCLAVE_E1_REQUEST_TYPES = ["ping", "boot_info", "attest"] as const;
-
-/**
- * 위임장 봉인 열기·서명 요청 종류(BAS EnclaveClient의 open·signEntry·signExit·signStop·signCancel에 맞춘 이름).
- * E1 enclave는 이 요청을 형식 검사 전에 signing_disabled로 거부한다. 형식은 E2에서 정한다
- */
-export const ENCLAVE_SIGNING_REQUEST_TYPES = ["open", "sign_entry", "sign_exit", "sign_stop", "sign_cancel"] as const;
+/** enclave가 처리하는 요청 종류(E1 + E2). 그 밖은 unsupported */
+export const ENCLAVE_REQUEST_TYPES = ["ping", "boot_info", "attest", "open", "sign", "receipt", "revoke"] as const;
+/** 위임장·서명 규칙으로 처리하는 요청 종류(E2) */
+export const ENCLAVE_RULE_REQUEST_TYPES = ["open", "sign", "receipt", "revoke"] as const;
 
 export const ENCLAVE_BOOT_FORMAT = "elysia-aid.enclave-boot";
 
@@ -76,8 +94,10 @@ export const EnclaveBootInfo = z.strictObject({
   version: z.literal(1),
   /** 이번 부팅 ID(16바이트 hex). 재부팅하면 바뀐다 */
   boot_id: z.string().regex(/^[0-9a-f]{32}$/),
-  /** E1 골격은 서명하지 않는다(E2에서 바뀐다) */
-  signing: z.literal("disabled"),
+  /** E1 골격은 "disabled", E2부터 "enabled"(위임장 범위 안에서만 서명) */
+  signing: z.enum(["disabled", "enabled"]),
+  /** 규칙 모드(E2). 지금은 개발·테스트 모드뿐이다(규칙 11) */
+  mode: z.literal("test").optional(),
   /** 봉인 공개키(ECDH P-256). 증명 문서 public_key는 이 키의 SEC1 비압축 값이다 */
   seal_public_key: EnclavePublicJwk,
   /** 서명 공개키(ECDSA P-256, 사용량 영수증용). E1에서는 증명 문서에 묶지 않는다(E4에서 정한다) */
@@ -94,8 +114,10 @@ export const ENCLAVE_ERROR_CODES = [
   "bad_request",
   /** 모르는 요청 종류 */
   "unsupported",
-  /** 서명·봉인 요청(E2 전까지 거부) */
+  /** 서명·봉인 요청(E1 빌드의 거부. E2 빌드는 쓰지 않는다) */
   "signing_disabled",
+  /** 위임장·서명 규칙의 거부(rule에 규칙 코드) */
+  "refused",
   /** NSM 호출 실패 */
   "nsm_failed",
   "internal",
@@ -118,6 +140,13 @@ export const EnclaveAttestResponse = z.strictObject({
     .max(Math.ceil(ATTESTATION_DOCUMENT_MAX_BYTES / 3) * 4)
     .regex(/^[A-Za-z0-9+/]+={0,2}$/),
 });
+/** E2 규칙 요청의 성공 응답. result는 규칙 결과(open: 실행 요약, sign: 서명 메시지·영수증, receipt: 서명 영수증, revoke: 서명 확인 응답) */
+export const EnclaveRuleResponse = z.strictObject({
+  ...ok,
+  type: z.enum(["open", "sign", "receipt", "revoke"]),
+  result: z.record(z.string(), z.unknown()),
+});
+const RuleCode = z.string().regex(/^[a-z0-9_]{1,64}$/);
 export const EnclaveErrorResponse = z.strictObject({
   v: z.literal(ENCLAVE_WIRE_VERSION),
   /** 요청 ID를 읽지 못했으면 null */
@@ -125,8 +154,15 @@ export const EnclaveErrorResponse = z.strictObject({
   ok: z.literal(false),
   code: EnclaveErrorCode,
   detail: z.string().max(200),
+  /** code가 refused일 때: 규칙 거부 코드 */
+  rule: RuleCode.optional(),
+  /** code가 refused이고 위임장 검사에서 거부됐을 때: 위임장 검사 사유들 */
+  reasons: z
+    .array(z.strictObject({ code: RuleCode, detail: z.string().max(200) }))
+    .max(32)
+    .optional(),
 });
-export const EnclaveResponse = z.union([EnclavePingResponse, EnclaveBootInfoResponse, EnclaveAttestResponse, EnclaveErrorResponse]);
+export const EnclaveResponse = z.union([EnclavePingResponse, EnclaveBootInfoResponse, EnclaveAttestResponse, EnclaveRuleResponse, EnclaveErrorResponse]);
 export type EnclaveResponse = z.infer<typeof EnclaveResponse>;
 
 /** 증명 문서 public_key에 넣는 봉인 공개키 바이트: SEC1 비압축(0x04 || x || y, 65바이트) */

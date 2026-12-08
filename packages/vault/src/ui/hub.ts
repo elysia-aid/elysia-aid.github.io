@@ -1,8 +1,8 @@
-import type { PhoenixInfoResponse } from "@elysia-aid/shared";
+import type { PacificaInfoResponse, PacificaLink, PhoenixInfoResponse } from "@elysia-aid/shared";
 import { h, copyButton } from "../dom.js";
 import type { PhoenixApi } from "../phoenix/api.js";
 import { phantomStatus, type PhantomStore } from "../phoenix/phantom-flow.js";
-import type { StoredPhoenixDelegateKey } from "../store.js";
+import type { StoredPacificaMainnetKey, StoredPhoenixDelegateKey } from "../store.js";
 import { replacedCard } from "./guide.js";
 import { pendingButton, pendingProblem, pendingReplaced, type CollectedPending } from "./pending.js";
 import { t, type MsgKey } from "../i18n/index.js";
@@ -13,13 +13,47 @@ import { t, type MsgKey } from "../i18n/index.js";
  *
  * - Ask Claude(F): 거래소 상태에 따른 예시 문장, 시작 문장(피드백 13)과 복사, 프로젝트 지침 안내, "go" 안내.
  * - 통합 승인함: 일반 승인·Phoenix 주문·한도 공유를 한 목록으로(ui/pending.ts collectPending). "All requests >"는 #/requests.
- * - 거래소 목록: Phoenix(상태·잔고, 입구는 여기), Pacifica(준비 중). 켜짐 = 서버의 위임 기록(link)이 있음(사용자 결정 2026-12-08 3번).
- * - Gap Arbitrage(I-2): 실제 가격 출처는 후속 이슈다(사용자 결정 2026-12-08 1번). Pacifica가 준비 중인 동안은 "준비 중"으로 보인다.
+ * - 거래소 목록: Phoenix(상태·잔고, 입구는 여기), Pacifica(#152: 서버 info로 열림·닫힘, 닫히면 "준비 중"과 닫힌 이유).
+ *   Phoenix 켜짐 = 서버의 위임 기록(link)이 있음(사용자 결정 2026-12-08 3번). Pacifica 켜짐 = 등록 확인까지 끝남.
+ * - Gap Arbitrage(I-2): 실제 가격 출처는 후속 이슈다(사용자 결정 2026-12-08 1번). 출처가 없거나 Pacifica가 닫혀 있으면 "준비 중"으로 보인다.
  *   버튼은 켠 거래소 수(0·1·2)로 정한다. 표시만 하고 주문·서명을 하지 않는다. "정보 제공용"을 늘 표시한다.
  */
 
-/** Pacifica 준비 여부. 준비되면 거래소 목록·갭 카드가 함께 바뀐다(지금은 준비 중, 사용자 결정 2026-12-08) */
-export const PACIFICA_READY = false;
+/**
+ * Pacifica 상태(#152 할 일 6). 서버 GET /vault/pacifica/info로 정한다: 닫혀 있으면 closed(닫힌 이유를 보인다),
+ * 열려 있으면 이 금고의 agent 키가 등록되고 등록 확인까지 끝났을 때만 enabled(Phoenix의 "위임 기록 있음"에 해당, 운영 세션 지시 2026-12-08).
+ * 등록만 되고 확인 전이면 registered. closed의 hasKey: 이 기기에 agent 키가 있는지(있으면 해지하러 갈 수 있어야 한다, #160 결정).
+ */
+export type PacificaVenue =
+  | { kind: "closed"; reasons: string[]; hasKey: boolean }
+  | { kind: "unknown" }
+  | { kind: "off" }
+  | { kind: "registered" }
+  | { kind: "enabled" };
+
+export type PacificaBound = "none" | "other" | "unchecked" | "refused" | "bound";
+
+/**
+ * 서버 등록 기록(link)이 이 금고의 agent 키이고 등록 확인(없는 주문 취소)이 끝났는지. 허용 목록으로 본다:
+ * 서명 오류가 아닌 거부(other_refused·permission_refused)일 때만 "bound". 인증 오류·응답 없음·받아들여짐(없는 주문 취소가
+ * 받아들여진 예상 밖 응답)은 등록됐다고 보지 않는다. 등록 확인 코드 표(PACIFICA_AGENT_PROBE_TABLE)는 실측 뒤 사람이 채우므로
+ * 지금은 코드까지 맞추지 않는다(화면 문구도 "코드 미확정"이라고 말한다. 자동 실행 판정 judgeAgentProbe는 따로 막힘).
+ * 표시와 주문 화면의 I-3 분기에만 쓴다(서명·재검증은 이 값을 쓰지 않는다).
+ */
+export function pacificaBoundOf(link: PacificaLink | null, key: Pick<StoredPacificaMainnetKey, "publicKey" | "account"> | null): PacificaBound {
+  if (!link) return "none";
+  if (!key || link.agent_wallet !== key.publicKey || link.account !== key.account) return "other";
+  if (!link.probe) return "unchecked";
+  return link.probe.agent_bound === "other_refused" || link.probe.agent_bound === "permission_refused" ? "bound" : "refused";
+}
+
+export function pacificaVenueOf(info: PacificaInfoResponse | null, key: StoredPacificaMainnetKey | null): PacificaVenue {
+  if (!info) return { kind: "unknown" };
+  if (!info.enabled) return { kind: "closed", reasons: info.reasons, hasKey: !!key };
+  const b = pacificaBoundOf(info.link, key);
+  if (b === "bound") return { kind: "enabled" };
+  return b === "none" ? { kind: "off" } : { kind: "registered" };
+}
 
 export type BalanceState = { kind: "loading" } | { kind: "none" } | { kind: "failed" } | { kind: "ok"; usdc: string };
 
@@ -33,17 +67,21 @@ export type PhoenixVenue =
 
 export interface VenueState {
   phoenix: PhoenixVenue;
-  /** Pacifica 준비 여부(PACIFICA_READY). 준비 중이면 켤 수 없다 */
-  pacificaReady: boolean;
+  pacifica: PacificaVenue;
+}
+
+/** Pacifica를 이 서버에서 켤 수 있는지(열림 여부를 모르면 화면에서 다시 확인하게 연다) */
+export function pacificaOpen(v: VenueState): boolean {
+  return v.pacifica.kind !== "closed";
 }
 
 /**
- * 켠 거래소 수(예시 문장·갭 버튼이 쓴다). Pacifica는 준비 중이라 지금은 Phoenix만 센다.
+ * 켠 거래소 수(예시 문장·갭 버튼이 쓴다). Pacifica는 등록 확인까지 끝났을 때만 센다.
  * 위임 기록(link)이 있으면 켜짐으로 센다(사용자 결정 2026-12-08 3번). 이 폰의 위임 키가 달라도(keyMismatch) 센다:
  * 표시용이고, 주문 승인·서명 경로는 이 값을 쓰지 않는다. 어긋남은 거래소 목록의 상태 문구와 할 일("확인 필요")이 알린다.
  */
 export function enabledVenues(v: VenueState): number {
-  return v.phoenix.kind === "enabled" ? 1 : 0;
+  return (v.phoenix.kind === "enabled" ? 1 : 0) + (v.pacifica.kind === "enabled" ? 1 : 0);
 }
 
 /**
@@ -57,17 +95,24 @@ export function phoenixVenueOf(info: PhoenixInfoResponse | null, key: StoredPhoe
   return walletConnected ? { kind: "wallet" } : { kind: "off" };
 }
 
-/** 서버·저장소에서 거래소 상태를 읽는다. 실패하면 unknown(홈을 막지 않는다) */
-export async function loadVenueState(api: Pick<PhoenixApi, "info">, store: PhantomStore, loadKey: () => Promise<StoredPhoenixDelegateKey | null>, now: () => number = Date.now): Promise<VenueState> {
-  let info: PhoenixInfoResponse | null = null;
-  try {
-    info = await api.info();
-  } catch {
-    info = null;
-  }
+export interface PacificaVenueSource {
+  info: () => Promise<PacificaInfoResponse>;
+  loadKey: () => Promise<StoredPacificaMainnetKey | null>;
+}
+
+/** 서버·저장소에서 거래소 상태를 읽는다. 실패하면 unknown(홈을 막지 않는다). Pacifica 출처가 없으면 unknown */
+export async function loadVenueState(
+  api: Pick<PhoenixApi, "info">,
+  store: PhantomStore,
+  loadKey: () => Promise<StoredPhoenixDelegateKey | null>,
+  now: () => number = Date.now,
+  pacifica: PacificaVenueSource | null = null,
+): Promise<VenueState> {
+  const [info, pInfo] = await Promise.all([api.info().catch(() => null), pacifica ? pacifica.info().catch(() => null) : Promise.resolve(null)]);
   const session = await store.loadSession().catch(() => null);
   const key = await loadKey().catch(() => null);
-  return { phoenix: phoenixVenueOf(info, key, phantomStatus(session, now()).state === "connected"), pacificaReady: PACIFICA_READY };
+  const pKey = pacifica ? await pacifica.loadKey().catch(() => null) : null;
+  return { phoenix: phoenixVenueOf(info, key, phantomStatus(session, now()).state === "connected"), pacifica: pacificaVenueOf(pInfo, pKey) };
 }
 
 // ---- Ask Claude (F) ----
@@ -150,6 +195,40 @@ const PHOENIX_STATUS: Record<PhoenixVenue["kind"], MsgKey> = {
   enabled: "hub.venues.enabled",
 };
 
+const PACIFICA_STATUS: Record<PacificaVenue["kind"], MsgKey> = {
+  closed: "hub.venues.pacClosed",
+  unknown: "hub.venues.unknown",
+  off: "hub.venues.off",
+  registered: "hub.venues.pacRegistered",
+  enabled: "hub.venues.pacEnabled",
+};
+
+/**
+ * Pacifica 줄(#152): 닫혀 있으면 "준비 중" 배지와 닫힌 이유(서버 문구, 번역하지 않음).
+ * 닫혀 있어도 이 기기에 agent 키가 있으면 "키 해지" 버튼으로 Pacifica 화면에 보낸다(화면 안에서는 해지만 켜짐, #160 결정 "스위치가 꺼져도 해지 가능").
+ * 키가 없으면 버튼을 막는다. 열려 있으면 Pacifica 화면(#/pacifica)으로 간다. 켜짐 = 등록 확인까지 끝남
+ */
+function pacificaItem(p: PacificaVenue, go: (r: string) => void): HTMLElement {
+  const closed = p.kind === "closed";
+  const revokeOnly = p.kind === "closed" && p.hasKey;
+  return h(
+    "li",
+    { id: "venue-pacifica-item", "data-state": p.kind },
+    h("div", { class: "body" },
+      h("div", { class: "name" }, "Pacifica ", h("span", { class: "muted small" }, t("hub.venues.pacificaSub"))),
+      closed
+        ? h("div", { class: "small" }, h("span", { class: "badge", id: "venue-pacifica-soon" }, t("hub.venues.soon")))
+        : h("div", { class: "small", id: "venue-pacifica-status" }, t(PACIFICA_STATUS[p.kind])),
+      closed && p.reasons.length > 0 && h("ul", { class: "muted small", id: "venue-pacifica-reasons" }, ...p.reasons.map((r) => h("li", {}, r)))),
+    h("button", {
+      class: p.kind === "enabled" ? "secondary small-btn" : "small-btn",
+      id: "venue-pacifica",
+      disabled: closed && !revokeOnly,
+      onclick: () => go("#/pacifica"),
+    }, revokeOnly ? t("hub.venues.pacRevoke") : p.kind === "enabled" || p.kind === "unknown" ? t("hub.venues.open") : t("hub.venues.enable")),
+  );
+}
+
 /** 거래소 목록. Phoenix 화면으로 가는 입구는 여기다(설정이 아니라). balance는 켜졌을 때만 보인다 */
 export function venuesCard(v: VenueState, go: (r: string) => void, balance: BalanceState = { kind: "loading" }): HTMLElement {
   const p = v.phoenix;
@@ -175,12 +254,7 @@ export function venuesCard(v: VenueState, go: (r: string) => void, balance: Bala
           p.kind === "enabled" && p.keyMismatch && h("div", { class: "warn small", id: "venue-phoenix-mismatch" }, t("hub.venues.keyMismatch"))),
         phoenixBtn,
       ),
-      h(
-        "li",
-        { id: "venue-pacifica", "data-state": v.pacificaReady ? "off" : "soon" },
-        h("div", { class: "body" }, h("div", { class: "name" }, "Pacifica"), h("div", { class: "small" }, h("span", { class: "badge", id: "venue-pacifica-soon" }, t("hub.venues.soon")))),
-        h("button", { class: "small-btn", disabled: true }, t("hub.venues.enable")),
-      ),
+      pacificaItem(v.pacifica, go),
     ),
     h("p", { class: "muted small" }, t("hub.venues.laterNote")),
   );
@@ -248,44 +322,51 @@ function gapBody(s: GapState): HTMLElement {
   return box;
 }
 
-/** 켠 거래소 수에 따른 버튼: 0곳 "Enable both venues"(지금은 Phoenix만), 1곳 "Enable Pacifica to try it"(준비 중이면 비활성), 2곳 "Try it in Claude" */
-function gapAction(enabled: number, pacificaReady: boolean, go: (r: string) => void, phoenixOpen: boolean): HTMLElement {
+/**
+ * 켠 거래소 수에 따른 버튼: 0곳 "Enable both venues"(Phoenix부터), 1곳 켜지 않은 쪽 켜기(그 서버에서 닫혀 있으면 비활성), 2곳 "Try it in Claude".
+ * 1곳일 때 Phoenix만 켜졌으면 Pacifica 화면으로, Pacifica만 켜졌으면 Phoenix 화면으로 간다(#152)
+ */
+function gapAction(v: VenueState, go: (r: string) => void): HTMLElement {
+  const enabled = enabledVenues(v);
+  const phoenixOpen = v.phoenix.kind !== "closed";
+  const pacOpen = pacificaOpen(v);
   if (enabled >= 2) return h("div", { id: "gap-action", "data-venues": "2" }, copyButton(t("hub.ask.ex.arb"), t("hub.gap.try"), ""));
-  // Pacifica 켜기 화면은 아직 없다(준비 중). 준비되면 후속 이슈가 이 버튼의 갈 곳을 정한다(지금은 늘 비활성)
-  if (enabled === 1)
-    return h("div", { id: "gap-action", "data-venues": "1" }, h("button", { class: "secondary", disabled: true, "data-ready": String(pacificaReady) }, t("hub.gap.enablePacifica")));
+  if (enabled === 1) {
+    const needPacifica = v.pacifica.kind !== "enabled";
+    const open = needPacifica ? pacOpen : phoenixOpen;
+    return h("div", { id: "gap-action", "data-venues": "1" },
+      h("button", { class: "secondary", disabled: !open, "data-ready": String(open), onclick: () => go(needPacifica ? "#/pacifica" : "#/phoenix") }, needPacifica ? t("hub.gap.enablePacifica") : t("hub.gap.enablePhoenix")));
+  }
   return h(
     "div",
     { id: "gap-action", "data-venues": "0" },
-    // 이 서버에서 Phoenix가 닫혀 있으면 켤 수 없는 곳으로 보내지 않는다(리뷰 2회차)
-    h("button", { class: "secondary", disabled: !phoenixOpen, onclick: () => go("#/phoenix") }, t("hub.gap.enableBoth")),
-    !pacificaReady && h("p", { class: "muted small" }, t("hub.gap.enableBothNote")),
+    // 이 서버에서 Phoenix가 닫혀 있으면 켤 수 없는 곳으로 보내지 않는다(리뷰 2회차). Phoenix가 닫혀 있고 Pacifica가 열려 있으면 Pacifica부터
+    h("button", { class: "secondary", disabled: !phoenixOpen && !pacOpen, onclick: () => go(phoenixOpen ? "#/phoenix" : "#/pacifica") }, t("hub.gap.enableBoth")),
+    !pacOpen && h("p", { class: "muted small" }, t("hub.gap.enableBothNote")),
   );
 }
 
-export function gapCardView(s: GapState, enabled: number, pacificaReady: boolean, go: (r: string) => void, phoenixOpen = true): HTMLElement {
+export function gapCardView(s: GapState, v: VenueState, go: (r: string) => void): HTMLElement {
   return h(
     "section",
     { class: "card", id: "gap-card" },
     h("h2", {}, t("hub.gap.title"), " ", h("span", { class: "muted small" }, "SOL-PERP")),
     gapBody(s),
-    gapAction(enabled, pacificaReady, go, phoenixOpen),
+    gapAction(v, go),
     h("p", { class: "muted small", id: "gap-info" }, t("hub.gap.info")),
   );
 }
 
 /**
- * 갭 카드. Pacifica가 준비 중이거나 가격 출처가 없으면 "준비 중"(실패 문구로 보이지 않게, 사용자 결정 2026-12-08 1번).
+ * 갭 카드. Pacifica가 이 서버에서 닫혀 있거나 가격 출처가 없으면 "준비 중"(실패 문구로 보이지 않게, 사용자 결정 2026-12-08 1번).
  * 출처가 있으면 불러오는 중으로 그린 뒤 결과로 바꾼다. 돌려주는 promise는 다 그렸을 때 끝난다(시험용).
  */
 export function gapCard(source: GapSource | null, v: VenueState, go: (r: string) => void): { el: HTMLElement; done: Promise<GapState> } {
-  const enabled = enabledVenues(v);
-  const phoenixOpen = v.phoenix.kind !== "closed";
-  if (!v.pacificaReady || !source) {
+  if (!pacificaOpen(v) || !source) {
     const s: GapState = { kind: "soon" };
-    return { el: gapCardView(s, enabled, v.pacificaReady, go, phoenixOpen), done: Promise.resolve(s) };
+    return { el: gapCardView(s, v, go), done: Promise.resolve(s) };
   }
-  const el = gapCardView({ kind: "loading" }, enabled, v.pacificaReady, go, phoenixOpen);
+  const el = gapCardView({ kind: "loading" }, v, go);
   const done = source()
     .then((q) => gapStateOf(q))
     .catch((): GapState => ({ kind: "failed" }))

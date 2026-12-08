@@ -15,7 +15,8 @@
     "./enclave": {
       "types": "./dist/enclave/index.d.ts",
       "default": "./dist/enclave/index.js"
-    }
+    },
+    "./enclave-allowlist.json": "./enclave-allowlist.json"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
