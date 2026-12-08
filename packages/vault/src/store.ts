@@ -391,6 +391,11 @@ export interface PhantomPendingRequest {
   created_at: string;
   expires_at: string;
   purpose: PhantomPendingPurpose;
+  /**
+   * 마무리 뒤 "돌아가기"가 갈 금고 경로(#144: 주문 화면에서 Phoenix를 켜러 갔으면 같은 주문으로). 화면 이동에만 쓰고 서명·검사에는 쓰지 않는다.
+   * 읽는 쪽이 모양(#/phoenix/<승인 ID>)을 다시 확인한다
+   */
+  return_to?: string;
   /** 받았지만 아직 쓰지 않은 응답(검사 전, 암호문). 사용자 결정 (다): 검사에서 떨어진 응답은 버리고 요청은 남긴다 */
   candidates?: unknown[];
 }

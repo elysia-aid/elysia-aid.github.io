@@ -9,6 +9,7 @@ import {
   discardPhantomRequest,
   finishPhantomReturn,
   idbPhantomStore,
+  orderReturnRoute,
   sweepPhantomPending,
   takeRelayedResponse,
   type PhantomArrival,
@@ -20,6 +21,7 @@ import { reviewOrder, type OrderReview } from "../phoenix/flow.js";
 import { phoenixKeyBinding } from "../phoenix/sealed-key.js";
 import { depositPhantomResponse, type PhantomRelayApi } from "../solana/phantom-relay-api.js";
 import { loadPhoenixDelegateKey, loadPhoenixLedger } from "../store.js";
+import { orderDoneView, orderSummaryView, phantomStepsView, tickOrder } from "./phoenix-order.js";
 import { t, fmtTime } from "../i18n/index.js";
 
 /**
@@ -30,13 +32,13 @@ import { t, fmtTime } from "../i18n/index.js";
  * - shareDirectResponse(#119): 같은 저장소로 돌아온 응답도 중계에 맡긴다(Android에서 Chrome 탭으로 돌아와도 설치 앱이 받게).
  */
 
-/** 마무리 화면의 주문 내용(실제 모드 표시 + 금고가 params에서 만든 값). 검토할 수 없으면 그렇다고만 보인다(마무리에서 다시 검사해 막는다) */
-function orderLines(rev: OrderReview | null): HTMLElement[] {
+/**
+ * 마무리 화면의 주문 내용(실제 모드 표시 + 금고가 params에서 만든 값, 12와 같은 조각)과 Phantom 2단계 중 2단계(#144).
+ * 검토할 수 없으면 그렇다고만 보인다(마무리에서 다시 검사해 막는다)
+ */
+function orderLines(rev: OrderReview | null, now: number): HTMLElement[] {
   if (!rev) return [h("p", { class: "bad small", id: "phantom-order-summary" }, t("phx.ret.orderUnreadable"))];
-  return [
-    h("p", { class: "warn" }, t("phx.realModeBadge")),
-    h("dl", { class: "kv", id: "phantom-order-summary" }, ...rev.lines.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
-  ];
+  return [orderSummaryView(rev, now, "phantom-order-summary"), phantomStepsView(2)];
 }
 
 /**
@@ -135,14 +137,9 @@ function describe(r: PhantomReturnResult): HTMLElement[] {
         ...(s.tx_signature ? [h("p", { class: "mono small" }, t("phx.common.tx", { sig: s.tx_signature }))] : []),
       ];
     }
-    case "phoenix-order": {
-      const s = r.result.send;
-      return [
-        h("p", { class: s.status === "sent" ? "ok" : "bad" }, s.status === "sent" ? t("phx.ret.orderSent") : t("phx.common.sendFailed", { detail: s.detail ?? s.status })),
-        ...(s.tx_signature ? [h("p", { class: "mono small" }, t("phx.common.tx", { sig: s.tx_signature }))] : []),
-        h("p", { class: "muted small" }, t("phx.common.slots", { slot: r.result.slot, last: r.result.lastValidSlot })),
-      ];
-    }
+    case "phoenix-order":
+      // 완료 화면 조각(#144): 결과·거래 서명·Solscan 링크
+      return [orderDoneView(r.result.send, { slot: r.result.slot, last: r.result.lastValidSlot })];
   }
 }
 
@@ -195,14 +192,19 @@ export async function renderPhantomReturn(
   let finished = false;
   let running = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  /** 주문의 남은 시간이 다 됨(리뷰 1회차): 마무리 버튼을 막는다. 버리기(하루 사용량 돌려받기)는 그대로 둔다 */
+  let expired = false;
   const pollMs = opts.pollMs ?? PHANTOM_POLL_MS;
   const isOrder = pending?.purpose.kind === "phoenix-order";
   // 금고 생체 인증은 주문의 위임 키를 풀 때만 한다(#123). 연결·위임 설정/해지·해제는 응답 검사만 하고 마무리한다
   const finishLabel = isOrder ? t("phx.ret.finishOrder") : t("phx.ret.finish");
   const finishButton = h("button", { id: "phantom-finish", onclick: () => void finishOnce() }, finishLabel) as HTMLButtonElement;
   const discardButton = h("button", { class: "secondary", id: "phantom-discard", onclick: () => void discard() }, pending?.purpose.kind === "phoenix-order" ? t("phx.ret.discardOrder") : t("phx.ret.discard")) as HTMLButtonElement;
-  const backRoute = opts.backRoute ?? "#/phoenix";
-  const backButton = () => h("button", { id: "phantom-back", onclick: () => go(backRoute) }, backRoute === "#/signup" ? t("phx.ret.backSignup") : t("phx.ret.back"));
+  // 주문 화면에서 Phoenix를 켜러(위임·연결) 갔으면 같은 주문으로 돌아간다(#144, I-3). 모양이 맞는 주문 경로만 받는다
+  const orderRoute = orderReturnRoute(pending?.return_to);
+  const backRoute = orderRoute ?? opts.backRoute ?? "#/phoenix";
+  const backButton = () =>
+    h("button", { id: "phantom-back", onclick: () => go(backRoute) }, orderRoute ? t("ord.ret.backToOrder") : backRoute === "#/signup" ? t("phx.ret.backSignup") : t("phx.ret.back"));
 
   /** 이 화면이 아직 보이고 끝나지 않았는지(다른 화면으로 가면 root의 내용이 바뀌어 자동 확인이 멈춘다) */
   const alive = () => !finished && root.contains(body);
@@ -261,7 +263,7 @@ export async function renderPhantomReturn(
 
   /** 실행 중에는 다시 누를 수 없다(버튼도 막는다). 끝나지 않았으면(요청이 남음) 자동 확인을 다시 시작한다 */
   const finishOnce = async () => {
-    if (running || finished) return;
+    if (running || finished || expired) return;
     running = true;
     stopPolling();
     finishButton.disabled = true;
@@ -270,7 +272,7 @@ export async function renderPhantomReturn(
       await finish();
     } finally {
       running = false;
-      finishButton.disabled = finished;
+      finishButton.disabled = finished || expired;
       discardButton.disabled = finished;
       if (!finished) {
         wait.textContent = "";
@@ -354,7 +356,7 @@ export async function renderPhantomReturn(
     // 주문이면 지문을 대기 전에 무엇을 보내는지 보여 준다(#123 리뷰: 이 화면의 지문이 주문의 유일한 금고 인증이다).
     // 값은 기다리는 요청에 저장한 승인 요청(params)에서 금고가 직접 만든다(서버 문자열을 쓰지 않는다)
     const orderSummary = isOrder && pending.purpose.kind === "phoenix-order"
-      ? orderLines(reviewOrder(pending.purpose.approval, await loadPhoenixDelegateKey().catch(() => null), table, await loadPhoenixLedger().catch(() => []), now()))
+      ? orderLines(reviewOrder(pending.purpose.approval, await loadPhoenixDelegateKey().catch(() => null), table, await loadPhoenixLedger().catch(() => []), now()), now())
       : [];
     body.replaceChildren(
       h("p", {}, t("phx.ret.finishing", { what })),
@@ -372,6 +374,23 @@ export async function renderPhantomReturn(
   }
   mount(root, h("header", { class: "top" }, h("h1", {}, t("phx.ret.title"))), h("section", { class: "card" }, body), out);
   if (!pending) return;
+  // 주문 요약의 남은 시간 칩을 12와 같이 1초마다 고치고, 다 되면 마무리를 막는다(리뷰 1회차). 마무리 단계의 만료 재검사는 그대로다
+  const summaryBox = isOrder ? body.querySelector<HTMLElement>(".order-summary[data-expires]") : null;
+  if (summaryBox) {
+    // 돌려주는 값: 타이머를 멈출지(마무리가 끝났거나 만료됨)
+    const onTick = () => {
+      if (finished) return true;
+      if (!tickOrder(summaryBox, now())) return false;
+      expired = true;
+      finishButton.disabled = true;
+      return true;
+    };
+    if (!onTick()) {
+      const iv = setInterval(() => {
+        if (!root.contains(summaryBox) || onTick()) clearInterval(iv);
+      }, 1000);
+    }
+  }
   // 바로 돌아온 응답이 있으면 곧바로 마무리를 안내하고, 아니면 자동 확인을 시작한다(앞서 받아 둔 쓸 만한 후보가 있으면 첫 확인에서 "도착")
   if (incoming) showArrived();
   else await poll();

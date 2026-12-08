@@ -282,6 +282,8 @@ export interface OrderReview {
   /** 화면 표시(금고가 params에서 직접 만든 값) */
   lines: [string, string][];
   notionalMicro: bigint;
+  /** 화면 큰 숫자용 명목가(수량×지정가, 마이크로 USDC). 계산할 수 없으면 0. 표시만 하고 상한 검사에는 notionalMicro를 쓴다(#144) */
+  displayNotionalMicro: bigint;
   /** 서명할 수 없는 이유(있으면 승인 버튼을 막는다) */
   problems: string[];
 }
@@ -357,7 +359,7 @@ export function reviewOrder(raw: unknown, key: StoredPhoenixDelegateKey | null, 
   ];
   // intent_text는 AI가 서버를 거쳐 전달한 원문이다(번역하지 않는다)
   if (a.intent_text) lines.push([t("phx.review.intent"), a.intent_text]);
-  return { approval: a, lines, notionalMicro, problems };
+  return { approval: a, lines, notionalMicro, displayNotionalMicro: displayNotional, problems };
 }
 
 export interface ApproveDeps {

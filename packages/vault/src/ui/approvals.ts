@@ -11,6 +11,9 @@ import { activeSession, fmtSession, lockSession, sessionCovers, sessionMinutes, 
 import { approvalSummary, fmtCoin, fmtQuote, splitMarket, upbitLimitNote, upbitSummary } from "../upbit-format.js";
 import { replacedCard } from "./guide.js";
 import { fmtTime, t } from "../i18n/index.js";
+import { connectedWalletNote, isConnectedWallet } from "./phoenix-order.js";
+import { idbPhantomStore, phantomStatus, type PhantomStore } from "../phoenix/phantom-flow.js";
+import { loadPhoenixDelegateKey } from "../store.js";
 
 // 데모 입력 기본값(값이라 번역하지 않는다: 라벨은 데모 주소록 항목과 같아야 한다)
 export const DEMO_DEFAULT = { to_label: "내 메타마스크", netWork: "ETH", address: "0x000000000000000000000000000000000000dEaD" };
@@ -136,6 +139,31 @@ function demoUpbitCard(api: DemoVaultApi, refresh: () => void): HTMLElement {
   );
 }
 
+/**
+ * 이 금고에 연결한 지갑 주소. 표시용(#144): 출금 참고 카드의 "Your connected wallet".
+ * - 만료된 Phantom 세션은 넣지 않는다(리뷰 1회차, phantomStatus와 같은 기준).
+ * - Phantom connect 응답은 소유 증명이 아니고 중계로도 돌아온다(리뷰 2회차). 그래서 세션 주소가
+ *   **사용자가 위임 키를 만들 때 직접 확인한 메인 지갑(key.authority)**과 같을 때만 연결 지갑으로 본다.
+ *   위임 키가 없으면 아무것도 표시하지 않는다(경고가 그대로 남는다).
+ */
+export async function connectedWalletAddresses(
+  store: Pick<PhantomStore, "loadSession"> = idbPhantomStore(),
+  now: number = Date.now(),
+  loadKey: () => Promise<{ authority: string } | null> = loadPhoenixDelegateKey,
+): Promise<string[]> {
+  const s = await store.loadSession().catch(() => null);
+  const st = phantomStatus(s, now);
+  if (st.state !== "connected") return [];
+  const key = await loadKey().catch(() => null);
+  return key && key.authority === st.address ? [st.address] : [];
+}
+
+/** 출금 요청의 주소·네트워크(params) */
+function withdrawTarget(req: ExchangeApprovalRequest): { address: string; network: string } | null {
+  if (req.kind !== "withdraw") return null;
+  return req.exchange === "upbit" ? { address: req.params.address, network: req.params.net_type } : { address: req.params.address, network: req.params.netWork };
+}
+
 /** 업비트 승인 내용. 모든 값은 params에서 직접 표시한다(규칙 3) */
 function upbitParams(req: UpbitApprovalRequest, timer: HTMLElement, U: string): (HTMLElement | false)[] {
   if (req.kind === "withdraw") {
@@ -227,12 +255,17 @@ export function approvalParamsView(req: ExchangeApprovalRequest, timer: HTMLElem
 }
 
 /** 참고 카드(서버 제공, 서명에 쓰이지 않음). fee·net_amount·intent_text는 서버가 준 글자를 그대로 보여 준다 */
-export function approvalRefView(req: ExchangeApprovalRequest): HTMLElement {
+export function approvalRefView(req: ExchangeApprovalRequest, wallets: readonly string[] = []): HTMLElement {
+  // 출금 주소가 이 금고에 연결한 지갑이면 "처음 보내는 주소" 경고 대신 "Your connected wallet"(#144, C 결정)
+  // 연결 지갑 표시는 서명 값 카드가 아니라 이 참고 카드에만 둔다(리뷰 1회차). Solana 네트워크 출금일 때만 맞춰 본다
+  const target = withdrawTarget(req);
+  const connected = !!target && isConnectedWallet(target.address, wallets, target.network);
   return h(
     "section",
     { class: "card" },
     h("h2", {}, t("apv.ref.title")),
-    req.display?.first_time_address && h("p", { class: "warn" }, t("apv.ref.firstAddress")),
+    connected && connectedWalletNote(),
+    !connected && req.display?.first_time_address && h("p", { class: "warn" }, t("apv.ref.firstAddress")),
     req.display?.fee && h("p", { class: "small" }, t("apv.ref.fee", { fee: req.display.fee })),
     req.display?.net_amount && h("p", { class: "small" }, t("apv.ref.net", { amount: req.display.net_amount })),
     req.intent_text && h("p", { class: "small" }, t("apv.ref.intent"), req.intent_text, "”"),
@@ -284,8 +317,10 @@ export async function renderApproval(root: HTMLElement, id: string, record: Vaul
   }, 1000);
   renderMode();
 
+  // 출금이면 연결한 지갑 주소를 읽어 둔다(표시만, #144)
+  const wallets = req.kind === "withdraw" ? await connectedWalletAddresses() : [];
   const params = approvalParamsView(req, timer);
-  const ref = approvalRefView(req);
+  const ref = approvalRefView(req, wallets);
 
   const busy = (b: boolean) => { working = b; rejectBtn.disabled = b; renderMode(); };
 

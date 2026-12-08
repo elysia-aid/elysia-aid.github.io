@@ -378,3 +378,14 @@ ol.shot-steps { list-style: none; margin: 8px 0; padding: 0; }
 .approval.focus { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 10px; }
 .why-blocked { margin: 8px 0 4px; }
 .why-blocked p { margin: 2px 0; }
+
+/* 주문·출금 화면(#144, 시안 12·I-3·13·G7): 큰 숫자 + 남은 시간 칩, 값 행, Phantom 2단계, 서명 범위 안내, Solscan 링크 */
+.order-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.order-head .amount { margin-bottom: 8px; }
+.time-chip { flex: none; margin-top: 6px; font-variant-numeric: tabular-nums; background: var(--phone-soft); color: var(--phone); }
+.time-chip.expired { background: var(--bad); color: #ffffff; }
+.order-steps { margin: 10px 0 4px; }
+.order-steps > p { margin: 0 0 4px; }
+.only-these { text-align: center; margin: 4px 0 10px; }
+a.button { display: block; text-align: center; text-decoration: none; box-sizing: border-box; }
+a.button.secondary { background: var(--soft); color: var(--fg); border-color: var(--line); }

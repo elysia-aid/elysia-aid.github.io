@@ -1,4 +1,7 @@
-import { type ExchangeApprovalRequest, type OnboardingStatus } from "@elysia-aid/shared";
+import { phoenixClientOrderId, type ExchangeApprovalRequest, type OnboardingStatus, type PhoenixMainnetTable, type PhoenixOrderApproval } from "@elysia-aid/shared";
+import { reviewOrder, type OrderReview } from "../phoenix/flow.js";
+import type { StoredPhoenixDelegateKey } from "../store.js";
+import { needsVenueView, orderCardView, orderDoneView, orderSummaryView, phantomStepsView, phoenixWithdrawFrame } from "./phoenix-order.js";
 import { exchangeDisplayName } from "../i18n/exchange-name.js";
 import { h, mount } from "../dom.js";
 import type { VaultApi } from "../api.js";
@@ -121,7 +124,7 @@ const SAMPLE_SOL = "7Np41oeYqPefeNQEHSv1UDhYrehxin3NStELsSKCT4K2";
 const walletPreview = (s: Omit<WalletViewState, "canSave">) => walletStepView({ ...s, canSave: true }, { onConnect: noop, onFinishConnect: noop, onSave: noop, onEnablePhoenix: noop, onNext: noop });
 const SAMPLE_POLICY = recommendedPolicy();
 
-function approvalScreen(req: ExchangeApprovalRequest, done: boolean): Node[] {
+function approvalScreen(req: ExchangeApprovalRequest, done: boolean, wallets: readonly string[] = []): Node[] {
   const timer = h("dd", { class: "time-left" }, done ? "-" : t("home.preview.timeLeft"));
   return [
     // 미리보기 링크를 받은 사람이 실제 승인으로 오해하지 않게 제목과 내용 위에 "예시"를 밝힌다
@@ -131,7 +134,7 @@ function approvalScreen(req: ExchangeApprovalRequest, done: boolean): Node[] {
     h("p", { class: "mock-note" }, t("home.preview.mockNote", { ex: ex() })),
     h("p", { class: "muted small" }, t("home.preview.exchangeLine", { ex: ex() })),
     h("section", { class: "card" }, ...approvalParamsView(req, timer, ex())),
-    approvalRefView(req),
+    approvalRefView(req, wallets),
     h(
       "section",
       { class: "card" },
@@ -142,6 +145,43 @@ function approvalScreen(req: ExchangeApprovalRequest, done: boolean): Node[] {
     ),
   ];
 }
+
+// ---- 주문·출금 화면(#144) 예시. 주소·키는 공개된 고정 프로그램 주소와 예시 지갑 주소다(실제 계정·키가 아니다) ----
+
+/** 예시 Phoenix 표(미리보기 전용, 실제 메인넷 표가 아니다). 주소는 Solana 고정 프로그램 주소를 빌려 쓴다 */
+const SAMPLE_TABLE: PhoenixMainnetTable = {
+  perp_asset_map: "SysvarRent111111111111111111111111111111111",
+  global_trader_index: ["SysvarC1ock11111111111111111111111111111111"],
+  active_trader_buffer: ["SysvarS1otHashes111111111111111111111111111"],
+  markets: [{ symbol: "SOL", orderbook: "SysvarRecentB1ockHashes11111111111111111111", tick_size_usdc: "0.001", base_lot_size: "0.01", max_base_size: "1", max_price_usdc: "200" }],
+  sponsor_fee_payers: [],
+  source: "preview sample",
+};
+const SAMPLE_DELEGATE = "Stake11111111111111111111111111111111111111";
+/** 예시 거래 서명(실제 거래가 아니다) */
+const SAMPLE_SIG = `PreviewSignature${"1".repeat(70)}`;
+
+function sampleOrderReview(now: number): OrderReview {
+  const id = "apv_preview_phoenix";
+  const approval: PhoenixOrderApproval = {
+    approval_id: id,
+    exchange: "phoenix",
+    network: "mainnet",
+    kind: "order",
+    created_at: new Date(now).toISOString(),
+    expires_at: new Date(now + 179_000).toISOString(),
+    authority: SAMPLE_SOL,
+    delegate: SAMPLE_DELEGATE,
+    trader_pda_index: 0,
+    fee_payer: SAMPLE_SOL,
+    intent_text: t("ord.preview.sampleIntent"),
+    params: { market: "SOL", side: "buy", size: "0.5", limit_price: "100", time_in_force: "IOC", reduce_only: false, client_order_id: phoenixClientOrderId(id) },
+  };
+  const key = { publicKey: SAMPLE_DELEGATE, authority: SAMPLE_SOL, trader_pda_index: 0 } as StoredPhoenixDelegateKey;
+  return reviewOrder(approval, key, SAMPLE_TABLE, [], now)!;
+}
+
+const orderHeader = () => h("header", { class: "top" }, h("h1", {}, t("ord.title")), h("button", { class: "link" }, t("common.home")));
 
 interface Screen {
   slug: string;
@@ -332,6 +372,100 @@ export const SCREENS: Screen[] = [
       return t("home.preview.approved");
     },
     build: (now) => approvalScreen(sampleOrder(now), true),
+  },
+  {
+    slug: "approve-withdraw-connected",
+    get title() {
+      return t("ord.preview.withdrawConnected");
+    },
+    // 13: 주소록 라벨의 주소가 연결한 지갑이면 "처음 보내는 주소" 경고 대신 "Your connected wallet"
+    build: (now) => {
+      const w = sampleWithdraw(now);
+      if (w.exchange !== "upbit" || w.kind !== "withdraw") return [];
+      return approvalScreen({ ...w, params: { ...w.params, currency: "SOL", net_type: "SOL", amount: "0.5", to_label: t("onb.wallet.defaultLabel"), address: SAMPLE_SOL } }, false, [SAMPLE_SOL]);
+    },
+  },
+  {
+    slug: "phoenix-order",
+    get title() {
+      return t("ord.preview.order");
+    },
+    build: (now) => {
+      const rev = sampleOrderReview(now);
+      const result = h("div", {});
+      return [
+        orderHeader(),
+        h("section", { class: "card" },
+          orderCardView(rev, {
+            now,
+            step: 1,
+            why: [],
+            before: [h("p", { class: "muted small" }, t("phx.orders.phantomNote"))],
+            primary: h("button", { class: "phantom-approve" }, t("phx.orders.phantomSign")),
+            after: [h("button", { class: "secondary" }, t("phx.orders.reject"))],
+            result,
+          })),
+        h("button", { class: "link" }, t("ord.phoenixScreen")),
+      ];
+    },
+  },
+  {
+    slug: "phoenix-order-back",
+    get title() {
+      return t("ord.preview.orderStep2");
+    },
+    build: (now) => [
+      h("header", { class: "top" }, h("h1", {}, t("phx.ret.title"))),
+      h("section", { class: "card" },
+        h("p", {}, t("phx.ret.finishing", { what: t("phx.ret.whatOrder") })),
+        orderSummaryView(sampleOrderReview(now), now),
+        phantomStepsView(2),
+        h("p", { class: "ok small" }, t("phx.ret.arrivedOrder")),
+        h("button", {}, t("phx.ret.finishOrder")),
+        h("button", { class: "secondary" }, t("phx.ret.discardOrder"))),
+    ],
+  },
+  {
+    slug: "phoenix-needs-venue",
+    get title() {
+      return t("ord.preview.needs");
+    },
+    build: (now) => [
+      orderHeader(),
+      h("section", { class: "card" },
+        needsVenueView(sampleOrderReview(now), {
+          now,
+          feeMode: "main_wallet",
+          notes: [],
+          actions: [h("button", {}, t("ord.needs.enable"))],
+          after: [h("button", { class: "secondary" }, t("phx.orders.reject"))],
+          result: h("div", {}),
+        })),
+    ],
+  },
+  {
+    slug: "phoenix-done",
+    get title() {
+      return t("ord.preview.done");
+    },
+    build: (now) => [
+      orderHeader(),
+      h("section", { class: "card" },
+        orderSummaryView(sampleOrderReview(now), now),
+        orderDoneView({ status: "sent", tx_signature: SAMPLE_SIG }, { slot: "300000000", last: "300000150" }),
+        h("button", { class: "secondary" }, t("ord.done.back"))),
+    ],
+  },
+  {
+    slug: "phoenix-withdraw",
+    get title() {
+      return t("ord.preview.phoenixWithdraw");
+    },
+    // G7: Phoenix 출금 경로가 아직 없어 화면 틀만(버튼 동작 없음)
+    build: (now) => [
+      h("header", { class: "top" }, h("h1", {}, t("home.preview.approvalTitle"))),
+      ...phoenixWithdrawFrame({ amount: "48.2", to_label: t("onb.wallet.defaultLabel"), address: SAMPLE_SOL }, now, new Date(now + 179_000).toISOString(), [SAMPLE_SOL]),
+    ],
   },
   {
     slug: "replaced",

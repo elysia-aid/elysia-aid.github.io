@@ -123,6 +123,19 @@ export interface PhantomDeps {
   /** 서버 중계(iPhone 홈 화면 앱). 없으면 등록하지 않는다(바로 돌아오는 경우만 된다) */
   relay: PhantomRelayApi | null;
   now: () => number;
+  /** 마무리 뒤 돌아갈 금고 경로(#144, 화면 이동만). 모양이 맞을 때만 기다리는 요청에 적는다(orderReturnRoute) */
+  returnTo?: string;
+}
+
+/** 주문 화면 경로(#/phoenix/<승인 ID>)만 돌아갈 곳으로 받는다(#144). 다른 값은 null */
+export function orderReturnRoute(route: unknown): string | null {
+  return typeof route === "string" && /^#\/phoenix\/apv_[A-Za-z0-9_-]{1,64}$/.test(route) ? route : null;
+}
+
+/** 기다리는 요청에 적을 돌아갈 곳(없으면 필드를 두지 않는다) */
+function returnField(d: PhantomDeps): { return_to?: string } {
+  const r = orderReturnRoute(d.returnTo);
+  return r ? { return_to: r } : {};
 }
 
 /** 저장된 세션의 표시용 상태 */
@@ -145,6 +158,7 @@ async function newPending(d: PhantomDeps, method: PhantomPendingRequest["method"
     created_at: new Date(now).toISOString(),
     expires_at: new Date(now + PHANTOM_PENDING_TTL_MS).toISOString(),
     purpose,
+    ...returnField(d),
   };
 }
 
@@ -202,6 +216,7 @@ async function requestSignature(d: PhantomDeps, id: string, o: OpenedPhantomSess
     created_at: new Date(now).toISOString(),
     expires_at: new Date(now + PHANTOM_PENDING_TTL_MS).toISOString(),
     purpose,
+    ...returnField(d),
   });
   return url;
 }
