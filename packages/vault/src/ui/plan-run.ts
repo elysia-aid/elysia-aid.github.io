@@ -1,9 +1,36 @@
-import { ARB_PLAN_END_CHOICES, ArbPlanDraft, microToUsdc, usdcToMicro, type ArbExchangePosition, type ArbPlanEndChoice, type ArbPlanStatus } from "@elysia-aid/shared";
+import {
+  ARB_PLAN_END_CHOICES,
+  ARB_POLICY,
+  ArbPlanDraft,
+  microToUsdc,
+  usdcToMicro,
+  type ArbExchangePosition,
+  type ArbFeeSolReturnPrepareResponse,
+  type ArbPlanEndChoice,
+  type ArbPlanStatus,
+} from "@elysia-aid/shared";
 import { errorText, h, mount } from "../dom.js";
 import { fmtDateTime, t, type MsgKey } from "../i18n/index.js";
 import { lamportsToSol } from "../phoenix/sol-return.js";
-import { endPlan, loadPositions, refreshStatus, remainingShares, requestFeeReturn, resealAllowance, resealPlan, revokePlan, type PlanDeps, type ResealLeg } from "../plan/flow.js";
-import { displayRun, planActive, planNeverSent, stateReceipt, type PlanBook, type PlanState } from "../plan/state.js";
+import {
+  confirmNotOpened,
+  endPlan,
+  feeReturnAmount,
+  loadPositions,
+  pastFeeSolRuns,
+  PlanFlowError,
+  refreshStatus,
+  remainingShares,
+  requestFeeReturn,
+  resealAllowance,
+  resealPlan,
+  returnPastFeeSol,
+  revokePlan,
+  type PastFeeSolView,
+  type PlanDeps,
+  type ResealLeg,
+} from "../plan/flow.js";
+import { confirmedNotOpenedRuns, displayRun, planActive, planNeverSent, stateReceipt, type PlanBook, type PlanState } from "../plan/state.js";
 import { connectedWalletNote } from "./phoenix-order.js";
 import { flowErrorText } from "./plan-approve.js";
 
@@ -208,6 +235,156 @@ function feeView(s: PlanState, st: ArbPlanStatus | null, ended: boolean, onRetur
   );
 }
 
+/**
+ * 지난 실행·전송 실패 실행의 수수료 SOL 반환(#180). 금고 기록(pastFeeSolRuns)에 상한이 남은 실행만 보인다.
+ * 1) 잔고 확인(서버 조회, 실행 키를 금고 기록과 대조) → 받는 곳·잔고·금액을 보인다 → 2) 생체 인증으로 돌려받기(금고가 이체를 만든다).
+ */
+function pastFeeSection(book: PlanBook, d: PlanDeps, nowS: number): HTMLElement | false {
+  // 메인넷 스위치가 꺼진 빌드에서는 보이지 않는다(returnPastFeeSol도 다시 막는다)
+  if (d.liveSwitch !== true) return false;
+  const runs = pastFeeSolRuns(book, nowS);
+  if (!runs.length) return false;
+  return h(
+    "section",
+    { class: "card", id: "plan-past-fee" },
+    h("h3", {}, t("plan.past.title")),
+    h("p", { class: "muted small" }, t("plan.past.note")),
+    ...runs.map((v, i) => pastFeeRow(v, i, d)),
+  );
+}
+
+function pastFeeRow(v: PastFeeSolView, i: number, d: PlanDeps): HTMLElement {
+  const out = h("div", { class: "small", id: `plan-past-fee-result-${i}`, role: "status" });
+  const review = h("div", { id: `plan-past-fee-review-${i}` });
+  const fail = (e: unknown) => {
+    out.className = "bad small";
+    out.textContent = flowErrorText(e);
+  };
+  const check = h(
+    "button",
+    {
+      class: "secondary",
+      id: `plan-past-fee-check-${i}`,
+      onclick: async () => {
+        out.textContent = "";
+        review.replaceChildren();
+        if (!d.api.feeSolReturnPrepare) {
+          out.className = "muted small";
+          out.textContent = t("plan.past.unavailable");
+          return;
+        }
+        let prep: ArbFeeSolReturnPrepareResponse;
+        try {
+          prep = await d.api.feeSolReturnPrepare(v.run.run_id, v.executionKey);
+        } catch (e) {
+          return fail(e);
+        }
+        // 서버 값은 잔고·blockhash만 쓴다. 실행 키가 다르면 보이지도 않는다(returnPastFeeSol도 다시 거부한다)
+        if (prep.execution_key !== v.executionKey) return fail(new PlanFlowError("fee_sol_mismatch", "execution_key"));
+        const lamports = feeReturnAmount(v, BigInt(prep.balance_lamports));
+        review.replaceChildren(
+          h("p", { class: "small mono", id: `plan-past-fee-to-${i}` }, t("plan.past.review", { to: v.recipient, balance: lamportsToSol(BigInt(prep.balance_lamports)) })),
+          lamports > 0n
+            ? h(
+                "button",
+                {
+                  id: `plan-past-fee-return-${i}`,
+                  "data-lamports": lamports.toString(),
+                  onclick: async (ev: Event) => {
+                    const btn = ev.currentTarget as HTMLButtonElement;
+                    btn.disabled = true;
+                    try {
+                      // 화면이 보여 준 금액을 넘긴다. 저장된 기록으로 다시 계산한 금액과 다르면 서명하지 않는다
+                      const r = await returnPastFeeSol(v.run, prep, d, { expected: lamports });
+                      // 보냈으면 이 행은 예전 상한을 들고 있으므로 다시 누를 수 없게 둔다(다시 열면 저장된 기록으로 새로 그린다)
+                      if (r.send.status === "sent") (check as HTMLButtonElement).disabled = true;
+                      else btn.disabled = false;
+                      out.className = r.send.status === "sent" ? "ok small" : "bad small";
+                      out.textContent = r.send.status === "sent" ? t("plan.past.done", { sol: lamportsToSol(r.lamports) }) : t("plan.past.failed", { detail: r.send.detail ?? r.send.status });
+                    } catch (e) {
+                      btn.disabled = false;
+                      fail(e);
+                    }
+                  },
+                },
+                t("plan.past.return", { sol: lamportsToSol(lamports) }),
+              )
+            : h("p", { class: "muted small" }, t("plan.flow.fee_return_nothing")),
+        );
+      },
+    },
+    t("plan.past.check"),
+  );
+  return h(
+    "div",
+    { class: "plan-past-fee-run", id: `plan-past-fee-${i}`, "data-run": v.run.run_id, "data-room": v.room.toString() },
+    h("p", { class: "small mono" }, t("plan.past.run", { run: `${v.run.run_id.slice(0, 16)}…`, sent: lamportsToSol(v.sent), returned: lamportsToSol(v.returned), room: lamportsToSol(v.room) })),
+    check,
+    review,
+    out,
+  );
+}
+
+/**
+ * 열기 실패 실행의 "열리지 않았음 확인"(운영 결정 2026-12-09 (b)): 해제 예정 시각(탈출 만료)을 보이고,
+ * 거래소에서 주문·포지션이 없음을 확인했다는 체크 뒤 생체 인증으로 서버에 보낸다
+ */
+function notOpenedView(s: PlanState, onConfirm: (checked: boolean) => void): HTMLElement {
+  const box = h("input", { type: "checkbox", id: "plan-not-opened-check" }) as HTMLInputElement;
+  const btn = h("button", { class: "secondary", id: "plan-not-opened-btn", disabled: true, onclick: () => onConfirm(box.checked) }, t("plan.notOpened.btn")) as HTMLButtonElement;
+  box.addEventListener("change", () => (btn.disabled = !box.checked));
+  return h(
+    "div",
+    { class: "card warn-card", id: "plan-not-opened" },
+    h("p", { class: "small", id: "plan-not-opened-hold" }, t("plan.notOpened.hold", { at: fmtDateTime(s.mandate.params.window.exit_expires_s * 1000), hours: (ARB_POLICY.maxEntryWindowSec + ARB_POLICY.maxExitGraceSec + 3600) / 3600 })),
+    h("label", { class: "small" }, box, " ", t("plan.notOpened.check")),
+    h("p", { class: "warn small" }, t("plan.notOpened.risk")),
+    btn,
+    h("div", { class: "small", id: "plan-not-opened-result", role: "status" }),
+  );
+}
+
+/**
+ * "열리지 않았음 확인"했지만 탈출 만료 전인 실행(지난 실행 포함)마다 철회 버튼(리뷰): 확인이 틀려 서명기에서 열려 있었다면
+ * 새 계획을 승인한 뒤에도 철회할 수 있어야 한다(규칙 12 "언제든 철회")
+ */
+function notOpenedRevokeList(book: PlanBook, nowMs: number, rerender: () => void, d: PlanDeps): HTMLElement | false {
+  const runs = confirmedNotOpenedRuns(book, Math.floor(nowMs / 1000));
+  if (runs.length === 0) return false;
+  const out = h("div", { class: "small", id: "plan-not-opened-revoke-result", role: "status" });
+  return h(
+    "section",
+    { class: "card warn-card", id: "plan-not-opened-runs" },
+    h("p", { class: "small" }, t("plan.notOpened.listTitle")),
+    ...runs.map((r) =>
+      h(
+        "p",
+        { class: "small", "data-run": r.run_id },
+        t("plan.notOpened.listItem", { plan: r.plan_id, at: fmtDateTime(r.mandate.params.window.exit_expires_s * 1000) }),
+        " ",
+        h(
+          "button",
+          {
+            class: "danger",
+            id: `plan-not-opened-revoke-${r.run_id}`,
+            onclick: (ev: Event) => {
+              const btn = ev.currentTarget as HTMLButtonElement;
+              btn.disabled = true;
+              revokePlan(r, d).then(rerender, (e) => {
+                btn.disabled = false;
+                out.textContent = flowErrorText(e);
+                out.className = "bad small";
+              });
+            },
+          },
+          r.revoke?.state === "unconfirmed" ? t("plan.revoke.retry") : t("plan.revoke"),
+        ),
+      ),
+    ),
+    out,
+  );
+}
+
 /** G7 출금(화면 연결까지. 출금 트랜잭션은 다음 이슈) */
 function withdrawView(s: PlanState): HTMLElement {
   const phx = s.mandate.params.legs.find((l) => l.phoenix_account);
@@ -237,13 +414,17 @@ function withdrawView(s: PlanState): HTMLElement {
 /** 홈 진입 카드: 이 금고에 실행 기록이 있을 때만(자동 실행 알림도 #/plan으로 온다) */
 export async function planHomeCard(go: (r: string) => void, load: () => Promise<PlanBook>, nowMs: number = Date.now()): Promise<HTMLElement | false> {
   let cur: PlanState | null = null;
+  let unsure = false;
   try {
-    cur = displayRun(await load(), Math.floor(nowMs / 1000));
+    const b = await load();
+    cur = displayRun(b, Math.floor(nowMs / 1000));
+    // "열리지 않았음 확인"한 실행도 탈출 만료 전에는 철회 진입점을 보인다(확인이 틀렸을 때)
+    unsure = confirmedNotOpenedRuns(b, Math.floor(nowMs / 1000)).length > 0;
   } catch {
     return false;
   }
   // 살아 있을 수 있는 실행(금고 기록 기준)이면 보인다: 종료 선택 뒤에도 탈출 만료 전에는 철회할 수 있어야 한다
-  if (!planActive(cur, Math.floor(nowMs / 1000))) return false;
+  if (!planActive(cur, Math.floor(nowMs / 1000)) && !unsure) return false;
   return h("section", { class: "card", id: "plan-home" }, h("p", {}, h("strong", {}, t("plan.home.running"))), h("button", { onclick: () => go("#/plan") }, t("plan.home.open")));
 }
 
@@ -272,6 +453,8 @@ export async function renderPlanRun(root: HTMLElement, go: (r: string) => void, 
         ok.length === 0 ? h("p", { class: "muted" }, t("plan.list.none")) : h("ul", {}, ...ok.map((p) => h("li", {}, h("button", { class: "link", onclick: () => go(`#/plan/${p.plan_id}`) }, `${t("plan.list.open")} · ${p.plan_id}`)))),
         h("button", { class: "secondary", onclick: () => go("#/") }, t("plan.back")),
       ),
+      notOpenedRevokeList(book, d.now(), () => void renderPlanRun(root, go, d), d),
+      pastFeeSection(book, d, Math.floor(d.now() / 1000)),
     );
   }
   const view = await refreshStatus(s0, d);
@@ -336,6 +519,12 @@ export async function renderPlanRun(root: HTMLElement, go: (r: string) => void, 
       revokeBox,
       s.status === "opening" && h("p", { class: "muted small", id: "plan-opening" }, t("plan.run.opening")),
       s.status === "open_failed" && h("p", { class: "bad small", id: "plan-open-failed" }, t("plan.run.openFailed", { detail: s.open_error ?? "-" })),
+      s.status === "open_failed" && s.not_opened && h("p", { class: "ok small", id: "plan-not-opened-done" }, t("plan.notOpened.done", { at: fmtDateTime(s.not_opened.at_ms) })),
+      s.status === "open_failed" && live && notOpenedView(s, (checked) =>
+        busyRun("#plan-not-opened-result", async () => {
+          s = await confirmNotOpened(s, checked, d);
+        }),
+      ),
       view.rebooted &&
         canReseal &&
         resealView(s, resealLegs, resealWhy, () =>
@@ -378,6 +567,8 @@ export async function renderPlanRun(root: HTMLElement, go: (r: string) => void, 
       }),
     ),
     ended && withdrawView(s),
+    notOpenedRevokeList(book, nowMs, rerender, d),
+    pastFeeSection(book, d, Math.floor(nowMs / 1000)),
     h("button", { class: "secondary", onclick: () => go("#/") }, t("plan.back")),
   );
 }

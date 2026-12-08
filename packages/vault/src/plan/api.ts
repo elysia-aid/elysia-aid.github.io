@@ -1,4 +1,15 @@
-import { ARB_PLAN_PATHS, ArbPlanDraft, ArbPlanStatus, type ArbPlanEndChoice, type Sealed } from "@elysia-aid/shared";
+import {
+  ARB_PLAN_PATHS,
+  ArbFeeSolPrepareResponse,
+  ArbFeeSolReturnPrepareResponse,
+  ArbFeeSolReturnSubmitRequest,
+  ArbFeeSolSubmitRequest,
+  ArbPlanDraft,
+  ArbPlanStatus,
+  PhoenixSendResponse,
+  type ArbPlanEndChoice,
+  type Sealed,
+} from "@elysia-aid/shared";
 import type { EnclaveFeeReturnAuth } from "@elysia-aid/shared/enclave";
 import { z } from "zod";
 import { t as tr } from "../i18n/index.js";
@@ -20,6 +31,16 @@ export interface ArbPlanApi {
   end(runId: string, choice: ArbPlanEndChoice): Promise<void>;
   /** 수수료 SOL 반환 요청(금고가 생체 인증 뒤 만든 MAC). 응답은 enclave wire 응답 그대로 */
   feeReturn(runId: string, body: { venue: string; market: string } & EnclaveFeeReturnAuth): Promise<unknown>;
+  /** 열기 실패 실행의 "열리지 않았음 확인"(생체 인증 뒤). 서버는 이 확인이 있어야 그 실행의 활성 자리를 푼다 */
+  notOpened(planId: string, body: { run_id: string; at_ms: number }): Promise<void>;
+  /** 수수료 SOL 보내기 blockhash(#180). 시험용 가짜는 없어도 된다(그러면 메인넷 보내기가 열리지 않는다) */
+  feeSolPrepare?(): Promise<ArbFeeSolPrepareResponse>;
+  /** Phantom이 서명하고 금고가 대조한 이체(메인 지갑 → 실행 키, 검증된 Lighthouse 추가만 허용) 전송 */
+  feeSolSubmit?(body: ArbFeeSolSubmitRequest): Promise<PhoenixSendResponse>;
+  /** 지난 실행·전송 실패 실행의 실행 키 잔고와 blockhash(#180) */
+  feeSolReturnPrepare?(runId: string, executionKey: string): Promise<ArbFeeSolReturnPrepareResponse>;
+  /** 금고가 실행 키로 서명한 반환 이체(실행 키 → 메인 지갑) 전송 */
+  feeSolReturnSubmit?(runId: string, body: ArbFeeSolReturnSubmitRequest): Promise<PhoenixSendResponse>;
 }
 
 const Drafts = z.strictObject({ plans: z.array(z.unknown()).max(20) });
@@ -71,5 +92,20 @@ export class HttpArbPlanApi implements ArbPlanApi {
   }
   async feeReturn(runId: string, body: { venue: string; market: string } & EnclaveFeeReturnAuth) {
     return this.call("POST", ARB_PLAN_PATHS.feeReturn(runId), body);
+  }
+  async notOpened(planId: string, body: { run_id: string; at_ms: number }) {
+    await this.call("POST", ARB_PLAN_PATHS.notOpened(planId), { run_id: body.run_id, at_ms: body.at_ms });
+  }
+  async feeSolPrepare() {
+    return ArbFeeSolPrepareResponse.parse(await this.call("POST", ARB_PLAN_PATHS.feeSolPrepare));
+  }
+  async feeSolSubmit(body: ArbFeeSolSubmitRequest) {
+    return PhoenixSendResponse.parse(await this.call("POST", ARB_PLAN_PATHS.feeSolSubmit, ArbFeeSolSubmitRequest.parse(body)));
+  }
+  async feeSolReturnPrepare(runId: string, executionKey: string) {
+    return ArbFeeSolReturnPrepareResponse.parse(await this.call("POST", ARB_PLAN_PATHS.feeSolReturnPrepare(runId), { execution_key: executionKey }));
+  }
+  async feeSolReturnSubmit(runId: string, body: ArbFeeSolReturnSubmitRequest) {
+    return PhoenixSendResponse.parse(await this.call("POST", ARB_PLAN_PATHS.feeSolReturnSubmit(runId), ArbFeeSolReturnSubmitRequest.parse(body)));
   }
 }

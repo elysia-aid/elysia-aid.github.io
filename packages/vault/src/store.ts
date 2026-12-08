@@ -564,6 +564,19 @@ export type PhantomPendingPurpose =
       account: string;
       agent_wallet: string;
       timestamp: number;
+    }
+  | {
+      /**
+       * 계획 승인의 메인넷 수수료 SOL 보내기(#180): 메인 지갑(authority) → 이번 계획의 실행 키(to), System Program 이체 한 건.
+       * 돌아와서 금고가 같은 값으로 메시지를 다시 만들어 돌아온 트랜잭션과 바이트로 대조하고, 계획 기록(plan/flow.ts planFeeSolCheck)과도 대조한다
+       */
+      kind: "plan-fee-sol";
+      plan_id: string;
+      run_id: string;
+      authority: string;
+      to: string;
+      lamports: string;
+      recent_blockhash: string;
     };
 
 export interface PhantomPendingRequest {

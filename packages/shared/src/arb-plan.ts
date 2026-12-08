@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { PositiveUsdc, UsdcAmount } from "./arb-decimal.js";
+import { isSolanaPubkey } from "./solana-tx.js";
 
 /**
  * 자동 아비트리지 계획의 금고 API 형식(자동 실행 E5, 이슈 #131. #82 후속).
@@ -90,15 +91,80 @@ export const ArbPlanStatus = z.strictObject({
 });
 export type ArbPlanStatus = z.infer<typeof ArbPlanStatus>;
 
-/** 금고 ↔ 서버(BAS 중계) 경로. 서버·BAS 쪽 구현은 자동 실행 E7 이슈다 */
+/**
+ * 서버 중계의 모드 정보(자동 실행 E9, 이슈 #158, 규칙 11·12). 금고 승인 화면에 보여 줄 값이다(표시용, 판단은 서버·enclave가 한다).
+ * - server_mode: 서버 배포 모드(AID_MODE가 정확히 production이면 real)
+ * - mandate_mode: 이 서버가 중계하는 위임장 모드. real은 실제 모드 + 실행 스위치(ENCLAVE_LIVE=1)일 때만, null이면 중계를 닫았다
+ * - relay: open(중계함) | closed(모드 관문이 닫음) | not_configured(BAS·enclave 연결이 없는 서버)
+ * 같은 값을 계획 경로의 모든 응답 머리글(ARB_RELAY_MODE_HEADER)에도 붙인다(본문 형식은 금고 스키마 그대로 둔다).
+ */
+export const ArbRelayModeInfo = z.strictObject({
+  server_mode: z.enum(["real", "test"]),
+  mandate_mode: z.enum(["real", "test"]).nullable(),
+  relay: z.enum(["open", "closed", "not_configured"]),
+});
+export type ArbRelayModeInfo = z.infer<typeof ArbRelayModeInfo>;
+
+/** 계획 경로 응답 머리글: 이 서버가 중계하는 위임장 모드(real | test | none) */
+export const ARB_RELAY_MODE_HEADER = "X-AID-Mandate-Mode";
+
+/** 금고 ↔ 서버(BAS 중계) 경로. 서버 쪽 중계는 이슈 #158(E9), BAS 쪽은 자동 실행 E7 이슈다 */
 export const ARB_PLAN_PATHS = {
   drafts: "/vault/arb-plans",
+  /** 중계 모드 정보(ArbRelayModeInfo) */
+  mode: "/vault/arb-plans/mode",
   decline: (planId: string) => `/vault/arb-plans/${encodeURIComponent(planId)}/decline`,
   /** enclave 요청 중계(boot_info, attest, revoke). 본문은 enclave wire 요청 그대로 */
   enclave: "/vault/arb-plans/enclave",
   /** 봉인 묶음 열기: BAS가 서명 가격(oracle)을 붙여 enclave open으로 보낸다 */
   open: (planId: string) => `/vault/arb-plans/${encodeURIComponent(planId)}/open`,
+  /** 열기 실패 실행의 "열리지 않았음 확인"(금고 생체 인증 뒤). 본문 { run_id, at_ms }. 서버는 이 확인이 있어야 활성 자리를 푼다 */
+  notOpened: (planId: string) => `/vault/arb-plans/${encodeURIComponent(planId)}/not-opened`,
   status: (runId: string) => `/vault/arb-runs/${encodeURIComponent(runId)}`,
   end: (runId: string) => `/vault/arb-runs/${encodeURIComponent(runId)}/end`,
   feeReturn: (runId: string) => `/vault/arb-runs/${encodeURIComponent(runId)}/fee-return`,
+  /** 수수료 SOL 보내기(메인 지갑 → 실행 키, #180): blockhash 받기·Phantom이 서명한 이체 전송. 서버 쪽 구현은 #158 */
+  feeSolPrepare: "/vault/arb-plans/fee-sol/prepare",
+  feeSolSubmit: "/vault/arb-plans/fee-sol/submit",
+  /** 지난 실행·전송 실패 실행의 수수료 SOL 반환(실행 키 → 메인 지갑, 금고가 생체 인증 뒤 서명, #180). 서버 쪽 구현은 #158 */
+  feeSolReturnPrepare: (runId: string) => `/vault/arb-runs/${encodeURIComponent(runId)}/fee-sol-return/prepare`,
+  feeSolReturnSubmit: (runId: string) => `/vault/arb-runs/${encodeURIComponent(runId)}/fee-sol-return/submit`,
 } as const;
+
+const SolPubkey = z.string().refine(isSolanaPubkey, "solana public key");
+const Lamports = z.string().regex(/^(0|[1-9]\d{0,19})$/);
+const SignedTxBase64 = z.string().min(1).max(4000).regex(/^[A-Za-z0-9+/]+={0,2}$/);
+
+/** 수수료 SOL 보내기 준비 응답: 서명에 쓰는 서버 값은 blockhash뿐이다(받는 쪽·금액·보내는 쪽은 금고가 정한다) */
+export const ArbFeeSolPrepareResponse = z.strictObject({ recent_blockhash: SolPubkey });
+export type ArbFeeSolPrepareResponse = z.infer<typeof ArbFeeSolPrepareResponse>;
+
+/**
+ * 수수료 SOL 전송: 금고가 대조한 Phantom 서명 이체(메인 지갑 → 실행 키). 지갑이 덧붙인 것은 검증된 Lighthouse 추가뿐이다(checkWalletAdditions).
+ * 서버도 같은 메시지를 다시 만들어 checkWalletAdditions로 대조한다(#158)
+ */
+export const ArbFeeSolSubmitRequest = z.strictObject({
+  plan_id: z.string().max(80),
+  run_id: z.string().max(80),
+  transaction: SignedTxBase64,
+});
+export type ArbFeeSolSubmitRequest = z.infer<typeof ArbFeeSolSubmitRequest>;
+
+/**
+ * 수수료 SOL 반환 준비 응답(실행 키 하나). 금고는 execution_key를 자기 기록(보낸 실행 키)과 대조하고, 다르면 서명하지 않는다.
+ * balance_lamports는 서버가 조회한 값이라 꾸밀 수 있다: 금액 상한은 금고 기록(보낸 양 − 돌려받은 양)이고 받는 쪽은 위임장의 메인 지갑이다.
+ */
+export const ArbFeeSolReturnPrepareResponse = z.strictObject({
+  execution_key: SolPubkey,
+  recent_blockhash: SolPubkey,
+  balance_lamports: Lamports,
+});
+export type ArbFeeSolReturnPrepareResponse = z.infer<typeof ArbFeeSolReturnPrepareResponse>;
+
+/** 수수료 SOL 반환 전송: 금고가 실행 키로 서명한 이체(실행 키 → 메인 지갑, lamports) */
+export const ArbFeeSolReturnSubmitRequest = z.strictObject({
+  execution_key: SolPubkey,
+  lamports: Lamports,
+  transaction: SignedTxBase64,
+});
+export type ArbFeeSolReturnSubmitRequest = z.infer<typeof ArbFeeSolReturnSubmitRequest>;

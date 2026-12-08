@@ -1,6 +1,9 @@
 import {
+  PHOENIX_FEE_SOL_MAX_LAMPORTS,
   PhoenixChainContext,
   PhoenixOrderApproval,
+  base58Encode,
+  buildPlanFeeSolMessage,
   buildPhoenixDelegateMessage,
   buildPhoenixOrderMessage,
   bytesToBase64,
@@ -16,6 +19,8 @@ import {
   type PhoenixSendResponse,
 } from "@elysia-aid/shared";
 import type { PacificaApi } from "../pacifica/api.js";
+import type { PlanFeeSolPending } from "../plan/flow.js";
+import type { PlanState } from "../plan/state.js";
 import { openPacificaPrivateKey } from "../pacifica/sealed-agent-key.js";
 import { walletTransactionRequest, walletTransactionSignature } from "../solana/main-wallet.js";
 import {
@@ -306,6 +311,42 @@ export async function startPhantomAgentManage(kind: "bind" | "revoke", key: Stor
 }
 
 /**
+ * 계획 승인의 메인넷 수수료 SOL 보내기(#180): 메인 지갑 → 이번 계획의 실행 키, System Program 이체 한 건을 금고가 만들어
+ * Phantom signTransaction을 요청한다(기존 Phoenix Phantom 왕복과 같은 방식). 생체 인증은 계획 승인에서 이미 했다.
+ * 받는 쪽·금액·보내는 쪽은 금고 값이고 서버 값은 blockhash뿐이다. 금액은 0보다 크고 상한(PHOENIX_FEE_SOL_MAX_LAMPORTS) 이하만.
+ * 부르는 쪽(plan/fee-sol.ts defaultFeeSolSender)이 메인넷 스위치를 먼저 확인한다. 돌아오면 finishPhantomReturn이 바이트를 대조한다.
+ */
+export async function startPhantomPlanFeeSol(
+  req: { from: string; to: string; lamports: bigint; plan_id: string; run_id: string },
+  prepare: () => Promise<{ recent_blockhash: string }>,
+  d: PhantomDeps,
+): Promise<{ url: string; request_id: string }> {
+  if (req.lamports <= 0n || req.lamports > PHOENIX_FEE_SOL_MAX_LAMPORTS) throw new Error(t("plan.flow.fee_sol_mismatch", { detail: "lamports" }));
+  await sweepPhantomPending(d.store, d.now());
+  const o = await openConnected(d);
+  if (o.pub.address !== req.from) throw new Error(t("phx.pflow.walletMismatch"));
+  const prep = await prepare();
+  const message = buildPlanFeeSolMessage({ authority: req.from, executionKey: req.to, lamports: req.lamports, recentBlockhash: prep.recent_blockhash });
+  // 주문 서명을 기다리는 요청은 대체하지 않는다(예약 사용량이 걸려 있다): 먼저 마무리하거나 버리게 한다
+  const { pending } = await sweepPhantomPending(d.store, d.now());
+  if (pending?.purpose.kind === "phoenix-order") throw new Error(t("phx.pflow.alreadyWaiting"));
+  const replaced = await replacePreviousRequest(d);
+  return noteReplaced(replaced, async () => {
+    const id = await registerRequest(d);
+    const url = await requestSignature(d, id, o, message, {
+      kind: "plan-fee-sol",
+      plan_id: req.plan_id,
+      run_id: req.run_id,
+      authority: req.from,
+      to: req.to,
+      lamports: req.lamports.toString(),
+      recent_blockhash: prep.recent_blockhash,
+    });
+    return { url, request_id: id };
+  });
+}
+
+/**
  * Phantom으로 Phoenix 주문 승인(수수료 = 메인 지갑). 시작 단계는 생체 인증이 없다(#123):
  * 검토 → 이전 요청 대체 → 중계 등록 → 사용량 예약 → 체인 값 → R1 → 메시지(M) 만들기 → Phantom 서명 요청.
  * 위임 키 봉투는 여기서 풀지 않는다(M에는 위임 키 공개키만 든다). 위임 키 서명은 돌아온 뒤 마무리에서 생체 인증 1회로 키를 풀어
@@ -498,11 +539,25 @@ export type PhantomReturnResult =
   | { kind: "disconnected" }
   | { kind: "phoenix-delegate"; plan_kind: "delegate" | "revoke"; send: PhoenixSendResponse }
   | { kind: "phoenix-order"; result: ApproveResult }
-  | { kind: "pacifica-agent"; agent_kind: "bind" | "revoke"; response: PacificaAgentResponse };
+  | { kind: "pacifica-agent"; agent_kind: "bind" | "revoke"; response: PacificaAgentResponse }
+  | { kind: "plan-fee-sol"; state: PlanState };
+
+/**
+ * 계획 수수료 SOL 마무리(#180)에 쓰는 계획 쪽 함수(plan/flow.ts). 없으면 그 요청은 마무리하지 않는다.
+ * check는 지갑 서명 검사·1회 가져가기 전에, complete는 그 뒤에 부른다(complete가 다시 대조하고, 보낸 뒤 봉인 묶음을 BAS에 넘긴다)
+ */
+export interface PlanFeeSolReturn {
+  check(p: PlanFeeSolPending): Promise<unknown>;
+  complete(p: PlanFeeSolPending, send: () => Promise<{ ok: true; signature: string } | { ok: false; detail: string }>): Promise<PlanState>;
+  /** Phantom이 서명하고 금고가 대조한 이체를 서버로 보낸다 */
+  submit(body: { plan_id: string; run_id: string; transaction: string }): Promise<PhoenixSendResponse>;
+}
 
 export interface PhantomReturnDeps extends PhantomDeps {
   /** Pacifica agent 키 등록·해지 마무리(#152). 없으면 그 요청은 마무리하지 않는다 */
   pacifica?: { api: PacificaApi; key: StoredPacificaMainnetKey | null };
+  /** 계획 수수료 SOL 마무리(#180) */
+  plan?: PlanFeeSolReturn;
   /** 생체 인증 → 이 금고 패스키의 PRF(위임 키 봉투를 푼다). 주문 마무리에서만, 응답 검사를 통과한 뒤 한 번 부른다(#123) */
   unlock: () => Promise<BufferSource>;
   api: PhoenixApi;
@@ -571,6 +626,11 @@ async function finishPhantomReturnOnce(requestId: string, incoming: readonly Pha
       await d.store.discardPending(pending.id);
       throw new Error(t("pact.ret.stale"));
     }
+  } else if (purpose.kind === "plan-fee-sol") {
+    if (pending.method !== "signTransaction" || !d.plan) throw new Error(t("phx.pflow.notSignRequest"));
+    if (stored.address !== purpose.authority) throw new Error(t("phx.pflow.walletMismatch"));
+    // 계획 기록과 먼저 대조한다(지갑 응답 검사·전송 전). 다르면 아무것도 보내지 않고 요청은 남는다(사용자가 버릴 수 있다)
+    await d.plan.check(planFeeSolPending(pending.id, purpose));
   } else if (purpose.kind !== "connect") {
     if (pending.method !== "signTransaction") throw new Error(t("phx.pflow.notSignRequest"));
     if (!key) throw new Error(t("phx.review.noKey"));
@@ -671,6 +731,26 @@ async function finishPhantomReturnOnce(requestId: string, incoming: readonly Pha
     return { kind: "pacifica-agent", agent_kind: purpose.agent_kind, response };
   }
 
+  if (purpose.kind === "plan-fee-sol") {
+    const plan = d.plan!;
+    const authority = purpose.authority;
+    // 금고가 같은 값으로 이체 메시지를 다시 만든다(돌아온 응답의 메시지를 믿지 않는다)
+    const message = buildPlanFeeSolMessage({ authority, executionKey: purpose.to, lamports: BigInt(purpose.lamports), recentBlockhash: purpose.recent_blockhash });
+    expectFeePayer(message, authority);
+    // Phoenix 주문(#117·#121)과 같은 규칙(사용자 결정 2026-12-09): Phantom이 덧붙인 Lighthouse 보호 명령은 shared checkWalletAdditions로
+    // 검증된 추가만 받는다(상한 LIGHTHOUSE_MAX_ADDED 같음). 받는 쪽·금액·지불자·서명자·블록해시 변경과 Lighthouse 밖의 명령 추가는 거부한다.
+    // 보내는 트랜잭션은 지갑이 서명한 M'이다(M의 이체 명령이 같은 순서·내용으로 들어 있음을 위 함수가 확인했다)
+    const { c, out: signed } = await tryAll((c) => walletTransactionSignature(message, authority, decodeSignTransactionResponse(c, sharedKey), { allowWalletAdditions: true }));
+    await claim(c);
+    const p = planFeeSolPending(pending.id, purpose);
+    const state = await plan.complete(p, async () => {
+      const send = await plan.submit({ plan_id: p.plan_id, run_id: p.run_id, transaction: bytesToBase64(serializeTransaction([signed.signature], signed.message)) });
+      // 보낸 이체의 서명은 지갑 서명 그 자체다(서명자 1명). 서버가 준 값이 아니라 금고가 검증한 값을 남긴다
+      return send.status === "sent" ? { ok: true as const, signature: base58Encode(signed.signature) } : { ok: false as const, detail: send.detail ?? send.status };
+    });
+    return { kind: "plan-fee-sol", state };
+  }
+
   const k = key!;
   /** 금고가 다시 만든 메시지와 같거나 Lighthouse만 규칙대로 덧붙였고(checkWalletAdditions, #117) 지갑 서명이 검증되는 응답만 */
   const walletSigFor = (message: Uint8Array) => (c: Usable) => walletTransactionSignature(message, k.authority, decodeSignTransactionResponse(c, sharedKey), { allowWalletAdditions: true });
@@ -715,6 +795,10 @@ async function finishPhantomReturnOnce(requestId: string, incoming: readonly Pha
     const result = await finishOrder({ approval: a, ctx, built, signingKey }, walletSigned, { api: d.api, key: k });
     return { kind: "phoenix-order" as const, result };
   });
+}
+
+function planFeeSolPending(requestId: string, p: Extract<PhantomPendingPurpose, { kind: "plan-fee-sol" }>): PlanFeeSolPending {
+  return { plan_id: p.plan_id, run_id: p.run_id, request_id: requestId, authority: p.authority, to: p.to, lamports: p.lamports };
 }
 
 /** 메시지 SHA-256(base64). 비밀값이 아니다 */

@@ -627,6 +627,16 @@ export function buildPhoenixFeeReturnMessage(a: { delegate: string; authority: s
   return compileLegacyMessage(a.delegate, [systemTransferInstruction(a.delegate, a.authority, a.lamports)], a.recentBlockhash);
 }
 
+/**
+ * 수수료 SOL 보내기 메시지(#180, 사용자 결정 E-2): 메인 지갑 → 이번 계획의 실행 키, System Program 이체 한 건.
+ * 메인 지갑이 수수료 지불자이자 유일한 서명자다. 다른 명령(우선 수수료 포함)은 넣지 않는다(지갑 화면에 이체 한 건만 보이게).
+ * 받는 쪽·금액 검사(상한 PHOENIX_FEE_SOL_MAX_LAMPORTS)는 부르는 쪽(금고)이 한다. 여기서는 실행 키와 메인 지갑이 같으면 거부한다.
+ */
+export function buildPlanFeeSolMessage(a: { authority: string; executionKey: string; lamports: bigint; recentBlockhash: string }): Uint8Array {
+  if (a.executionKey === a.authority) throw new Error("실행 키가 메인 지갑과 같습니다.");
+  return compileLegacyMessage(a.authority, [systemTransferInstruction(a.authority, a.executionKey, a.lamports)], a.recentBlockhash);
+}
+
 export interface PhoenixDelegateArgs {
   authority: string;
   trader_pda_index: number;

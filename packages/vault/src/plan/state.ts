@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ArbMandate, ARB_PLAN_END_CHOICES, type ArbExitGrant, type ArbRunRegistry } from "@elysia-aid/shared";
+import { ArbMandate, ARB_PLAN_END_CHOICES, Sealed, type ArbExitGrant, type ArbRunRegistry } from "@elysia-aid/shared";
 import { EnclavePublicJwk } from "@elysia-aid/shared/enclave";
 import { b64u, randomBytes, unb64u } from "../b64.js";
 import { RunLedger, readLedger } from "../enclave/index.js";
@@ -53,8 +53,31 @@ export const PlanState = z.strictObject({
   /** enclave가 열지 않은 이유(규칙 코드) */
   open_error: z.string().max(200).nullable(),
   revoke: z.strictObject({ state: z.enum(["confirmed", "unconfirmed"]), at_ms: z.number().int(), reason: z.string().max(200).nullable() }).nullable(),
-  fee_sol: z.strictObject({ lamports: z.string(), to: z.string(), signature: z.string().nullable(), skipped: z.boolean() }).nullable(),
+  fee_sol: z
+    .strictObject({
+      lamports: z.string(),
+      to: z.string(),
+      signature: z.string().nullable(),
+      skipped: z.boolean(),
+      /** 메인넷 보내기(#180): Phantom 서명을 기다리는 요청 ID. 돌아온 응답은 이 ID와 같을 때만 이 실행에 쓴다 */
+      request_id: z.string().max(80).optional(),
+      /** 금고가 실행 키로 직접 서명해 돌려받은 양 누적(lamports, #180 지난 실행 반환). enclave 반환 누적은 영수증 값이다 */
+      returned_lamports: z.string().regex(/^(0|[1-9]\d{0,19})$/).optional(),
+      /** Phantom이 서명한 이체를 서버로 보내는 중(#180 리뷰: 두 탭 경합). 이 표시가 있는 unsent 실행은 진입 만료 전까지 새 승인을 막는다(planBusy) */
+      sending_at_ms: z.number().int().nonnegative().optional(),
+    })
+    .nullable(),
+  /**
+   * 수수료 SOL을 Phantom으로 보내는 동안(#180) 보관하는 봉인 묶음(enclave 공개키로 암호화한 것이라 금고 밖에 나가도 풀 수 없다).
+   * 보내기가 끝나면 BAS에 넘기고 지운다. status는 그 전까지 unsent(금고 밖으로 나간 적 없음)다
+   */
+  sealed_pending: Sealed.optional(),
   end_choice: z.enum(ARB_PLAN_END_CHOICES).nullable(),
+  /**
+   * 열기 실패 실행에 대해 사용자가 거래소에서 주문·포지션이 없음을 보고 생체 인증으로 남긴 "열리지 않았음 확인"(운영 결정 2026-12-09 (b)).
+   * 서버가 받아 활성 자리를 푼 뒤에만 기록한다. 예전 기록에는 없다(optional)
+   */
+  not_opened: z.strictObject({ at_ms: z.number().int() }).nullable().optional(),
   approved_at_ms: z.number().int(),
   /** 암호화한 PlanSecrets */
   secrets: z.strictObject({ iv: z.string(), ct: z.string(), credential_id: z.string() }),
@@ -79,8 +102,19 @@ export const emptyBook = (): PlanBook => ({ v: 1, current: null, past: [], used_
  * 실행이 enclave에서 아직 살아 있을 수 있는지(새 예산 승인 막기, 철회 버튼 유지). **금고 기록만으로** 판단한다:
  * enclave가 서명한 철회 확인이 있거나 위임장의 탈출 만료가 지났을 때만 끝난 것으로 본다.
  * BAS가 보고한 값(포지션 닫힘)·종료 선택·열기 실패(중계 오류·서명 없는 거부 응답은 BAS가 꾸밀 수 있다)는 끝난 근거가 아니다.
+ * 예외: 열기 실패 실행에 사용자가 생체 인증으로 "열리지 않았음 확인"(not_opened)을 남겼으면 끝난 것으로 본다(운영 결정 2026-12-09 (b)).
+ * 사람이 거래소 화면을 보고 판단한 것이라 완벽하지 않다(추후 보완: enclave 서명 거부, 거래소 조회 대조).
  */
 export function planActive(s: PlanState | null, nowS: number): boolean {
+  if (!planMayBeOpen(s, nowS)) return false;
+  return !(s!.status === "open_failed" && s!.not_opened);
+}
+
+/**
+ * 철회 비밀을 지켜야 하는 실행인지: planActive와 같되 "열리지 않았음 확인"을 끝난 근거로 보지 않는다.
+ * 확인은 사람의 판단이라 틀릴 수 있으므로, 탈출 만료 전에는 금고 삭제를 막고 지난 실행 정리에서 빼지 않으며 철회 버튼을 남긴다(리뷰)
+ */
+export function planMayBeOpen(s: PlanState | null, nowS: number): boolean {
   if (s === null || s.revoke?.state === "confirmed" || nowS >= s.mandate.params.window.exit_expires_s) return false;
   // 봉인 묶음이 금고 밖으로 나간 적 없는 실행(금고 자기 기록: unsent, flow.ts NOT_SENT)은 열렸을 수 없다
   return !planNeverSent(s);
@@ -92,7 +126,18 @@ export function planNeverSent(s: PlanState): boolean {
 }
 
 /**
- * 금고 삭제를 막아야 하는지(#131 운영 결정 2026-12-09): 살아 있을 수 있는 실행(planActive)이 하나라도 있으면 막는다.
+ * 새 승인을 막는 실행인지: 살아 있을 수 있는 실행(planActive)이거나, 수수료 SOL 이체를 보내는 중이라 곧 봉인 묶음을 넘길 수 있는 unsent 실행
+ * (#180 리뷰: 보내는 동안 다른 탭이 새 계획을 열어 두 실행이 함께 넘어가지 않게). 보내는 중 표시는 진입 만료 뒤에는 막지 않는다
+ * (그 뒤에는 completePlanFeeSol이 expired로 넘기지 않는다). 철회·실행 중 화면은 planActive를 그대로 쓴다
+ */
+export function planBusy(s: PlanState | null, nowS: number): boolean {
+  if (s === null) return false;
+  if (planActive(s, nowS)) return true;
+  return s.status === "unsent" && s.fee_sol?.sending_at_ms !== undefined && s.revoke === null && nowS < s.mandate.params.window.entry_expires_s;
+}
+
+/**
+ * 금고 삭제를 막아야 하는지(#131 운영 결정 2026-12-09): 열려 있을 수 있는 실행(planMayBeOpen, "열리지 않았음 확인"한 실행 포함)이 하나라도 있으면 막는다.
  * 철회 확인(enclave 서명 응답) 또는 탈출 만료 뒤에만 지울 수 있다. 기록이 없으면 막지 않고,
  * 읽을 수 없는 기록은 실행이 살아 있는지 알 수 없으므로 막는다(막는 쪽).
  */
@@ -100,7 +145,8 @@ export function planBookBlocksDelete(raw: unknown, nowS: number): boolean {
   if (raw === undefined || raw === null) return false;
   const p = PlanBook.safeParse(raw);
   if (!p.success) return true;
-  return runRegistry(p.data, nowS).active.length > 0;
+  // "열리지 않았음 확인"한 실행도 탈출 만료 전에는 막는다(금고를 지우면 그 실행의 철회 비밀이 사라진다)
+  return [...p.data.past, ...(p.data.current ? [p.data.current] : [])].some((s) => planMayBeOpen(s, nowS));
 }
 
 /** 실행 하나를 기록에 다시 쓴다: 지금 실행이면 current, 지난 실행이면 past의 그 자리. 없으면 예외(오래된 화면 상태로 다른 실행을 덮지 않게) */
@@ -123,10 +169,19 @@ export function displayRun(b: PlanBook, nowS: number): PlanState | null {
   return live ?? b.current;
 }
 
+/**
+ * "열리지 않았음 확인"했지만 탈출 만료 전이라 열려 있을 수 있는 실행(current·past). 확인이 틀렸을 때 철회할 수 있게 화면이 따로 보인다(리뷰).
+ * 활성 실행(planActive)이 아니므로 displayRun이 고르지 않는다
+ */
+export function confirmedNotOpenedRuns(b: PlanBook, nowS: number): PlanState[] {
+  return [...b.past, ...(b.current ? [b.current] : [])].filter((s) => s.not_opened && planMayBeOpen(s, nowS) && !planActive(s, nowS));
+}
+
 /** 금고의 실행 목록(checkArbMandate·봉인 묶음 check.runs). 서버·BAS 값이 아니라 이 기록에서만 만든다 */
 export function runRegistry(b: PlanBook, nowS: number): ArbRunRegistry {
   const all = [...b.past, ...(b.current ? [b.current] : [])];
-  const active = all.filter((s) => planActive(s, nowS)).map((s) => s.run_id);
+  // 보내는 중인 실행도 넣는다: 새 승인은 active가 비어 있어야 하므로(approvePlan) 그동안 막힌다
+  const active = all.filter((s) => planBusy(s, nowS)).map((s) => s.run_id);
   return { active, used: [...new Set([...b.used_run_ids, ...all.map((s) => s.run_id)])] };
 }
 

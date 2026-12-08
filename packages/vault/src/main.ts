@@ -49,7 +49,7 @@ import { HttpArbPairApi } from "./arb-pair/api.js";
 import { renderArbPair } from "./ui/arb-pair.js";
 import { applyDocumentLang, syncServiceWorkerLang, t } from "./i18n/index.js";
 import { HttpArbPlanApi } from "./plan/api.js";
-import { appPlanDeps, idbPlanStore } from "./plan/app.js";
+import { appFeeSolWallet, appPlanDeps, appPlanFeeSolReturn, idbPlanStore } from "./plan/app.js";
 import { renderPlanApprove } from "./ui/plan-approve.js";
 import { planHomeCard, renderPlanRun } from "./ui/plan-run.js";
 import { replaceBlockedNow } from "./ui/plan-guard.js";
@@ -239,7 +239,8 @@ async function render(): Promise<void> {
   // 자동 아비트리지 계획(#131): #/plan/<계획 ID> 승인(G4), #/plan 실행 중·재봉인·철회·종료(G5~G7). 자동 실행 알림도 #/plan으로 온다
   const plan = route.match(/^#\/plan(?:\/(plan_[A-Za-z0-9]{16,64}))?$/);
   if (plan && SERVER_MODE() && device) {
-    const deps = await appPlanDeps(record, planApi);
+    // 메인넷 수수료 SOL은 Phantom으로(#180). 스위치가 꺼져 있으면 이 함수는 불리지 않는다(defaultFeeSolSender가 먼저 막는다)
+    const deps = await appPlanDeps(record, planApi, Date.now, appFeeSolWallet(record, planApi, phantomRelay));
     return plan[1] ? renderPlanApprove(app, go, plan[1], deps) : renderPlanRun(app, go, deps);
   }
   // Phoenix 메인넷 소액 수동 거래(#100): 서버에 연결된 기기에서만. 열림 여부는 화면이 서버에 묻는다
@@ -256,7 +257,10 @@ async function render(): Promise<void> {
     phantomDirect = null;
     phantomShared = null;
     // 가입 중(#142)이면 마무리 뒤 "돌아가기"가 가입 03으로 간다
-    return renderPhantomReturn(app, go, record, phoenixApi, phantomRelay, direct, { shared, inBrowserTab: !isStandalone(), pacifica: pacificaApi, ...(signupStage(record.user_id) ? { backRoute: "#/signup" } : {}) });
+    // 계획 수수료 SOL 요청(#180)이면 계획 쪽 대조·마무리 함수를 넘긴다(그 밖의 요청은 쓰지 않는다)
+    // 계획 의존성을 읽지 못해도 다른 Phantom 요청(연결·위임·주문)의 마무리는 막지 않는다(그때 계획 요청은 마무리하지 않는다)
+    const planReturn = await appPlanDeps(record, planApi).then(appPlanFeeSolReturn, () => undefined);
+    return renderPhantomReturn(app, go, record, phoenixApi, phantomRelay, direct, { shared, inBrowserTab: !isStandalone(), pacifica: pacificaApi, ...(planReturn ? { plan: planReturn } : {}), ...(signupStage(record.user_id) ? { backRoute: "#/signup" } : {}) });
   }
   // 바로 돌아온 응답이 있는데 이 기기가 서버에 연결돼 있지 않으면 조용히 버리지 않고 알린다
   if (route === "#/phantom-return" && phantomDirect) {

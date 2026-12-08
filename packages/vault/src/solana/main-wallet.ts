@@ -98,7 +98,7 @@ export async function walletTransactionSignature(message: Uint8Array, address: s
   } catch {
     throw new Error(t("phx.mw.unreadable"));
   }
-  // 추가 허용은 호출하는 쪽이 명시한다(Phoenix 위임·주문만). 기본은 바이트 완전 일치(계정 순서만 바뀐 메시지도 거부)
+  // 추가 허용은 호출하는 쪽이 명시한다(Phoenix 위임·주문, 계획 수수료 SOL(#180)). 기본은 바이트 완전 일치(계정 순서만 바뀐 메시지도 거부)
   if (!opts.allowWalletAdditions && !bytesEqual(back.message, message)) {
     throw new Error(t("phx.mw.changedStrict", { change: describeChange(message, back.message) }));
   }

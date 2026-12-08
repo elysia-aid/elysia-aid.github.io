@@ -5,6 +5,8 @@ import { lamportsToSol } from "../phoenix/sol-return.js";
 import type { AllowlistReview } from "../plan/allowlist-gate.js";
 import { approvePlan, PlanFlowError, type PlanDeps } from "../plan/flow.js";
 import { buildPlanScope, type PlanProblem, type PlanRowKey, type PlanScope } from "../plan/scope.js";
+import { phantomLaunchUrl } from "../solana/phantom-deeplink.js";
+import { deviceKind } from "./guide.js";
 
 /**
  * 화면 #/plan/<계획 ID>: 자동 아비트리지 계획 승인(시안 G4, 이슈 #131 할 일 1).
@@ -200,7 +202,9 @@ export function planApproveView(
   const card = h(
     "section",
     { class: "card plan-approve", id: "plan-approve", "data-approvable": canApprove ? "1" : "0" },
-    h("p", { class: d.mode === "real" ? "warn real-badge" : "muted small mode-badge", id: "plan-mode" }, t(d.mode === "real" ? "plan.mode.real" : "plan.mode.test")),
+    h("p", { class: d.mode === "real" ? "warn real-badge" : "muted small mode-badge", id: "plan-mode", "data-mode": d.mode }, t(d.mode === "real" ? "plan.mode.real" : "plan.mode.test")),
+    // 실제 모드(규칙 11): 실제 다리만(가상 거래소 없음, Pacifica 자동 다리는 E8 전까지 막힘)
+    d.mode === "real" && h("p", { class: "warn small", id: "plan-real-legs" }, t("plan.realLegs")),
     h("h2", {}, t("plan.title")),
     h(
       "div",
@@ -248,6 +252,8 @@ export function planApproveView(
         { class: "small", id: "plan-fee-sol" },
         t("plan.feeSol", { sol: lamportsToSol(s.feeSolLamports) }),
         s.draftParams?.legs.some((l) => isPhoenixVenue(l.venue) && l.venue === "mock-phoenix") ? ` ${t("plan.feeSol.virtual")}` : "",
+        // 메인넷 다리(실제 모드)면 Phantom 왕복을 미리 알린다(#180)
+        s.draftParams?.legs.some((l) => l.venue === "phoenix") ? ` ${t("plan.feeSol.wallet")}` : "",
       ),
     listView ?? false,
     problems.length > 0 && h("ul", { class: "bad small", id: "plan-problems" }, ...problems.map((p) => h("li", {}, p))),
@@ -265,8 +271,17 @@ export function flowErrorText(e: unknown): string {
   return errorText(e);
 }
 
-/** #/plan/<id>: 서버의 초안 목록에서 그 계획을 찾아 그린다 */
-export async function renderPlanApprove(root: HTMLElement, go: (r: string) => void, planId: string, d: PlanDeps): Promise<void> {
+/**
+ * #/plan/<id>: 서버의 초안 목록에서 그 계획을 찾아 그린다.
+ * navigate: 메인넷 수수료 SOL을 Phantom으로 보낼 때 그 주소로 옮긴다(#180, 스위치가 켜졌을 때만 불린다)
+ */
+export async function renderPlanApprove(
+  root: HTMLElement,
+  go: (r: string) => void,
+  planId: string,
+  d: PlanDeps,
+  navigate: (url: string) => void = (url) => location.assign(phantomLaunchUrl(url, deviceKind())),
+): Promise<void> {
   let drafts: unknown[] = [];
   try {
     drafts = await d.api.drafts();
@@ -292,8 +307,17 @@ export async function renderPlanApprove(root: HTMLElement, go: (r: string) => vo
         btn.disabled = true;
         out.textContent = t("plan.working");
         try {
-          await approvePlan(raw, [ui.accepted[0], ui.accepted[1]], d, { approveAllowlist: ui.allowlistOk && ui.shownList ? ui.shownList : undefined, reviewedAtS: ui.reviewedAtS });
-          go("#/plan");
+          let wallet = false;
+          await approvePlan(raw, [ui.accepted[0], ui.accepted[1]], d, {
+            approveAllowlist: ui.allowlistOk && ui.shownList ? ui.shownList : undefined,
+            reviewedAtS: ui.reviewedAtS,
+            onWallet: (url) => {
+              wallet = true;
+              navigate(url);
+            },
+          });
+          // Phantom으로 간 경우 돌아오면 Phantom 마무리 화면이 이어 간다
+          if (!wallet) go("#/plan");
         } catch (e) {
           // 화면이 오래 열려 있었다: 새 기간으로 다시 그리고 다시 확인하게 한다
           if (e instanceof PlanFlowError && e.code === "review_stale") {
