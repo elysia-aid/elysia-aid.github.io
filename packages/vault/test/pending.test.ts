@@ -38,13 +38,14 @@ const sources = (o: Partial<{ a: ExchangeApprovalRequest[]; l: LimitRequest[]; p
 });
 
 describe("#/pending: go straight to the waiting approval (#123)", () => {
-  it("0 → home, 1 → that screen (general approval, Phoenix order with its ID, limit share), many → list", async () => {
+  it("0 → home, 1 → that screen (general approval, Phoenix order with its ID, limit share), many → home inbox (#143)", async () => {
     expect(pendingTarget((await collectPending(sources({}))).items)).toBe("#/");
     expect(pendingTarget((await collectPending(sources({ a: [withdraw("apv_w1")] }))).items)).toBe("#/approval/apv_w1");
     expect(pendingTarget((await collectPending(sources({ p: [phoenix("apv_p1")] }))).items)).toBe("#/phoenix/apv_p1");
     expect(pendingTarget((await collectPending(sources({ l: [limit("lim_abcdefgh")] }))).items)).toBe("#/limits/lim_abcdefgh");
     const many = await collectPending(sources({ a: [withdraw("apv_w1")], p: [phoenix("apv_p1")], l: [limit("lim_abcdefgh")] }));
-    expect(pendingTarget(many.items)).toBeNull();
+    // 여러 건이면 홈 위쪽의 통합 승인함으로 간다(#143에서 #/pending 임시 목록을 홈으로 승격)
+    expect(pendingTarget(many.items)).toBe("#/");
     expect(many.items.map((i) => i.route)).toEqual(["#/approval/apv_w1", "#/phoenix/apv_p1", "#/limits/lim_abcdefgh"]);
   });
 
@@ -55,13 +56,24 @@ describe("#/pending: go straight to the waiting approval (#123)", () => {
     expect((await collectPending(sources({}, { a: true, l: true, p: true }))).failed).toBe(true);
     const bad = await collectPending(sources({ a: [withdraw("apv_../../x")], p: [phoenix("not-an-id")], l: [limit("lim_<b>")] }));
     expect(bad.items).toEqual([]);
+    // 실패한 목록을 알려 준다(홈 승인함이 "일부를 불러오지 못함"을 보인다)
+    expect(r.failedSources).toEqual(["limits", "phoenix"]);
+    expect(bad.failedSources).toEqual([]);
   });
 
-  it("the list shows each item as text and opens its screen when pressed", async () => {
+  it("Upbit approvals carry the exchange name in front (as the old home list did)", async () => {
+    const up = { ...withdraw("apv_u1"), exchange: "upbit" } as unknown as ExchangeApprovalRequest;
+    const { items } = await collectPending(sources({ a: [up, withdraw("apv_m1")] }));
+    expect(items[0]!.label.split(" · ")[0]).not.toBe(items[1]!.label.split(" · ")[0]);
+    expect(items[0]!.label).toContain(" · ");
+    expect(items[1]!.label.startsWith(items[0]!.label.split(" · ")[0]!)).toBe(false);
+  });
+
+  it("the full list (#/requests) shows each item as text and opens its screen when pressed", async () => {
     const root = document.createElement("div");
     const went: string[] = [];
-    const { items } = await collectPending(sources({ a: [withdraw("apv_w1")], p: [{ ...phoenix("apv_p1"), params: { ...phoenix("apv_p1").params, market: "<img src=x>" } } as PhoenixOrderApproval] }));
-    renderPendingList(root, items, (r) => went.push(r));
+    const c = await collectPending(sources({ a: [withdraw("apv_w1")], p: [{ ...phoenix("apv_p1"), params: { ...phoenix("apv_p1").params, market: "<img src=x>" } } as PhoenixOrderApproval] }));
+    renderPendingList(root, c, (r) => went.push(r));
     const buttons = [...root.querySelectorAll<HTMLButtonElement>("#pending-list button.list-item")];
     expect(buttons).toHaveLength(2);
     // 서버가 준 글자는 마크업이 아니라 글자로만 들어간다

@@ -25,6 +25,11 @@ export const PHOENIX_VAULT_API = {
   delegateHandoffOptions: "/vault/phoenix/delegate/handoff/options",
   delegateHandoff: "/vault/phoenix/delegate/handoff",
   pending: "/vault/phoenix/orders/pending",
+  /**
+   * 홈 거래소 목록의 잔고(#143). 서버가 위임 기록의 메인 지갑 주소로 기존 공개 조회(솔라나 DEX 공개 조회의 Phoenix 트레이더 상태)를 부른다.
+   * 표시용 읽기만 한다. 새 외부 호스트·경로는 없다(규칙 11 공개 조회 예외의 허용 표 그대로).
+   */
+  balance: "/vault/phoenix/balance",
   context: (id: string) => `/vault/phoenix/orders/${encodeURIComponent(id)}/context`,
   submit: (id: string) => `/vault/phoenix/orders/${encodeURIComponent(id)}/submit`,
   reject: (id: string) => `/vault/phoenix/orders/${encodeURIComponent(id)}/reject`,
@@ -69,6 +74,16 @@ export const PhoenixInfoResponse = z.strictObject({
   used_today_usdc: z.string(),
 });
 export type PhoenixInfoResponse = z.infer<typeof PhoenixInfoResponse>;
+
+/**
+ * 홈 잔고(#143, 표시용). balance_usdc: 트레이더 0번 서브계정의 유효 담보(없으면 담보) USDC 소수 문자열. 계정이 없으면 null.
+ * fetched_at: 서버가 공개 조회로 받아 온 시각(ISO, 캐시면 처음 받은 시각).
+ */
+export const PhoenixBalanceResponse = z.strictObject({
+  balance_usdc: z.string().regex(/^-?\d{1,30}(\.\d{1,30})?$/).nullable(),
+  fetched_at: z.string().max(40),
+});
+export type PhoenixBalanceResponse = z.infer<typeof PhoenixBalanceResponse>;
 
 export const PhoenixProbeRequest = z.strictObject({ authority: Pubkey, trader_pda_index: PdaIndex });
 export type PhoenixProbeRequest = z.infer<typeof PhoenixProbeRequest>;

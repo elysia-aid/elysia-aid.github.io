@@ -108,11 +108,12 @@ describe("home group in English (#134)", () => {
 
   it("pending list, session settings, push texts", async () => {
     useLangForTest("en");
-    const { items } = await collectPending({ approvals: async () => [], limits: async () => [{ id: "lim_abcdefgh", created_at: "2026-12-08T03:00:00.000Z", expires_at: "2026-12-08T03:05:00.000Z" }], phoenix: async () => [phoenix] });
+    const c = await collectPending({ approvals: async () => [], limits: async () => [{ id: "lim_abcdefgh", created_at: "2026-12-08T03:00:00.000Z", expires_at: "2026-12-08T03:05:00.000Z" }], phoenix: async () => [phoenix] });
     const root = document.createElement("div");
-    renderPendingList(root, items, noop);
+    renderPendingList(root, c, noop);
     expect(root.textContent).toContain("Phoenix SOL-PERP Buy 0.5 (mainnet)");
     expect(root.textContent).toContain("2 requests are waiting");
+    expect(root.querySelector("h1")!.textContent).toBe("All requests");
     expect(root.textContent).not.toMatch(HANGUL);
 
     const s = sessionSettingsCard();

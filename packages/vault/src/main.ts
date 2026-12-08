@@ -6,7 +6,11 @@ import { createApi, DemoVaultApi, SERVER_MODE } from "./api.js";
 import { onboardingRoute, resumeSignup, startOnboarding, type OnboardingCtx } from "./ui/onboarding.js";
 import { signupRoute, signupStage } from "./signup-progress.js";
 import { walletStepBusy } from "./ui/signup-wallet.js";
-import { buildFooter, readinessCard, renderReregister, renderWelcome, stage1HomeView, vaultCheckCard } from "./ui/home.js";
+import { buildFooter, loadOnboarding, readinessCard, readinessView, renderReregister, renderWelcome, stage1HomeView, vaultCheckCard } from "./ui/home.js";
+import { askClaudeCard, connectionRow, enabledVenues, fillPhoenixBalance, gapCard, inboxCard, loadVenueState, venuesCard } from "./ui/hub.js";
+import { accountLine } from "./ui/space.js";
+import { connectedAiLine } from "./ui/guide.js";
+import { loadPhoenixDelegateKey } from "./store.js";
 import { demoCard, pendingCard, renderApproval } from "./ui/approvals.js";
 import { renderLimitShare } from "./ui/limits.js";
 import { renderSettings } from "./ui/settings.js";
@@ -29,7 +33,7 @@ import { refuseIfFramed } from "./frame-guard.js";
 import { renderPacificaAgent } from "./ui/pacifica-agent.js";
 import { renderConsent } from "./ui/consent.js";
 import { pacificaAgentAvailable } from "./pacifica/agent-flow.js";
-import { phoenixPendingCard, renderPhoenix } from "./ui/phoenix.js";
+import { renderPhoenix } from "./ui/phoenix.js";
 import { HttpPhoenixApi, HttpPhoenixHandoffApi } from "./phoenix/api.js";
 import { renderPhoenixPc } from "./ui/phoenix-pc.js";
 import { parseHandoffHash } from "./phoenix/flow.js";
@@ -38,7 +42,7 @@ import { HttpPhantomRelayApi } from "./solana/phantom-relay-api.js";
 import { phantomPendingCard, phantomRedirectRoute, renderPhantomRelayDrop, renderPhantomReturn, shareDirectResponse } from "./ui/phantom-return.js";
 import { idbPhantomStore } from "./phoenix/phantom-flow.js";
 import { loadPhantomPending } from "./store.js";
-import { collectPending, pendingTarget, renderPendingList } from "./ui/pending.js";
+import { collectPending, pendingTarget, phoenixPendingSource, renderPendingList } from "./ui/pending.js";
 import { applyDocumentLang, syncServiceWorkerLang, t } from "./i18n/index.js";
 
 const app = document.getElementById("app")!;
@@ -194,12 +198,15 @@ async function render(): Promise<void> {
       limits: () => api.limitRequests(),
       phoenix: () => phoenixApi.pending(),
     });
-    const target = failed ? "#/" : pendingTarget(items);
-    // 뒤로 가기로 #/pending에 다시 오지 않게 바꿔 끼운다
-    if (target !== null) return replaceRoute(target);
-    return renderPendingList(app, items, go);
+    // 뒤로 가기로 #/pending에 다시 오지 않게 바꿔 끼운다. 여러 건이면 홈(위쪽 통합 승인함, #143)
+    return replaceRoute(failed ? "#/" : pendingTarget(items));
   }
   if (route === "#/pending") return replaceRoute("#/");
+  // 전체 요청 목록(#143, 홈 승인함의 "All requests >")
+  if (route === "#/requests" && SERVER_MODE() && device) {
+    const c = await collectPending({ approvals: () => api.pending(), limits: () => api.limitRequests(), phoenix: phoenixPendingSource(() => phoenixApi.info(), () => phoenixApi.pending()) });
+    return renderPendingList(app, c, go);
+  }
   // Phoenix 메인넷 소액 수동 거래(#100): 서버에 연결된 기기에서만. 열림 여부는 화면이 서버에 묻는다
   // #/phoenix/<승인 ID>: 알림에서 온 주문으로 옮겨 강조한다(#123)
   const phx = route.match(/^#\/phoenix(?:\/(apv_[A-Za-z0-9_-]{1,64}))?$/);
@@ -226,6 +233,8 @@ async function render(): Promise<void> {
   const lim = route.match(/^#\/limits\/(lim_[A-Za-z0-9_-]+)$/);
   if (lim && SERVER_MODE()) return renderLimitShare(app, lim[1]!, record, api, go);
 
+  if (SERVER_MODE() && device) return renderHub(record);
+
   mount(
     app,
     h("header", { class: "top" }, h("h1", {}, t("home.title")),
@@ -233,19 +242,55 @@ async function render(): Promise<void> {
     sessionBand(() => void render()),
     // iPhone Safari 탭에서 연 금고: 홈 화면 앱과 저장소가 따로라는 것을 알린다(잘못 연 경우 안내). 다른 기기는 표시하지 않는다.
     deviceKind() === "ios" && installGuide("ios", isStandalone(), true),
-    SERVER_MODE() && !device
+    // 서버에 연결된 기기는 위 renderHub가 그린다. 여기는 연결 전(서버 모드)과 데모 모드뿐이다
+    SERVER_MODE()
       ? linkCard((l) => {
           setDevice(l);
           void render();
         })
       : await pendingCard(api, go),
-    SERVER_MODE() && device && (await readinessCard(api, go, () => void render())),
-    SERVER_MODE() && device && (await phoenixPendingCard(phoenixApi, go)),
-    SERVER_MODE() && device && (await phantomPendingCard(go)),
     api instanceof DemoVaultApi && demoCard(api, () => void render(), record.meta.exchange === "upbit" ? "upbit" : "mexc"),
     vaultCheckCard(record),
     buildFooter(),
   );
+}
+
+/**
+ * 서버에 연결된 금고의 홈(#143, 시안 F·I). 순서: Ask Claude → 통합 승인함 → 거래소 목록 → Gap Arbitrage → 할 일 → 연결 정보.
+ * 서버 호출은 함께 시작하고, Phoenix 잔고·갭 시세는 화면을 그린 뒤 채운다(홈을 막지 않게).
+ */
+async function renderHub(rec: VaultRecord): Promise<void> {
+  // Phoenix 열림 여부(info)는 한 번만 묻고 승인함·거래소 목록이 같이 쓴다(닫힌 서버는 승인함 경고에서 뺀다, 리뷰 2회차)
+  const infoP = phoenixApi.info();
+  infoP.catch(() => {});
+  const [pending, venues, st, phantomCard] = await Promise.all([
+    collectPending({ approvals: () => api.pending(), limits: () => api.limitRequests(), phoenix: phoenixPendingSource(() => infoP, () => phoenixApi.pending()) }),
+    loadVenueState({ info: () => infoP }, idbPhantomStore(), () => loadPhoenixDelegateKey()),
+    loadOnboarding(api),
+    phantomPendingCard(go),
+  ]);
+  const enabled = enabledVenues(venues);
+  const venueCard = venuesCard(venues, go);
+  // 가격 출처는 후속 이슈(사용자 결정 2026-12-08 1번): 지금은 없으므로 "준비 중"으로 보인다
+  const gap = gapCard(null, venues, go);
+  const p = venues.phoenix;
+  const v = p.kind === "enabled" && p.keyMismatch ? "check" : p.kind;
+  mount(
+    app,
+    h("header", { class: "top" }, h("h1", {}, t("home.title")), h("button", { class: "link settings-link", onclick: () => go("#/settings") }, t("home.settings"))),
+    sessionBand(() => void render()),
+    deviceKind() === "ios" && installGuide("ios", isStandalone(), true),
+    askClaudeCard(enabled),
+    inboxCard(pending, go),
+    phantomCard,
+    venueCard,
+    gap.el,
+    st && readinessView(st, api, go, () => void render(), { compact: true, ...(v === "off" || v === "wallet" || v === "enabled" || v === "check" ? { venue: v } : {}) }),
+    st ? connectionRow(st.ai_clients, accountLine(st.account), connectedAiLine(st.ai_client_names, st.ai_clients)) : connectionRow(null),
+    vaultCheckCard(rec),
+    buildFooter(),
+  );
+  if (venues.phoenix.kind === "enabled") void fillPhoenixBalance(venueCard, phoenixApi);
 }
 
 /** 상단 띠에 서버 모드 배지를 단다(#124: 실제 모드면 "실제 모드", 개발·테스트 모드의 모의 거래소면 "모의 거래소") */

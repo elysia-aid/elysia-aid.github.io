@@ -255,19 +255,32 @@ interface ReadyItem {
  * 항목마다 무엇을 위한 것인지와 해야 할 일 버튼을 붙인다. 데모 모드에서는 보이지 않는다.
  */
 export async function readinessCard(api: VaultApi, go: (r: string) => void, refresh: () => void): Promise<HTMLElement | false> {
-  let st;
+  const st = await loadOnboarding(api);
+  return st ? readinessView(st, api, go, refresh) : false;
+}
+
+/** 준비 상태를 읽는다. 연결이 끊긴 경우(다른 곳에서 로그인 포함)는 승인함 자리에서 알리므로 여기서는 null */
+export async function loadOnboarding(api: VaultApi): Promise<OnboardingStatus | null> {
   try {
-    st = await api.onboardingStatus();
+    return (await api.onboardingStatus()) ?? null;
   } catch {
-    // 연결이 끊긴 경우(다른 곳에서 로그인 포함)는 대기 중 승인 카드 자리에서 알린다(approvals.ts pendingCard)
-    return false;
+    return null;
   }
-  if (!st) return false;
-  return readinessView(st, api, go, refresh);
+}
+
+/**
+ * 할 일 목록 옵션(#143).
+ * - venue: 거래소 켜기 항목(가입 05에서 옮겨 옴). off = 지갑 연결부터, wallet = 지갑만 연결함 → 거래소 켜기, enabled = 끝남,
+ *   check = 위임 기록은 있지만 이 폰의 위임 키가 다름(확인 필요). 없으면 항목을 두지 않는다.
+ * - compact: 새 홈에서는 계정 줄·연결된 AI 줄을 "Connected to Claude" 접는 행으로 옮기고, 준비 완료의 예시 문장은 Ask Claude 카드가 보여 준다.
+ */
+export interface ReadinessOptions {
+  venue?: "off" | "wallet" | "enabled" | "check";
+  compact?: boolean;
 }
 
 /** 준비 상태 카드 본문(상태는 인자로 받는다. 미리보기가 예시 상태로 그린다) */
-export function readinessView(st: OnboardingStatus, api: VaultApi, go: (r: string) => void, refresh: () => void): HTMLElement {
+export function readinessView(st: OnboardingStatus, api: VaultApi, go: (r: string) => void, refresh: () => void, opts: ReadinessOptions = {}): HTMLElement {
   const btn = (label: string, fn: () => Promise<unknown> | void) => {
     const b = h("button", { class: "secondary small-btn" }, label);
     b.addEventListener("click", async () => {
@@ -350,6 +363,18 @@ export function readinessView(st: OnboardingStatus, api: VaultApi, go: (r: strin
           status: st.whitelist_wait_hours > 0 ? t("home.ready.wl.hoursLeft", { h: st.whitelist_wait_hours }) : undefined,
         },
   ];
+  // 거래소 켜기(#143, 가입 05에서 옮겨 옴): Phoenix 위임 기록이 있으면 끝남(사용자 결정 2026-12-08 3번)
+  if (opts.venue)
+    all.push(
+      opts.venue === "enabled"
+        ? { name: t("hub.todo.enable.name"), why: t("hub.todo.enable.doneWhy"), state: "done" }
+        : opts.venue === "check"
+        ? // 위임 기록은 있지만 이 폰의 위임 키가 다르거나 없다(리뷰 1회차): 끝남으로 세지 않고 확인을 권한다
+          { name: t("hub.todo.enable.name"), why: t("hub.todo.check.why"), state: "todo", action: btn(t("hub.todo.check.action"), () => go("#/phoenix")) }
+        : opts.venue === "wallet"
+        ? { name: t("hub.todo.enable.name"), why: t("hub.todo.enable.why"), state: "todo", action: btn(t("hub.todo.enable.action"), () => go("#/phoenix")) }
+        : { name: t("hub.todo.wallet.name"), why: t("hub.todo.wallet.why"), state: "todo", action: btn(t("hub.todo.wallet.action"), () => go("#/phoenix")) },
+    );
   const items: ReadyItem[] = all.filter((i) => cex || !i.cexOnly);
   const counted = items.filter((i) => i.state !== "skip");
   const done = counted.filter((i) => i.state === "done").length;
@@ -361,14 +386,14 @@ export function readinessView(st: OnboardingStatus, api: VaultApi, go: (r: strin
     "section",
     { class: "card ready" },
     h("h2", {}, t("home.ready.title"), h("span", { class: "badge" }, `${done}/${counted.length}`)),
-    accountLine(st.account),
-    // 연결 직후 계정 혼동 확인: 어떤 AI가 이 계정에 연결됐는지 이름으로 보여 준다
-    connectedAiLine(st.ai_client_names, st.ai_clients),
+    !opts.compact && accountLine(st.account),
+    // 연결 직후 계정 혼동 확인: 어떤 AI가 이 계정에 연결됐는지 이름으로 보여 준다(새 홈에서는 "Connected to Claude" 행으로 옮긴다)
+    !opts.compact && connectedAiLine(st.ai_client_names, st.ai_clients),
     !st.account.name && h("p", { class: "small" }, t("home.ready.noName"), h("button", { class: "link", onclick: () => go("#/settings") }, t("home.ready.setName"))),
     next
       ? h("p", { class: "next-hint" }, t("home.ready.next"), h("strong", {}, next.name))
       : done === counted.length
-      ? h("div", { class: "next-hint" }, h("p", { class: "ok" }, t("home.ready.done")), firstPromptBox(st.exchange))
+      ? h("div", { class: "next-hint" }, h("p", { class: "ok" }, t("home.ready.done")), !opts.compact && firstPromptBox(st.exchange))
       : h("p", { class: "next-hint muted" }, t("home.ready.waiting")),
     h(
       "ul",

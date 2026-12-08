@@ -18,8 +18,6 @@ export const phoenix = defineDict({
     "phx.err.server": "서버 오류 {status}",
 
     // ── 홈 카드 ──
-    "phx.pending.title": "Phoenix 주문 승인 대기",
-    "phx.pending.body": "메인넷 주문 {n}건이 승인을 기다립니다.",
 
     // ── 화면 #/phoenix ──
     "phx.main.title": "Phoenix 수동 거래",
@@ -389,8 +387,6 @@ export const phoenix = defineDict({
     "phx.err.server": "Server error {status}",
 
     // ── 홈 카드 ──
-    "phx.pending.title": "Phoenix orders awaiting approval",
-    "phx.pending.body": "{n} mainnet order(s) awaiting approval.",
 
     // ── 화면 #/phoenix ──
     "phx.main.title": "Phoenix manual trading",

@@ -268,6 +268,23 @@ ul.ready-list .name { font-weight: 600; }
 ul.ready-list li.next { border: 1px solid var(--warn-fg); border-radius: 10px; padding: 10px; margin: 4px -4px; background: var(--warn-bg); }
 ul.ready-list li.next + li { border-top: none; }
 
+/* ── 홈 재설계(#143): 카드 머리 오른쪽 링크, Ask Claude 예시, 거래소 목록, 갭 ── */
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.card-head h2 { margin: 0; }
+.card-head button.link { width: auto; margin: 0; }
+ul.ask-examples { list-style: none; margin: 0; padding: 0; }
+ul.ask-examples li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 4px 0; }
+ul.ask-examples .quote { flex: 1; min-width: 0; margin: 0; }
+ul.ask-examples button.small-btn { margin: 0; }
+.start-sentence { margin: 10px 0; }
+ul.venue-list { list-style: none; margin: 0; padding: 0; }
+ul.venue-list li { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+ul.venue-list li:first-child { border-top: none; }
+ul.venue-list .body { flex: 1; min-width: 0; }
+ul.venue-list .name { font-weight: 600; }
+ul.venue-list button.small-btn { margin: 0; }
+.gap-big { font-size: 22px; font-weight: 700; margin: 4px 0; }
+
 /* ── 승인 흐름 띠: 원형 마커 4개를 선으로 잇는다. 지금 단계(이 금고)는 금고 색으로 강조 ── */
 ol.flow { list-style: none; position: relative; display: grid; grid-template-columns: repeat(4, 1fr); margin: 4px 0 8px; padding: 0; }
 ol.flow::before { content: ""; position: absolute; top: 13px; left: 12.5%; right: 12.5%; height: 2px; background: var(--line); }

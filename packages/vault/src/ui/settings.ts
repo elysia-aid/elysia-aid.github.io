@@ -124,11 +124,7 @@ export async function renderSettings(
       h("h2", {}, t("set.pacCard.title")),
       h("p", { class: "muted small" }, t("set.pacCard.desc")),
       h("button", { class: "secondary", onclick: () => go("#/pacifica-agent") }, t("common.open"))),
-    // Phoenix 메인넷 소액 수동 거래(#100): 서버에 연결된 기기에서만. 서버가 닫혀 있으면 화면이 이유를 보여 준다
-    record && SERVER_MODE() && device && h("section", { class: "card" },
-      h("h2", {}, t("set.phx.title")),
-      h("p", { class: "muted small" }, t("set.phx.desc")),
-      h("button", { class: "secondary", id: "open-phoenix", onclick: () => go("#/phoenix") }, t("common.open"))),
+    // Phoenix 화면(#100)으로 가는 입구는 홈의 거래소 목록이다(#143). 설정에는 두지 않는다
     // 기술 진단 정보(PRF, origin, 저장소 유지 등)는 평소에는 접어 둔다. 문제가 생기면 운영자가 이 화면 캡처를 받는다.
     h("section", { class: "card", id: "troubleshoot" },
       h("h2", {}, t("set.trouble.title")),

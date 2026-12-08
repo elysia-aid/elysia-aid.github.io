@@ -35,21 +35,7 @@ const short = (s: string) => (s.length > 16 ? `${s.slice(0, 6)}…${s.slice(-6)}
 /** replaceChildren·append에 넘길 때 빈 값(조건부 요소)을 뺀다 */
 const keep = (...xs: (Node | string | false | null | undefined)[]): (Node | string)[] => xs.filter((x): x is Node | string => !!x);
 
-/** 홈 카드: 서버가 열려 있고 승인 대기 Phoenix 주문이 있을 때만 보인다(오류는 조용히 넘긴다) */
-export async function phoenixPendingCard(api: PhoenixApi, go: (r: string) => void): Promise<HTMLElement | null> {
-  try {
-    const info = await api.info();
-    if (!info.enabled || !info.link) return null;
-    const n = (await api.pending()).length;
-    if (n === 0) return null;
-    return h("section", { class: "card", id: "phoenix-pending" },
-      h("h2", {}, t("phx.pending.title")),
-      h("p", {}, t("phx.pending.body", { n })),
-      h("button", { onclick: () => go("#/phoenix") }, t("common.open")));
-  } catch {
-    return null;
-  }
-}
+// 홈의 Phoenix 주문 대기 카드는 #143에서 홈 통합 승인함(ui/hub.ts inboxCard)으로 합쳤다
 
 export interface PhoenixScreenOptions {
   win?: Window;

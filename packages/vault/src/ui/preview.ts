@@ -13,7 +13,8 @@ import { policyForm, recommendedPolicy } from "./policy-form.js";
 import { connectAiBody } from "./connect-ai.js";
 import { approvalParamsView, approvalRefView, flowStrip } from "./approvals.js";
 import { approvalSummary } from "../upbit-format.js";
-import { limitsDiagram, replacedCard } from "./guide.js";
+import { connectedAiLine, limitsDiagram, replacedCard } from "./guide.js";
+import { askClaudeCard, connectionRow, enabledVenues, gapCardView, inboxCard, venuesCard, type VenueState } from "./hub.js";
 import { t } from "../i18n/index.js";
 
 /**
@@ -294,17 +295,22 @@ export const SCREENS: Screen[] = [
     get title() {
       return t("home.preview.s.home");
     },
-    build: (now) => [
-      h("header", { class: "top" }, h("h1", {}, t("home.title")), h("button", { class: "link settings-link" }, t("home.settings"))),
-      h(
-        "section",
-        { class: "card" },
-        h("h2", {}, t("home.preview.pendingTitle")),
-        h("button", { class: "list-item" }, h("div", {}, `${ex()} · ${approvalSummary(sampleOrder(now))}`), h("div", { class: "muted small time-left" }, t("home.preview.timeLeft"))),
-      ),
-      readinessView(sampleStatus(), previewApi, noop, noop),
-      buildFooter(),
-    ],
+    // 홈 재설계(#143): Ask Claude → 통합 승인함 → 거래소 목록 → Gap Arbitrage(준비 중) → 할 일 → 연결 정보
+    build: (now) => {
+      const order = sampleOrder(now);
+      const st = { ...sampleStatus(), exchange: "none", read_key_required: false, address_book: 0 } as OnboardingStatus;
+      const venues: VenueState = { phoenix: { kind: "enabled", keyMismatch: false }, pacificaReady: false };
+      return [
+        h("header", { class: "top" }, h("h1", {}, t("home.title")), h("button", { class: "link settings-link" }, t("home.settings"))),
+        askClaudeCard(enabledVenues(venues)),
+        inboxCard({ items: [{ kind: "approval", route: "#/preview/approve-order", label: `${ex()} · ${approvalSummary(order)}`, expires_at: order.expires_at }], failed: false, failedSources: [] }, noop),
+        venuesCard(venues, noop, { kind: "ok", usdc: "48.20" }),
+        gapCardView({ kind: "soon" }, enabledVenues(venues), venues.pacificaReady, noop),
+        readinessView(st, previewApi, noop, noop, { compact: true, venue: "enabled" }),
+        connectionRow(st.ai_clients, accountLine(st.account), connectedAiLine(st.ai_client_names, st.ai_clients)),
+        buildFooter(),
+      ];
+    },
   },
   {
     slug: "approve-order",

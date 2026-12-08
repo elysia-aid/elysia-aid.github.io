@@ -1,6 +1,7 @@
 import {
   PHOENIX_HANDOFF_API,
   PHOENIX_VAULT_API,
+  PhoenixBalanceResponse,
   PhoenixDelegatePrepareResponse,
   PhoenixHandoffPrepareResponse,
   PhoenixHandoffOptionsResponse,
@@ -32,6 +33,8 @@ export interface PhoenixApi {
   /** 2단계: 패스키 assertion을 보내 1회용 코드를 받는다(서버가 검증한 뒤에만) */
   delegateHandoff(req: PhoenixHandoffVerifyRequest): Promise<PhoenixHandoffResponse>;
   pending(): Promise<PhoenixPendingResponse["approvals"]>;
+  /** 홈 잔고(#143, 표시용). 서버가 위임 기록의 지갑으로 공개 조회한다. 시험용 가짜는 없어도 된다(홈이 "잔고 없음"으로 그린다) */
+  balance?(): Promise<PhoenixBalanceResponse>;
   context(id: string): Promise<PhoenixOrderContextResponse>;
   submit(id: string, transaction: string): Promise<PhoenixSendResponse>;
   reject(id: string, body: PhoenixRejectRequest): Promise<void>;
@@ -85,6 +88,9 @@ export class HttpPhoenixApi implements PhoenixApi {
   }
   async pending() {
     return PhoenixPendingResponse.parse(await this.call("GET", PHOENIX_VAULT_API.pending)).approvals;
+  }
+  async balance() {
+    return PhoenixBalanceResponse.parse(await this.call("GET", PHOENIX_VAULT_API.balance));
   }
   async context(id: string) {
     return PhoenixOrderContextResponse.parse(await this.call("POST", PHOENIX_VAULT_API.context(id)));
