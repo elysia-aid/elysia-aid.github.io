@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ArbRunParams, arbParamsPhase, checkArbParams, cancelDeadlineS, requiredLimitClass, marginCapMicro, notionalCapMicro, type ArbRunParamsInput } from "../src/arb-params.js";
+import { ArbRunParams, arbParamsPhase, checkArbParams, checkEntryRound, checkEntryWindow, cancelDeadlineS, maxEntryRounds, requiredLimitClass, marginCapMicro, notionalCapMicro, type ArbRunParamsInput } from "../src/arb-params.js";
 import { ARB_POLICY, ARB_VENUE_CAPABILITIES, ARB_VENUES, looserPolicyKeys, resolveStopMode, type ArbMode } from "../src/arb-policy.js";
 import { microToUsdc, mulBpsCeil, mulBpsFloor, usdcToMicro, CanonicalDecimal } from "../src/arb-decimal.js";
 import { DAY, T0, normalParams, smallParams } from "./arb-fixtures.js";
@@ -77,6 +77,33 @@ test("stop is required: params without stop (or without any stop field) do not p
   assert.equal(ArbRunParams.safeParse({ ...p, stop: { price_bps: 300, limit_tolerance_bps: 100 } }).success, false);
   const { window: _w, ...noWindow } = normalParams();
   assert.equal(ArbRunParams.safeParse(noWindow).success, false, "expiry is required");
+});
+
+test("entry rounds: several entries before any exit are one round; an entry after an exit is a new round, refused at reentry_max 0", () => {
+  const p = { reentry_max: 0 };
+  assert.equal(maxEntryRounds(p), 1);
+  assert.deepEqual(checkEntryRound(p, 0, false), { ok: true, round: 1 });
+  assert.deepEqual(checkEntryRound(p, 1, false), { ok: true, round: 1 }); // 같은 국면의 다음 진입 주문
+  const r = checkEntryRound(p, 1, true);
+  assert.equal(r.ok, false);
+  assert.equal(!r.ok && r.code, "reentry_not_allowed");
+  // 정책 상한(maxReentries 0)보다 큰 reentry_max도 정책 상한으로 자른다(위임장 검사가 먼저 막지만 enclave 쪽도 넘지 않게)
+  assert.equal(maxEntryRounds({ reentry_max: 3 }), 1);
+  assert.equal(checkEntryRound({ reentry_max: 3 }, 1, true).ok, false);
+});
+
+test("entry window: defaults to the policy cap (300s), larger values are rejected, entries only within the window from the first entry", () => {
+  const p = ArbRunParams.parse(normalParams());
+  assert.equal(p.entry_window_s, ARB_POLICY.maxEntryRoundWindowSec);
+  assert.equal(ARB_POLICY.maxEntryRoundWindowSec, 300);
+  assert.deepEqual(codes({ ...normalParams(), entry_window_s: 301 }), ["over_entry_round_window"]);
+  assert.deepEqual(codes({ ...normalParams(), entry_window_s: 300 }), ["ok"]);
+  assert.deepEqual(checkEntryWindow(p, null, T0), { ok: true }); // 첫 진입
+  assert.deepEqual(checkEntryWindow(p, T0, T0 + 299), { ok: true });
+  const closed = checkEntryWindow(p, T0, T0 + 300);
+  assert.equal(!closed.ok && closed.code, "entry_window_closed");
+  // 더 짧은 기간은 그대로 쓴다
+  assert.equal(checkEntryWindow({ entry_window_s: 60 }, T0, T0 + 60).ok, false);
 });
 
 test("reentry defaults to 0 (off); any reentry is rejected by policy", () => {

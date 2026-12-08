@@ -319,14 +319,18 @@ export type DeviceReplacedError = z.infer<typeof DeviceReplacedError>;
  * 주소록 공개 사본. 금고가 원본(암호문 안)이고, 서버는 라벨 → 주소 해석에만 쓴다(D9). 전체 교체.
  * 메모(secondary_address)·거래소(exchange)도 서버 저장소에 함께 둔다(서버는 그 거래소용 지갑으로만 출금 요청을 만든다).
  * 거래소별 지갑 1개 제한은 금고가 집행한다(업비트: 온보딩·봉투 저장·checkApproval). 서버 사본은 금고 주소록을 그대로 받는다.
+ * 빈 목록은 "모두 지움"이다(#128: 금고 설정에서 주소를 모두 지우면 서버 사본도 비운다).
  */
 export const AddressBookSync = z.strictObject({
-  entries: z.array(AddressBookEntry).min(1).max(50),
+  entries: z.array(AddressBookEntry).max(50),
 });
 export type AddressBookSync = z.infer<typeof AddressBookSync>;
 
-/** mock = MEXC형 모의, mock-upbit = 업비트형 모의, mexc = 실제 MEXC 어댑터 */
-export const ExchangeKind = z.enum(["mock", "mock-upbit", "mexc"]);
+/**
+ * none = 거래소 설정 없음(#128, 새 서버의 기본), mexc = 실제 MEXC 어댑터.
+ * mock(MEXC형 모의)·mock-upbit(업비트형 모의)는 제품 서버에서 뺐다(테스트 대역만). 금고 가입 개편 PR에서 금고 화면과 함께 정리한다.
+ */
+export const ExchangeKind = z.enum(["none", "mock", "mock-upbit", "mexc"]);
 export type ExchangeKind = z.infer<typeof ExchangeKind>;
 
 export const ServerInfo = z.strictObject({ exchange: ExchangeKind });

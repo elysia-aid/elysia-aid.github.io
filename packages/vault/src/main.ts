@@ -3,7 +3,7 @@ import { h, mount, errorText } from "./dom.js";
 import { deleteDevice, loadDevice, loadRecord, type DeviceLink } from "./store.js";
 import type { VaultRecord } from "./envelope.js";
 import { createApi, DemoVaultApi, SERVER_MODE } from "./api.js";
-import { startOnboarding } from "./ui/onboarding.js";
+import { onboardingRoute, startOnboarding } from "./ui/onboarding.js";
 import { buildFooter, readinessCard, renderReregister, renderWelcome, stage1HomeView, vaultCheckCard } from "./ui/home.js";
 import { demoCard, pendingCard, renderApproval } from "./ui/approvals.js";
 import { renderLimitShare } from "./ui/limits.js";
@@ -154,8 +154,11 @@ async function render(): Promise<void> {
   if (route === "#/link" && SERVER_MODE()) return renderLink(app, go, setDevice);
   const onb = route.match(/^#\/(onboarding|reregister\/start)(?:\/(upbit|mexc))?$/);
   if (onb) {
+    // 금고가 있는 기기에서 새 가입을 열면 홈으로(기존 금고·Phoenix 위임 키를 지우지 않게). 기존 금고를 바꾸는 길은 재등록뿐이다
+    const mode = onboardingRoute(onb[1] as "onboarding" | "reregister/start", !!record);
+    if (mode === "home") return go("#/");
     const venue = (onb[2] as "upbit" | "mexc" | undefined) ?? defaultVenue();
-    return startOnboarding(app, () => go("#/"), onb[1] === "onboarding" ? "new" : "reregister", { api, hasDevice: () => !!device, onPaired: setDevice }, venue);
+    return startOnboarding(app, () => go("#/"), mode, { api, hasDevice: () => !!device, onPaired: setDevice }, venue);
   }
   if (route === "#/reregister") return renderReregister(app, go);
   if (route === "#/settings") return renderSettings(app, record, api, go, device, unlink);
@@ -164,8 +167,8 @@ async function render(): Promise<void> {
   if (route === "#/connect-ai" && SERVER_MODE() && device) return renderConnectAi(app, api, go);
   if (route === "#/ai-clients" && SERVER_MODE() && device) return renderAiClients(app, api, go);
   if (!record) {
-    // 1단계(조회 키)까지 한 계정 연결 기기: 금고 없이 2단계로 이어 가는 홈(#45). 그 밖은 시작 화면
-    if (SERVER_MODE() && device) return mount(app, ...stage1HomeView(go, defaultVenue(), await readinessCard(api, go, () => void render())));
+    // 계정에 연결됐지만 금고가 없는 기기(가입 중 멈춤, 금고 삭제): 금고 만들기로 이어 가는 홈(#45, #128). 그 밖은 시작 화면
+    if (SERVER_MODE() && device) return mount(app, ...stage1HomeView(go, await readinessCard(api, go, () => void render())));
     return renderWelcome(app, go);
   }
 
@@ -225,7 +228,7 @@ async function render(): Promise<void> {
     SERVER_MODE() && device && (await readinessCard(api, go, () => void render())),
     SERVER_MODE() && device && (await phoenixPendingCard(phoenixApi, go)),
     SERVER_MODE() && device && (await phantomPendingCard(go)),
-    api instanceof DemoVaultApi && demoCard(api, () => void render(), record.meta.exchange ?? "mexc"),
+    api instanceof DemoVaultApi && demoCard(api, () => void render(), record.meta.exchange === "upbit" ? "upbit" : "mexc"),
     vaultCheckCard(record),
     buildFooter(),
   );

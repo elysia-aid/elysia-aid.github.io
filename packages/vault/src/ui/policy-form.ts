@@ -22,6 +22,17 @@ export const UPBIT_LIMIT_ASSETS = ["KRW", "BTC", "ETH", "USDT"] as const;
 /** 가상 업비트 기본 한도(모의 잔고 KRW 1,000,000 · BTC 0.01 · ETH 0.5 · USDT 100 기준) */
 export const MOCK_UPBIT_LIMITS: Record<(typeof UPBIT_LIMIT_ASSETS)[number], string> = { KRW: "100000", BTC: "0.001", ETH: "0.05", USDT: "50" };
 
+/**
+ * 가입 때 거래소 키 없는 금고에 넣는 한도(#128, 사용자 결정 2026-12-08 1번: "한도는 정책 추천값을 자동으로 넣는다").
+ * 금고 1회 한도의 추천값을 정한 문서가 없어(사람이 정할 값), 지금까지 모의 등록 화면이 기본으로 채우던 값(MOCK_LIMITS:
+ * EL 5000 · USDT 100 · BTC 0.01, 자산별 수량이라 USD 환산 크기는 서로 다르다)과 심볼 두 개를 그대로 쓴다. 하루 한도는 넣지 않는다.
+ * 거래소 키가 없는 동안에는 이 한도로 서명할 일이 없다(거래소 요청에 서명하지 않음).
+ * 실제 거래소 키를 넣을 때는 이 값을 그대로 쓰지 않는다: 키 추가 화면이 한도를 보여 주고, 사용자가 확인한 한도를 키와 함께 봉인한다(addExchangeKey).
+ */
+export function recommendedPolicy(): VaultPolicy {
+  return VaultPolicy.parse({ limits: { ...MOCK_LIMITS }, symbols: SYMBOL_CHOICES.map((s) => ({ ...s })) });
+}
+
 export const FORM_CHOICES: Record<VaultExchange, { assets: readonly string[]; symbols: SymbolRule[]; mockLimits: Record<string, string> }> = {
   mexc: { assets: LIMIT_ASSETS, symbols: SYMBOL_CHOICES, mockLimits: MOCK_LIMITS },
   upbit: { assets: UPBIT_LIMIT_ASSETS, symbols: UPBIT_SYMBOL_CHOICES, mockLimits: MOCK_UPBIT_LIMITS },

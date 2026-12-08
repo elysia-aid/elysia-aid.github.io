@@ -51,7 +51,16 @@ describe("envelope (Chromium WebCrypto)", () => {
   });
 
   it("refuses to seal an invalid payload", async () => {
-    await expect(sealVault({ ...payload, address_book: [] }, prf, { user_id: "u", credential_id: "AQ", prf_salt: newPrfSalt(), meta })).rejects.toThrow();
+    const header = { user_id: "u", credential_id: "AQ", prf_salt: newPrfSalt(), meta };
+    // 거래소 키 칸은 셋 다 있거나 셋 다 없어야 한다(#128: 빈 주소록은 이제 허용, 키 일부만 있는 금고는 거부)
+    const { signing_key_id: _drop, ...partial } = payload;
+    await expect(sealVault(partial as VaultPayload, prf, header)).rejects.toThrow();
+    await expect(sealVault({ ...payload, address_book: Array.from({ length: 51 }, (_, i) => ({ ...payload.address_book[0]!, label: `w${i}` })) }, prf, header)).rejects.toThrow();
+  });
+
+  it("an empty address book is allowed (#128: addresses are added later in settings)", async () => {
+    const r = await sealVault({ ...payload, address_book: [] }, prf, { user_id: "u", credential_id: "AQ", prf_salt: newPrfSalt(), meta });
+    expect(await openVault(r, prf)).toEqual({ ...payload, address_book: [] });
   });
 });
 

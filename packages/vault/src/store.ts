@@ -67,6 +67,42 @@ export async function saveNewVault(record: VaultRecord, k: StoredSigningKey, dbN
   await tx("readwrite", (s) => (s.clear(), s.put(k, SIGNING_KEY), s.put(valid, KEY)), dbName);
 }
 
+/** 이미 금고가 있는 기기에서 새 가입으로 금고를 덮어쓰려 할 때(#128 운영 리뷰). 재등록만 기존 금고를 바꾼다 */
+export const VAULT_EXISTS = "이 기기에는 이미 금고가 있습니다. 새로 만들려면 설정 → 재등록을 쓰세요(기존 금고와 Phoenix 위임 키가 지워집니다).";
+
+/**
+ * 거래소 키 없는 새 금고 저장(#128 가입): saveNewVault와 같이 이전 금고의 레코드·서명 키(추가 키 포함)를 비우고 레코드만 넣는다.
+ * 이전 금고의 실행 키가 새 금고 옆에 남지 않게 한다(거래소 키는 나중에 addExchangeKey가 레코드와 한 트랜잭션으로 넣는다).
+ * STORE를 비우면 Phoenix 위임 키(봉인)도 지워진다. 그래서 기존 금고가 있으면 replace(재등록)일 때만 비운다.
+ * 확인과 저장은 한 트랜잭션이라 사이에 다른 탭이 금고를 만들어도 덮어쓰지 않는다. 막히면 아무것도 바꾸지 않고 VAULT_EXISTS로 거부한다.
+ */
+export async function saveNewKeylessVault(record: VaultRecord, dbName?: string, opts: { replace?: boolean } = {}): Promise<void> {
+  const valid = VaultRecord.parse(record);
+  const db = await openDb(dbName);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const t = db.transaction(STORE, "readwrite");
+      const s = t.objectStore(STORE);
+      let refused = false;
+      const existing = s.get(KEY);
+      existing.onsuccess = () => {
+        if (existing.result !== undefined && !opts.replace) {
+          refused = true;
+          t.abort();
+          return;
+        }
+        s.clear();
+        s.put(valid, KEY);
+      };
+      t.oncomplete = () => resolve();
+      t.onabort = () => reject(refused ? new Error(VAULT_EXISTS) : t.error);
+      t.onerror = () => undefined;
+    });
+  } finally {
+    db.close();
+  }
+}
+
 /**
  * 실행 키(#2): 추출 불가 HMAC CryptoKey를 그대로 저장한다(IndexedDB는 CryptoKey를 구조화 복제로 보관).
  * 저장된 키는 어떤 코드도 원본을 읽을 수 없고 서명만 할 수 있다. 어느 금고 레코드의 키인지는 봉인된 payload의 id로 확인한다.

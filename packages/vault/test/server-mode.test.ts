@@ -35,10 +35,12 @@ describe("real-mode server with a practice exchange (#124)", () => {
     expect(bandBadgeFor(serverAidMode(), isMockExchange())!.text).toBe("실제 모드");
   });
 
-  it("시작 화면: 가상거래소 버튼에 \"연습\"이 붙고 실제 자금 구분 안내가 보인다", () => {
+  it("시작 화면(#128): 가상거래소 버튼 없이 \"가입하기\" 하나이고, 실제 모드 안내가 보인다", () => {
     const root = document.createElement("div");
     renderWelcome(root, () => {});
-    expect(root.querySelector("#start-upbit .tag.practice")?.textContent).toBe("연습");
-    expect(root.querySelector("#real-mode-note")).not.toBeNull();
+    // 예전 서버가 가상거래소를 알려도 가상거래소로 가입하는 버튼은 없다(사용자 결정 2026-12-08)
+    expect(root.querySelector("#start-upbit")).toBeNull();
+    expect(root.querySelector("#start")?.textContent).toBe("가입하기");
+    expect(root.querySelector("#real-mode-note")?.textContent).toContain("실제 모드 서버입니다");
   });
 });

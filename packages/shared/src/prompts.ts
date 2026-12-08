@@ -6,9 +6,12 @@ import type { ExchangeKind } from "./vault-api.js";
  * 실제 거래소에서는 돈이 움직이지 않는 요청만 권한다.
  */
 export function firstPrompts(exchange: ExchangeKind): string[] {
-  if (exchange === "mock") return ["EL 시세 알려 줘", "모의 잔고 보여 줘", "EL 20 USDT어치 사 줘"];
+  // 시세 예시는 공개 시세(get_price, #128)가 다루는 주요 거래소에 상장된 자산으로 든다(EL은 상장이 확인되지 않음)
+  if (exchange === "mock") return ["비트코인 시세 알려 줘", "모의 잔고 보여 줘", "EL 20 USDT어치 사 줘"];
   if (exchange === "mock-upbit") return ["비트코인 시세 알려 줘", `${practiceExchangeName(exchange)} 잔고 보여 줘`, "비트코인 1만 원어치 사 줘"];
-  return ["EL 시세 알려 줘", "잔고 보여 줘"];
+  // 거래소 설정 없음(#128): 공개 시세(바이낸스·OKX·업비트·빗썸)처럼 돈이 움직이지 않는 조회만 권한다
+  if (exchange === "none") return ["비트코인 시세 알려 줘", "이더리움 가격을 업비트와 바이낸스에서 비교해 줘"];
+  return ["비트코인 시세 알려 줘", "잔고 보여 줘"];
 }
 
 /**

@@ -58,6 +58,11 @@ export interface ArbPolicy {
   maxOneLegWaitSec: number;
   /** 재진입 횟수 상한 */
   maxReentries: number;
+  /**
+   * 진입 기간 상한(초): enclave는 그 실행의 첫 진입 서명 시각부터 이 기간 안에서만 진입에 서명한다(사용자 결정 2026-12-08 2차, #132).
+   * 거래소 손절로 닫힌 뒤의 재진입을 막는다. 위임장 entry_window_s의 기본값이자 상한
+   */
+  maxEntryRoundWindowSec: number;
   /** 사용자당 활성 조건부 실행 수 */
   maxActiveRuns: number;
   /** 위임장 발급 시각·진입 시작 시각 대조의 허용 시계 오차(초). 사용자 결정 2026-12-06 */
@@ -88,6 +93,7 @@ export const ARB_POLICY: Readonly<ArbPolicy> = deepFreeze({
   runLossLimitBpsOfMargins: 1000,
   maxOneLegWaitSec: 30,
   maxReentries: 0,
+  maxEntryRoundWindowSec: 300,
   maxActiveRuns: 1,
   clockSkewSec: 60,
 } satisfies ArbPolicy);
@@ -277,6 +283,7 @@ const UPPER_BOUND_KEYS = [
   "runLossLimitBpsOfMargins",
   "maxOneLegWaitSec",
   "maxReentries",
+  "maxEntryRoundWindowSec",
   "maxActiveRuns",
   "clockSkewSec",
 ] as const satisfies readonly (keyof ArbPolicy)[];

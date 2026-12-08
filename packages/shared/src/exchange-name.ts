@@ -7,6 +7,7 @@ import type { ExchangeKind } from "./vault-api.js";
  * - mock-upbit(업비트형 모의): "가상거래소(테스트)". 테스터가 실제 업비트 계정·돈과 연결된다고 오해하지 않게 한다(관리자 결정, 2026-11-29).
  * - upbit(실제 업비트, #12에서 연결 예정. 아직 ExchangeKind에 없다): "업비트".
  * - mock·mexc: "MEXC"(기존 표시 그대로).
+ * - none(거래소 설정 없음, #128): "연결된 거래소 없음".
  */
 export type ExchangeMode = ExchangeKind | "upbit";
 
@@ -24,8 +25,13 @@ export function exchangeDisplayName(mode: ExchangeMode): string {
     case "mock":
     case "mexc":
       return "MEXC";
+    case "none":
+      return NO_EXCHANGE_DISPLAY_NAME;
   }
 }
+
+/** 거래소 설정이 없는 서버(#128) */
+export const NO_EXCHANGE_DISPLAY_NAME = "연결된 거래소 없음";
 
 /**
  * 연습 계정 문구용 이름: "가상 MEXC", "가상거래소(테스트)". 실제 거래소는 일반 이름.
@@ -41,7 +47,8 @@ export function practiceExchangeName(mode: ExchangeMode): string {
  * 실제 돈을 "가상"으로 보이게 하지 않는 쪽이 안전하다. 가상 표시는 호출자가 가상 모드를 명시할 때만 나온다.
  */
 export function venueDisplayName(venue: ExchangeVenue, mode?: ExchangeMode): string {
-  if (mode && exchangeVenueOf(mode) === venue) return exchangeDisplayName(mode);
+  // none(거래소 설정 없음)은 어느 계열도 아니다: 실제 거래소 이름을 쓴다
+  if (mode && mode !== "none" && exchangeVenueOf(mode) === venue) return exchangeDisplayName(mode);
   return exchangeDisplayName(venue);
 }
 

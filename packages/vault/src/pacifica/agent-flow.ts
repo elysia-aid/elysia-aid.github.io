@@ -12,7 +12,7 @@ import {
 } from "@elysia-aid/shared";
 import { signMainWalletMessage, type MainWallet } from "../solana/wallet-standard.js";
 import { SERVER_MODE } from "../api.js";
-import { isMockExchange } from "../server-env.js";
+import { serverTestMode } from "../server-env.js";
 import type { StoredPacificaAgentKey } from "../store.js";
 import { agentSigner } from "./agent-key.js";
 
@@ -28,10 +28,11 @@ export type PacificaTransport<S extends string = string> = (requests: readonly P
 /**
  * 이 화면을 열 수 있는 모드인지: 개발·테스트 모드만(규칙 11). 두 조건을 모두 본다.
  * 1) 빌드에 켠 경우(__PACIFICA_TESTNET__, 배포 환경이 정함). 서버가 꾸밀 수 없는 조건이다(production 빌드는 꺼짐).
- * 2) 데모(서버 없음)이거나 서버가 모의 거래소. 서버 정보를 못 받았으면 실제 모드로 보고 열지 않는다(막는 쪽 기본값).
+ * 2) 데모(서버 없음)이거나 서버가 개발·테스트 모드라고 알린 경우(#128: 예전에는 "모의 거래소 서버"로 봤다. 가상거래소가 없어져 서버 모드로 본다).
+ *    서버 모드 정보를 못 받았으면 실제 모드로 보고 열지 않는다(막는 쪽 기본값).
  */
-export function pacificaAgentAvailable(buildEnabled: boolean = __PACIFICA_TESTNET__, serverMode: boolean = SERVER_MODE(), mockExchange: boolean = isMockExchange()): boolean {
-  return buildEnabled && (!serverMode || mockExchange);
+export function pacificaAgentAvailable(buildEnabled: boolean = __PACIFICA_TESTNET__, serverMode: boolean = SERVER_MODE(), testMode: boolean = serverTestMode()): boolean {
+  return buildEnabled && (!serverMode || testMode);
 }
 
 // ── 등록·해지(메인 지갑 서명) ───────────────────────────────────────

@@ -48,7 +48,9 @@ test("vault api: pair codes (8-char human or 43-char link), normalisation", () =
 test("vault api: address book sync requires valid entries, no extra keys", () => {
   const e = { label: "내 메타마스크", netWork: "ETH", address: "0x000000000000000000000000000000000000dEaD" };
   assert.equal(AddressBookSync.safeParse({ entries: [e] }).success, true);
-  assert.equal(AddressBookSync.safeParse({ entries: [] }).success, false);
+  // 빈 목록 = 모두 지움(#128). 51개 이상은 거부
+  assert.equal(AddressBookSync.safeParse({ entries: [] }).success, true);
+  assert.equal(AddressBookSync.safeParse({ entries: Array.from({ length: 51 }, (_, i) => ({ ...e, label: `w${i}` })) }).success, false);
   assert.equal(AddressBookSync.safeParse({ entries: [{ ...e, secret_key: "x" }] }).success, false);
   // 서버 사본도 메모·거래소를 저장한다(업비트 지갑)
   assert.equal(AddressBookSync.safeParse({ entries: [{ ...e, secondary_address: "12345", exchange: "upbit" }] }).success, true);
@@ -85,6 +87,7 @@ test("vault api: in-vault account flow requests; PRF output can never be sent to
 test("vault api: server info and mock account body (mock- prefix only)", () => {
   assert.equal(ServerInfo.safeParse({ exchange: "mock" }).success, true);
   assert.equal(ServerInfo.safeParse({ exchange: "mock-upbit" }).success, true);
+  assert.equal(ServerInfo.safeParse({ exchange: "none" }).success, true, "#128: server with no exchange configured");
   assert.equal(ServerInfo.safeParse({ exchange: "binance" }).success, false);
   const secret = "s".repeat(43);
   assert.equal(MockAccountBody.safeParse({ access_key: `mock-${"a".repeat(16)}`, secret }).success, true);

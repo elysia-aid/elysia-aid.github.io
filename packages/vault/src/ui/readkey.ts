@@ -33,6 +33,12 @@ export function mexcReadKeyGuide(): HTMLElement[] {
 
 export async function renderReadKey(root: HTMLElement, api: VaultApi, go: (r: string) => void): Promise<void> {
   if (serverExchange() === "mock-upbit") return renderUpbitReadKey(root, api, go);
+  // 거래소 연결이 없는 서버(#128): 조회 키를 받지 않는다(서버도 404). 실제 키를 넣는 칸을 보여 주지 않는다
+  if (serverExchange() === "none") {
+    return void mount(root,
+      h("header", { class: "top" }, h("h1", {}, "잔고 보기 전용 키"), h("button", { class: "link", onclick: () => go("#/settings") }, "설정")),
+      h("section", { class: "card", id: "read-key-none" }, h("p", {}, "이 서버는 거래소에 연결돼 있지 않아 조회 키를 받지 않습니다.")));
+  }
   const ak = h("input", { autocomplete: "off", autocapitalize: "off", spellcheck: "false", maxlength: "128" });
   const sk = h("input", { type: "password", autocomplete: "off", autocapitalize: "off", spellcheck: "false", maxlength: "256" });
   const ro = h("input", { type: "checkbox" });

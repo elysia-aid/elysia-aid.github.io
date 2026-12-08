@@ -3,7 +3,7 @@ import { chip } from "./space.js";
 import { h, mount, errorText } from "../dom.js";
 import type { VaultRecord } from "../envelope.js";
 import type { VaultApi } from "../api.js";
-import { openWithPasskey } from "../session.js";
+import { viewWithPasskey } from "../session.js";
 
 /**
  * 금고 한도 공유(D16, 선택). AI가 사용자 요청으로 "금고 한도를 알려 달라"고 했을 때.
@@ -61,7 +61,8 @@ export function renderLimitShare(root: HTMLElement, id: string, record: VaultRec
     openBtn.disabled = true;
     out.replaceChildren(h("p", { class: "muted" }, "기기의 지문·얼굴 인증 화면을 따라 주세요."));
     try {
-      const opened = await openWithPasskey(record);
+      // 한도만 읽는다(서명기 불필요): 거래소 키 없는 금고(#128)도 한도를 보낼 수 있다
+      const opened = await viewWithPasskey(record);
       const body = limitShareBody(opened.policy);
       const limits = Object.entries(body.policy.limits);
       const daily = dailyLimitEntries(body.policy) ?? [];

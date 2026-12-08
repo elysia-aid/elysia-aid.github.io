@@ -72,17 +72,38 @@ export const MAX_VAULT_KEYS = 3;
  * access_key·signing_key_id는 **주 키**다(IndexedDB signing_key 자리). 주문·출금 서명 키는 요청 종류로 목록에서 고른다(#43, key-select.ts).
  * keys(#42)는 추가만 한 필드다. 없으면 주 키 하나를 "합친 키"로 읽는다(vaultKeys). 있으면 주 키가 목록에 정확히 한 번 들어 있어야 한다.
  * 스키마가 strict라 keys가 있는 레코드는 이 필드를 모르는 예전 코드에서 열리지 않는다(#31과 같음).
+ *
+ * 거래소 키 없는 금고(#128, 사용자 결정 2026-12-08 1번): 가입 때는 거래소 키 없이 금고를 만든다. 그 금고는
+ * exchange·access_key·signing_key_id·keys가 모두 없고(셋은 함께 있거나 함께 없다), 주소록은 비어 있을 수 있다.
+ * 거래소 키와 주소록은 설정에서 나중에 더한다(vault-edit.ts addExchangeKey·updateAddressBook).
+ * 거래소 키가 없는 금고는 거래소 요청에 서명하지 않는다(session.ts openWithPrf가 열지 않는다). Phoenix 위임 키는 금고 레코드 헤더와
+ * 패스키 PRF에만 묶이므로(phoenix/sealed-key.ts) 이 금고로도 쓴다.
+ * 주소록이 비어 있으면 모든 출금이 금고 정책(address_not_in_book)에서 거부된다(막는 쪽). 그래서 거래소 키가 있는 금고도
+ * 주소록 없이 둘 수 있다(키를 먼저 더하고 주소록을 나중에 더하는 경우).
  */
 export const VaultPayload = z
   .strictObject({
-    exchange: z.enum(["mexc", "upbit"]),
-    access_key: z.string().min(1).max(128),
-    signing_key_id: SigningKeyId,
-    address_book: z.array(AddressBookEntry).min(1).max(50),
+    exchange: z.enum(["mexc", "upbit"]).optional(),
+    access_key: z.string().min(1).max(128).optional(),
+    signing_key_id: SigningKeyId.optional(),
+    address_book: z.array(AddressBookEntry).max(50),
     policy: VaultPolicy,
     keys: z.array(VaultKey).min(1).max(MAX_VAULT_KEYS).optional(),
   })
   .superRefine((p, ctx) => {
+    const keyFields = [p.exchange, p.access_key, p.signing_key_id].filter((v) => v !== undefined).length;
+    if (keyFields !== 0 && keyFields !== 3) {
+      ctx.addIssue({ code: "custom", path: ["exchange"], message: "exchange, access_key and signing_key_id go together" });
+      return;
+    }
+    if (keyFields === 0) {
+      if (p.keys) ctx.addIssue({ code: "custom", path: ["keys"], message: "a vault without an exchange key has no key list" });
+      // 거래소 키 없는 금고에는 MEXC형 주소록만 더한다(업비트 지갑은 가상 업비트 금고에만 있었다)
+      if (p.address_book.some((e) => e.exchange !== undefined && e.exchange !== "mexc")) {
+        ctx.addIssue({ code: "custom", path: ["address_book"], message: "only mexc wallets in a vault without an exchange key" });
+      }
+      return;
+    }
     if (p.keys) {
       const ids = new Set(p.keys.map((k) => k.signing_key_id));
       const accessKeys = new Set(p.keys.map((k) => k.access_key));
@@ -105,11 +126,32 @@ export const VaultPayload = z
   });
 export type VaultPayload = z.infer<typeof VaultPayload>;
 
+/** 거래소 키가 있는 금고(주 키 자리가 채워져 있다) */
+export type KeyedVaultPayload = VaultPayload & { exchange: "mexc" | "upbit"; access_key: string; signing_key_id: string };
+
+/** 거래소 키가 있는 금고인지(#128). 스키마가 세 칸을 함께 두므로 셋을 모두 본다 */
+export function hasExchangeKey(p: VaultPayload): p is KeyedVaultPayload {
+  return p.exchange !== undefined && p.access_key !== undefined && p.signing_key_id !== undefined;
+}
+
+/**
+ * 예전 가상거래소 키가 든 금고인지(#128, 사용자 결정 2026-12-08 2번: 그대로 열되 그 키는 화면에서 숨긴다).
+ * 업비트 금고는 가상 업비트뿐이었고(실제 업비트 어댑터 없음), MEXC형 연습 키는 이 기기에서 만든 "mock-" 키다(format.ts newMockKey).
+ * 표시 판단용이다. 서명·정책 판단에 쓰지 않는다.
+ */
+export function hasVirtualKeys(p: VaultPayload): boolean {
+  if (!hasExchangeKey(p)) return false;
+  if (p.exchange === "upbit") return true;
+  return [p.access_key, ...(p.keys ?? []).map((k) => k.access_key)].some((a) => a.startsWith("mock-"));
+}
+
 /**
  * 금고의 키 목록. keys가 없는 기존 금고는 주 키 하나를 "합친 키(거래+출금)"로 읽는다(D38 구성 C·D).
  * 힌트는 기존 금고에서 meta.access_key_hint에 있었으므로 그 값을 쓴다. 권한 판정은 없음(= 모든 권한이 있는 것으로 봄).
+ * 거래소 키 없는 금고(#128)는 빈 목록이다.
  */
 export function vaultKeys(payload: VaultPayload, meta: Pick<VaultMeta, "access_key_hint">): VaultKey[] {
+  if (!hasExchangeKey(payload)) return [];
   if (payload.keys) return payload.keys.map((k) => ({ ...k }));
   return [{ purpose: "combined", access_key: payload.access_key, signing_key_id: payload.signing_key_id, hint: meta.access_key_hint }];
 }
@@ -163,9 +205,10 @@ export const VaultMeta = z.strictObject({
   key_rotated_at: z.string().max(40).optional(),
   /**
    * 화면 표시용 거래소(금고를 열지 않고 데모 요청 종류·안내를 고르는 데만 쓴다). 없으면 mexc.
+   * none: 거래소 키 없이 만든 금고(#128). 거래소 키를 더하면 mexc로 바꾼다.
    * 서명·정책은 이 값을 쓰지 않고 봉인된 payload.exchange와 저장 키의 거래소만 본다.
    */
-  exchange: z.enum(["mexc", "upbit"]).optional(),
+  exchange: z.enum(["mexc", "upbit", "none"]).optional(),
 });
 export type VaultMeta = z.infer<typeof VaultMeta>;
 

@@ -2,13 +2,12 @@ import { exchangeDisplayName, type ExchangeApprovalRequest, type OnboardingStatu
 import { h, mount } from "../dom.js";
 import type { VaultApi } from "../api.js";
 import { accountLine, chip } from "./space.js";
-import { welcomeView, readinessView, buildFooter, stage1HomeView } from "./home.js";
+import { serverWelcomeView, readinessView, buildFooter, stage1HomeView } from "./home.js";
 import { stepDefs, stepNo, stepper, storedSummary } from "./onboarding.js";
 import { addKeyView, keyListView } from "./key-perms.js";
-import { mockPermissionPicker } from "./mock-perms.js";
-import { COMBINED_KEY_NOTICE, STAGE_TITLE, TRADE_KEY_AS_COMBINED } from "../key-guide.js";
+import { STAGE_TITLE } from "../key-guide.js";
 import type { VaultKey } from "../envelope.js";
-import { FORM_CHOICES, policyForm } from "./policy-form.js";
+import { policyForm, recommendedPolicy } from "./policy-form.js";
 import { connectAiBody } from "./connect-ai.js";
 import { approvalParamsView, approvalRefView, flowStrip } from "./approvals.js";
 import { approvalSummary } from "../upbit-format.js";
@@ -104,13 +103,14 @@ function sampleWithdraw(now: number): ExchangeApprovalRequest {
 const EX = exchangeDisplayName(sampleStatus().exchange);
 
 const top = (title: string) => h("header", { class: "top" }, h("h1", {}, title));
-// 서버 정보(server-env)를 읽기 전에 그리므로 표시 이름을 직접 넘긴다
-const defs = stepDefs(true, true, "upbit", EX);
-const onboardingFrame = (step: number, title: string, ...body: (Node | string | false)[]) => [
-  h("header", { class: "top" }, h("h1", {}, "금고 등록"), h("span", {}, h("span", { class: "badge" }, EX), " ", h("span", { class: "badge" }, `${step}/${defs.length}`))),
+// 가입 단계(#128: 계정 → 패스키 → 금고 → 알림). 거래소·가상거래소 단계는 없다
+const defs = stepDefs(true, false, "mexc");
+const signupFrame = (step: number, title: string, ...body: (Node | string | false)[]) => [
+  h("header", { class: "top" }, h("h1", {}, "가입"), h("span", { class: "badge" }, `${step}/${defs.length}`)),
   stepper(defs, step),
   h("section", { class: "card" }, h("h2", {}, title), ...body),
 ];
+const SAMPLE_POLICY = recommendedPolicy();
 
 function approvalScreen(req: ExchangeApprovalRequest, done: boolean): Node[] {
   const timer = h("dd", { class: "time-left" }, done ? "-" : "2분 59초 남음");
@@ -144,16 +144,16 @@ export const SCREENS: Screen[] = [
   {
     slug: "welcome",
     title: "시작 (iPhone Safari에서 연 경우)",
-    build: () => welcomeView(noop, { upbitOk: true, mexcOk: false, mock: true, server: "mock-upbit", prompts: "mock-upbit", device: "ios", standalone: false }),
+    build: () => serverWelcomeView(noop, { prompts: "none", device: "ios", standalone: false }),
   },
   {
-    slug: "start-upbit",
-    title: `${EX} 시작 (계정 만들기)`,
+    slug: "signup-account",
+    title: "가입 (계정 만들기)",
     build: () =>
-      onboardingFrame(
+      signupFrame(
         stepNo(defs, "account"),
         "계정 + 금고 패스키",
-        h("p", { class: "muted small" }, "패스키는 하나만 만듭니다. 거래소 키를 푸는 열쇠는 이 폰 안에서만 계산되고 서버로 가지 않습니다."),
+        h("p", { class: "muted small" }, "패스키는 하나만 만듭니다. 금고를 푸는 열쇠는 이 폰 안에서만 계산되고 서버로 가지 않습니다."),
         h("label", {}, "초대 코드"),
         h("input", { value: "ABCDE-FGHJK" }),
         h("label", {}, "이름"),
@@ -164,81 +164,73 @@ export const SCREENS: Screen[] = [
       ),
   },
   {
-    slug: "read-key",
-    title: "1단계: 조회 키",
+    slug: "signup-vault",
+    title: "가입 (금고 만들기)",
     build: () =>
-      onboardingFrame(
-        stepNo(defs, "read"),
-        "조회 키 (1단계)",
-        h("p", {}, "먼저 잔고만 볼 수 있는 키로 시작합니다. 이 키로는 돈을 움직일 수 없습니다."),
-        h("p", { class: "muted small" }, "연습용이라 거래소에서 발급할 필요가 없습니다. 버튼을 누르면 이 폰이 조회 권한만 있는 키를 만들고 서버에 등록합니다."),
-        h("button", {}, "연습용 조회 키 만들기"),
+      signupFrame(
+        stepNo(defs, "vault"),
+        "금고 만들기",
+        h("p", {}, "이 기기에 금고를 만듭니다. 방금 만든 패스키(지문·얼굴 인증)로만 열립니다."),
+        h("h3", {}, "1회 한도 (추천값)"),
+        h("dl", { class: "kv" }, ...Object.entries(SAMPLE_POLICY.limits).flatMap(([a, n]) => [h("dt", {}, `${a} 1회 최대`), h("dd", {}, `${n} ${a}`)])),
+        h("p", { class: "small" }, "출금 주소록과 거래소 키는 지금 넣지 않습니다. 필요할 때 설정에서 더합니다. 거래소 키가 없는 동안 이 금고는 거래소 출금·주문에 서명하지 않습니다."),
+        h("button", {}, "금고 만들기"),
       ),
   },
   {
-    slug: "read-key-done",
-    title: "1단계 완료",
+    slug: "signup-push",
+    title: "가입 (알림)",
     build: () =>
-      onboardingFrame(
-        stepNo(defs, "read"),
-        "1단계 완료",
-        h("p", { class: "ok" }, "조회 키를 서버에 등록했습니다. 서버가 거래·출금 권한이 없는 것을 직접 확인했습니다."),
-        h("p", {}, "이제 AI가 잔고를 볼 수 있습니다. 이 키로는 돈을 움직일 수 없습니다."),
-        h("p", { class: "muted small" }, `다음은 ${STAGE_TITLE[2]}. 여기서 멈추고 나중에 홈에서 이어 가도 됩니다.`),
-        h("button", {}, "2단계로: 거래 키 추가"),
-        h("button", { class: "secondary" }, "여기까지 하고 홈으로"),
-      ),
-  },
-  {
-    slug: "read-only-home",
-    title: "홈 (1단계까지 한 경우)",
-    build: () => stage1HomeView(noop, "upbit", readinessView({ ...sampleStatus(), address_book: 0, ai_clients: 0, ai_client_names: [] }, previewApi, noop, noop)),
-  },
-  {
-    slug: "address-book",
-    title: "주소록",
-    build: () =>
-      onboardingFrame(
-        stepNo(defs, "address"),
-        "출금 주소록",
-        h("p", {}, "출금은 여기 등록한 본인 지갑으로만 할 수 있습니다. AI는 라벨로만 요청합니다."),
-        h("p", { class: "muted small" }, `${EX}라 실제 지갑이 필요 없습니다. 테스트 지갑 주소를 넣어 두었습니다.`),
-        h("div", { class: "card" }, h("strong", {}, "테스트 지갑"), " ", h("span", { class: "badge" }, "ETH 네트워크"), h("div", { class: "mono" }, SAMPLE_WALLET)),
-        h("button", {}, "다음"),
-      ),
-  },
-  {
-    slug: "trade-key",
-    title: "2단계: 거래 키 (출금 권한도 고른 경우)",
-    build: () =>
-      onboardingFrame(
-        stepNo(defs, "key"),
-        `거래 키 (2단계, ${EX})`,
-        h("p", {}, "거래소에서 키를 발급할 필요가 없습니다. 버튼을 누르면 이 폰이 연습용 거래 키를 만듭니다."),
-        h("p", { class: "muted small" }, TRADE_KEY_AS_COMBINED),
-        mockPermissionPicker({ defaults: ["read", "trade", "withdraw"], summary: "키 권한 고르기 (기본: 조회+거래, 권장)" }).el,
-        // 출금 권한도 고르면(구성 C·D) 먼저 보여 주는 안내
-        h("p", { class: "warn small" }, COMBINED_KEY_NOTICE),
-        h("button", {}, `${EX} 테스트 거래 키 사용`),
-      ),
-  },
-  {
-    slug: "limits",
-    title: "한도 (두 가지 한도)",
-    build: () =>
-      onboardingFrame(
-        stepNo(defs, "policy"),
-        "금고 한도",
-        h("p", {}, "서버나 AI가 무엇을 보내든, 금고는 이 한도를 넘는 요청에 서명하지 않습니다. 1회 기준 수량입니다."),
-        limitsDiagram(sampleStatus().server_limits, "upbit"),
-        ...policyForm({ limits: FORM_CHOICES.upbit.mockLimits, symbols: () => true }, "upbit").fields,
+      signupFrame(
+        stepNo(defs, "push"),
+        "알림 켜기",
+        h("p", { class: "ok" }, "금고를 만들었습니다."),
+        h("p", { class: "muted small" }, "AI가 승인 요청을 보내면 폰에 알림이 옵니다. 알림에는 금액·주소가 들어가지 않습니다."),
+        h("button", { class: "secondary" }, "알림 켜기 (권장)"),
         h("button", {}, "다음"),
       ),
   },
   {
     slug: "stored",
-    title: "등록 완료",
-    build: () => [top("금고 등록"), stepper(defs, defs.length + 1), h("section", { class: "card" }, h("h2", {}, "저장"), h("p", { class: "ok" }, "금고를 저장했습니다."), h("button", {}, "AI 연결 방법 보기")), storedSummary(true, "upbit", EX)],
+    title: "가입 완료",
+    build: () => [top("가입"), stepper(defs, defs.length + 1), h("section", { class: "card" }, h("h2", {}, "가입을 마쳤습니다"), h("button", {}, "AI 연결 방법 보기"), h("button", { class: "secondary" }, "홈으로")), storedSummary(true, "mexc")],
+  },
+  {
+    slug: "no-vault-home",
+    title: "홈 (계정만 있고 금고가 없는 경우)",
+    build: () => stage1HomeView(noop, readinessView({ ...sampleStatus(), exchange: "none", read_key_required: false, address_book: 0, ai_clients: 0, ai_client_names: [] }, previewApi, noop, noop)),
+  },
+  {
+    slug: "address-book",
+    title: "설정: 출금 주소록",
+    build: () => [
+      h("header", { class: "top" }, h("h1", {}, "금고 수정"), h("button", { class: "link" }, "설정")),
+      h(
+        "section",
+        { class: "card" },
+        h("h2", {}, "출금 주소록"),
+        h("p", { class: "muted small" }, "출금은 여기 등록한 본인 지갑으로만 할 수 있습니다. AI는 라벨로만 요청합니다. 주소록이 비어 있으면 금고는 출금에 서명하지 않습니다."),
+        h("div", { class: "card" }, h("strong", {}, "내 지갑"), " ", h("span", { class: "badge" }, "ETH"), h("div", { class: "mono" }, SAMPLE_WALLET)),
+        h("button", { class: "secondary" }, "주소 추가"),
+        h("button", {}, "저장 (생체 인증)"),
+      ),
+    ],
+  },
+  {
+    slug: "limits",
+    title: "설정: 한도 (두 가지 한도)",
+    build: () => [
+      h("header", { class: "top" }, h("h1", {}, "금고 수정"), h("button", { class: "link" }, "설정")),
+      h(
+        "section",
+        { class: "card" },
+        h("h2", {}, "한도와 허용 심볼"),
+        h("p", { class: "muted small" }, "금고는 이 한도를 넘는 요청에 서명하지 않습니다. 1회 기준 수량입니다."),
+        limitsDiagram(sampleStatus().server_limits, "mexc"),
+        ...policyForm({ limits: SAMPLE_POLICY.limits, symbols: () => true }, "mexc").fields,
+        h("button", {}, "저장 (생체 인증)"),
+      ),
+    ],
   },
   {
     slug: "connect-ai",

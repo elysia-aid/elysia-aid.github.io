@@ -42,6 +42,25 @@ export function serverAidMode(): ServerModeInfo["mode"] | null {
 }
 
 /**
+ * 개발·테스트 모드 서버인지(#128). 서버가 모드를 알렸고 그 값이 test일 때만 true(모르면 실제 모드로 본다, 막는 쪽).
+ * 예전에는 "모의 거래소 서버"를 개발·테스트 모드의 표시로 썼다(Pacifica 테스트넷 화면). 가상거래소가 없어져 모드로 본다.
+ * 이 값은 인증 없는 서버 응답이라 단독으로 관문이 되지 않는다. 빌드 상수(__PACIFICA_TESTNET__, 기본 꺼짐)와 함께일 때만 화면을 여는 데 쓰고,
+ * 그 화면은 테스트넷만 부른다(pacificaAgentAvailable). 서명·한도·주소 검사에는 쓰지 않는다.
+ */
+export function serverTestMode(): boolean {
+  return SERVER_MODE() && aidMode === "test";
+}
+
+/**
+ * 서버가 실제 거래소(MEXC)에 연결돼 있는지(#128). 서버가 mexc라고 알렸을 때만 true다.
+ * 서버 정보를 못 받았거나 거래소 없음(none)이면 false: 거래소 키 입력 화면을 열지 않는다(실제 키를 쓸 곳이 없는 서버에 넣게 하지 않는다).
+ * serverExchange()가 모를 때 mexc로 다루는 것과 다르게, 키를 받는 쪽은 막는 쪽으로 본다.
+ */
+export function serverHasExchange(): boolean {
+  return SERVER_MODE() && exchange === "mexc";
+}
+
+/**
  * 실제 모드인데 거래소(CEX)는 가상(모의)인 경우(#124): 거래소 관련 화면에 "연습" 표시를 붙인다.
  * Phoenix(솔라나)는 이 값과 상관없이 늘 메인넷·실제 자금으로 표시한다.
  */

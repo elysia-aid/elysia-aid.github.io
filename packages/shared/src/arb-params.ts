@@ -85,6 +85,11 @@ export const ArbRunParams = z.strictObject({
   }),
   /** 재진입 횟수. 기본 0(꺼짐) */
   reentry_max: z.number().int().min(0).max(100).default(0),
+  /**
+   * 진입 기간(초): 첫 진입 서명 시각부터 이 기간 안에서만 진입을 서명한다(예산을 여러 주문으로 나눠 쓰는 것도 이 안에서만).
+   * 없으면 막는 쪽 기본값(정책 상한 maxEntryRoundWindowSec)을 쓴다. 금고가 위임장 범위로 보여 준다(사용자 결정 2026-12-08 2차)
+   */
+  entry_window_s: z.number().int().min(1).max(86400).default(ARB_POLICY.maxEntryRoundWindowSec),
   /** 한쪽 다리 대기 상한(초) */
   one_leg_wait_s: z.number().int().min(1).max(3600),
   /** 한도 구분. 확인용 값: 한쪽 다리라도 separate면 small(두 다리 모두) */
@@ -121,6 +126,7 @@ export type ArbFailure =
   | "over_entry_window"
   | "over_exit_grace"
   | "reentry_not_allowed"
+  | "over_entry_round_window"
   | "one_leg_wait_out_of_range";
 
 /** 거절 사유의 사람 말. 금고 화면과 서버 안내가 같은 문구를 쓴다 */
@@ -151,6 +157,7 @@ export const ARB_FAILURE_TEXT: Record<ArbFailure, string> = {
   over_entry_window: "위임 기간이 최대 7일을 넘습니다",
   over_exit_grace: "탈출 최종 만료가 진입 만료 + 24시간을 넘습니다",
   reentry_not_allowed: "재진입은 허용되지 않습니다",
+  over_entry_round_window: "진입 기간(첫 진입부터 진입을 받는 시간)이 정책 상한을 넘습니다",
   one_leg_wait_out_of_range: "한쪽 다리 대기 상한이 허용 범위 밖입니다",
 };
 
@@ -293,6 +300,8 @@ export function checkArbParams(p: ArbRunParams, ctx: ArbCheckContext): ArbCheckR
 
   // 재진입
   if (p.reentry_max > policy.maxReentries) fail("reentry_not_allowed", `${p.reentry_max}`);
+  // 진입 기간(첫 진입부터)
+  if (p.entry_window_s > policy.maxEntryRoundWindowSec) fail("over_entry_round_window", `${p.entry_window_s}s > ${policy.maxEntryRoundWindowSec}s`);
 
   // 한쪽 다리 대기 상한: 정책 상한 이하, 진입 서명 유효 시간보다 길어야 한다(정리 뒤 늦은 진입이 체결되지 않게)
   if (p.one_leg_wait_s > policy.maxOneLegWaitSec || p.one_leg_wait_s <= policy.orderSignatureValiditySec) {
@@ -300,4 +309,44 @@ export function checkArbParams(p: ArbRunParams, ctx: ArbCheckContext): ArbCheckR
   }
 
   return reasons.length ? { ok: false, reasons } : { ok: true };
+}
+
+/**
+ * 진입 국면 수 상한(사용자 결정 2026-12-08, #132). 진입 국면은 "진입을 시작해 탈출하기 전까지"다.
+ * 한 국면 안에서는 진입 주문을 여러 번 서명할 수 있고(예산을 1회 주문 크기로 나눠 쓴다), 탈출(청산 쌍·한쪽 다리 정리 포함)을
+ * 하나라도 서명한 뒤의 진입은 새 국면(재진입)이다. 상한 = 처음 1 + reentry_max(정책 상한 maxReentries로 자른다).
+ * 강제는 실행하는 쪽(BAS)이 아닌 enclave가 한다(규칙 12). BAS의 자기 검사는 보조다.
+ */
+export function maxEntryRounds(p: Pick<ArbRunParams, "reentry_max">, policy: Readonly<ArbPolicy> = ARB_POLICY): number {
+  return 1 + Math.min(p.reentry_max, policy.maxReentries);
+}
+
+/**
+ * 진입 기간 검사(사용자 결정 2026-12-08 2차, #132): 첫 진입 서명 시각(firstEntryAtS, 없으면 이번이 첫 진입)부터
+ * entry_window_s(정책 상한으로 자른다) 안에서만 진입을 서명한다. 거래소 손절로 닫힌 뒤의 재진입을 막는다. checkEntryRound와 함께 쓴다
+ */
+export function checkEntryWindow(
+  p: Pick<ArbRunParams, "entry_window_s">,
+  firstEntryAtS: number | null,
+  nowS: number,
+  policy: Readonly<ArbPolicy> = ARB_POLICY,
+): { ok: true } | { ok: false; code: "entry_window_closed"; detail: string } {
+  if (firstEntryAtS === null) return { ok: true };
+  const w = Math.min(p.entry_window_s, policy.maxEntryRoundWindowSec);
+  return nowS < firstEntryAtS + w ? { ok: true } : { ok: false, code: "entry_window_closed", detail: `entries only within ${w}s of the first entry (${firstEntryAtS})` };
+}
+
+/**
+ * 진입을 하나 더 서명해도 되는지. rounds는 지금까지 시작한 진입 국면 수, exitedSinceEntry는 마지막 진입 뒤 탈출을 서명했는지.
+ * 새 국면이 필요한데 상한에 닿았으면 reentry_not_allowed. 통과하면 이 진입이 속할 국면 번호를 돌려준다
+ */
+export function checkEntryRound(
+  p: Pick<ArbRunParams, "reentry_max">,
+  rounds: number,
+  exitedSinceEntry: boolean,
+  policy: Readonly<ArbPolicy> = ARB_POLICY,
+): { ok: true; round: number } | { ok: false; code: "reentry_not_allowed"; detail: string } {
+  const round = rounds === 0 || exitedSinceEntry ? rounds + 1 : rounds;
+  const max = maxEntryRounds(p, policy);
+  return round <= max ? { ok: true, round } : { ok: false, code: "reentry_not_allowed", detail: `entry after an exit would start entry round ${round} (max ${max})` };
 }

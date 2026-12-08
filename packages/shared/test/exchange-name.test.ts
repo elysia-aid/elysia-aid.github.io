@@ -24,6 +24,18 @@ test("venue display name follows the mode; unknown or other-family mode falls ba
   assert.equal(venueDisplayName("upbit", "mexc"), "업비트");
   assert.equal(venueDisplayName("mexc", "mock-upbit"), "MEXC");
   assert.equal(venueDisplayName("mexc"), "MEXC");
+  // 거래소 설정 없는 서버(#128): 계열 이름은 실제 이름 그대로
+  assert.equal(venueDisplayName("mexc", "none"), "MEXC");
+  assert.equal(venueDisplayName("upbit", "none"), "업비트");
+});
+
+test("no exchange configured (#128): display name, no practice note, public-price first prompts", () => {
+  assert.equal(exchangeDisplayName("none"), "연결된 거래소 없음");
+  assert.equal(practiceAccountNote("none"), null);
+  const p = firstPrompts("none");
+  assert.ok(p.length > 0);
+  assert.doesNotMatch(p.join(" "), /잔고|출금|주문|가상/, "no exchange-account prompts");
+  assert.match(p.join(" "), /시세|가격/);
 });
 
 test("withExchangeWord does not double 거래소", () => {

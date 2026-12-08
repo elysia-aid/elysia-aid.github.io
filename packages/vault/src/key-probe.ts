@@ -1,5 +1,5 @@
 import { buildProbeBundle, judgeProbeResults, MexcSigner, UpbitSigner, type KeyProbeBody, type KeyProbeResponse, type ProbeSigner } from "@elysia-aid/shared";
-import type { KeyCheck, VaultKey, VaultPayload } from "./envelope.js";
+import type { KeyCheck, KeyedVaultPayload, VaultKey } from "./envelope.js";
 import { loadExtraSigningKey, loadSigningKey } from "./store.js";
 import { keyKind, SIGNING_ALG } from "./signing-key.js";
 
@@ -22,7 +22,7 @@ export async function probeWithSigner(s: ProbeSigner, accessKey: string, send: S
 }
 
 /** 방금 만든(아직 저장 전) 추출 불가 키로 탐침 서명기를 만든다(온보딩·키 추가·교체, #45). 키는 이 금고 거래소의 알고리즘으로 만든 것이어야 한다 */
-export function probeSignerFor(venue: VaultPayload["exchange"], key: CryptoKey): ProbeSigner {
+export function probeSignerFor(venue: KeyedVaultPayload["exchange"], key: CryptoKey): ProbeSigner {
   return venue === "upbit" ? { venue: "upbit", signer: UpbitSigner.fromKey(key) } : { venue: "mexc", signer: MexcSigner.fromKey(key) };
 }
 
@@ -30,7 +30,7 @@ export function probeSignerFor(venue: VaultPayload["exchange"], key: CryptoKey):
  * 금고 키 목록의 한 항목으로 서명기를 만든다. 주 키는 주 키 자리, 추가 키는 그 키 id 자리에서 읽는다.
  * session.ts의 주 키처럼 저장 키의 거래소·알고리즘이 금고와 같은지 확인한다(#42 인계: 추가 키는 서명 전 keyKind 검사 필요).
  */
-export async function signerForVaultKey(payload: Pick<VaultPayload, "exchange" | "signing_key_id">, key: VaultKey, dbName?: string): Promise<ProbeSigner> {
+export async function signerForVaultKey(payload: Pick<KeyedVaultPayload, "exchange" | "signing_key_id">, key: VaultKey, dbName?: string): Promise<ProbeSigner> {
   const stored = key.signing_key_id === payload.signing_key_id ? await loadSigningKey(dbName) : await loadExtraSigningKey(key.signing_key_id, dbName);
   if (!stored || stored.id !== key.signing_key_id) throw new Error("이 키의 서명 키를 찾을 수 없습니다.");
   const kind = keyKind(stored);

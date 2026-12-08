@@ -315,9 +315,13 @@ export function keyChanges(d: KeyChangeDeps) {
 /** 금고 수정 화면의 "키 관리" 카드 */
 export function keyManageCard(getRecord: () => VaultRecord, setRecord: (r: VaultRecord) => void, api: VaultApi): HTMLElement {
   const prfOf = (r: VaultRecord) => evaluatePrf(r.credential_id, unb64u(r.prf_salt), r.meta.rp_id);
-  const venue: VaultExchange = getRecord().meta.exchange ?? "mexc";
+  const venue: VaultExchange = getRecord().meta.exchange === "upbit" ? "upbit" : "mexc";
   // 업비트 금고는 가상 업비트뿐이다(실제 업비트 어댑터 없음)
   const mock = venue === "upbit" || isMockExchange();
+  // 서버 모드의 예전 가상거래소 키(#128, 사용자 결정 2026-12-08 2번): 그 키는 화면에서 숨긴다. 데모(서버 없음)는 연습 키가 본래 쓰임이라 그대로 둔다
+  const hideVirtual = api.mode === "server";
+  const virtualNote = () => h("p", { class: "muted small", id: "virtual-keys-hidden" }, "예전 가상거래소(테스트) 키라 화면에서 숨겼습니다. 이 금고에서는 키를 추가·교체하지 않습니다. 실제 거래소를 쓰려면 금고를 새로 만드세요(재등록).");
+  if (hideVirtual && venue === "upbit") return h("section", { class: "card" }, h("h2", {}, "키 관리"), virtualNote());
   const env: KeyEnv = { venue, mock };
   const server = api.mode === "server";
   // 가상거래소(서버 모드)에서만 탐침한다. 실제 거래소 탐침 경로는 아직 열지 않았다(#44)
@@ -328,6 +332,10 @@ export function keyManageCard(getRecord: () => VaultRecord, setRecord: (r: Vault
 
   const show = (l: KeyList) => {
     setRecord(l.record);
+    if (hideVirtual && l.keys.some((k) => k.access_key.startsWith("mock-"))) {
+      state = null;
+      return void list.replaceChildren(virtualNote());
+    }
     state = { keys: l.keys, primaryId: l.primaryId };
     list.replaceChildren(keyListView(state, env, actions), addKeyView(env, onAdd));
   };

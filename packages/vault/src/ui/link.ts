@@ -3,7 +3,8 @@ import { h, mount, errorText, copyButton } from "../dom.js";
 import { deviceName, pairDevice, type VaultApi } from "../api.js";
 import { saveDevice, type DeviceLink } from "../store.js";
 import type { VaultRecord } from "../envelope.js";
-import { openWithPasskey } from "../session.js";
+import { viewWithPasskey } from "../session.js";
+import { serverHasExchange } from "../server-env.js";
 import { loginInVault, signupInVault, storedTokenActive, LoginCancelledError, type AccountResult, type ConfirmReplace } from "../account.js";
 import { PrfUnsupportedError } from "../passkey.js";
 import { autoFormat, clearPendingInvite, formatInvite, formatPairCode, loadPendingInvite, savePendingInvite } from "../format.js";
@@ -262,7 +263,8 @@ export function serverCard(
   sync.addEventListener("click", async () => {
     sync.disabled = true;
     try {
-      const v = await openWithPasskey(record!);
+      const v = await viewWithPasskey(record!);
+      // 빈 주소록도 보낸다(서버 사본을 비운다, #128)
       await api.syncAddressBook(v.addressBook);
       out.className = "ok small";
       out.textContent = `주소록 ${v.addressBook.length}개를 서버에 보냈습니다.`;
@@ -282,9 +284,10 @@ export function serverCard(
     h("dl", { class: "kv" },
       h("dt", {}, "계정"), h("dd", { class: "account-name-text" }, account?.name ?? link.userHint),
       h("dt", {}, "연결 시각"), h("dd", {}, new Date(link.pairedAt).toLocaleString())),
-    sync,
-    out,
-    h("button", { class: "secondary", onclick: () => go("#/read-key") }, "잔고 보기 전용 키"),
+    // 주소록·조회 키는 거래소 출금·잔고용이다. 거래소 연결이 없는 서버(#128)에서는 보이지 않는다(조회 키 등록은 서버가 404로 거부)
+    serverHasExchange() && sync,
+    serverHasExchange() && out,
+    serverHasExchange() && h("button", { class: "secondary", onclick: () => go("#/read-key") }, "잔고 보기 전용 키"),
     h("button", { class: "danger", onclick: async () => { await unlink(); go("#/"); } }, "이 기기 연결 해제"),
   );
 }

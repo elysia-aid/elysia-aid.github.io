@@ -1,5 +1,5 @@
 import { MexcSigner, UpbitSigner, type AddressBookEntry, type KeyPermissions, type VaultPolicy } from "@elysia-aid/shared";
-import { openVault, sealVault, vaultKeyPermissions, vaultKeys, type KeyPurpose, type VaultPayload, type VaultRecord } from "./envelope.js";
+import { hasExchangeKey, hasVirtualKeys, openVault, sealVault, vaultKeyPermissions, vaultKeys, type KeyPurpose, type VaultPayload, type VaultRecord } from "./envelope.js";
 import { evaluatePrf } from "./passkey.js";
 import { unb64u } from "./b64.js";
 import { loadExtraSigningKey, loadSigningKey, saveRecord, saveSigningKey, type StoredSigningKey } from "./store.js";
@@ -44,14 +44,17 @@ export async function openWithPasskey(record: VaultRecord): Promise<Opened> {
 
 const MISSING_KEY = "이 금고의 실행 키를 찾을 수 없습니다. 금고를 재등록해 주세요.";
 const WRONG_EXCHANGE = "저장된 실행 키의 거래소가 금고와 다릅니다. 금고를 재등록해 주세요.";
+export const NO_EXCHANGE_KEY = "이 금고에는 거래소 키가 없어 거래소 요청에 서명하지 않습니다. 거래소 키는 설정 → 한도·키 수정에서 추가합니다.";
 
 /**
  * PRF 출력으로 금고를 연다. v1 레코드(시크릿 포함)는 이 자리에서 한 번 v2로 옮긴다:
  * 시크릿 → 추출 불가 키 저장 → 시크릿 없는 v2로 다시 봉인. 키를 먼저 저장하므로 중간에 끊겨도 v1이 남아 다음에 다시 옮긴다.
  * v1은 MEXC만 있었다.
+ * 거래소 키 없는 금고(#128)는 서명기가 없으므로 열지 않는다(거래소 요청 서명 거부, 막는 쪽).
  */
 export async function openWithPrf(record: VaultRecord, prf: BufferSource, dbName?: string): Promise<Opened> {
   const { payload, primary } = await openPrimary(record, prf, dbName);
+  if (!hasExchangeKey(payload) || !primary) throw new Error(NO_EXCHANGE_KEY);
   const stored: { entry: ReturnType<typeof vaultKeys>[number]; key: StoredSigningKey }[] = [];
   for (const entry of vaultKeys(payload, record.meta)) {
     const isPrimary = entry.signing_key_id === payload.signing_key_id;
@@ -81,12 +84,40 @@ export async function openWithPrf(record: VaultRecord, prf: BufferSource, dbName
  */
 export async function checkPrimaryKey(record: VaultRecord, prf: BufferSource, dbName?: string): Promise<void> {
   const { payload, primary } = await openPrimary(record, prf, dbName);
+  // 거래소 키 없는 금고(#128): 복호화(= 패스키 확인)까지만 한다
+  if (!hasExchangeKey(payload) || !primary) return;
   const kind = keyKind(primary);
   if (kind.exchange !== payload.exchange || kind.alg !== SIGNING_ALG[payload.exchange]) throw new Error(WRONG_EXCHANGE);
 }
 
-/** 복호화 + v1 이전 + 주 키 id 확인 */
-async function openPrimary(record: VaultRecord, prf: BufferSource, dbName?: string): Promise<{ payload: VaultPayload; primary: StoredSigningKey }> {
+/**
+ * 금고 내용 보기(#128): 홈의 "금고 열어 확인", 주소록 서버 재전송, 한도 공유가 쓴다. 서명기는 만들지 않는다.
+ * 거래소 키 없는 금고도 연다. 거래소 키가 있으면 주 키 확인(checkPrimaryKey와 같은 검사)을 한다.
+ * virtual: 예전 가상거래소 키가 든 금고(화면에서 그 키를 숨긴다, 사용자 결정 2026-12-08 2번).
+ */
+export interface VaultView {
+  exchange: "mexc" | "upbit" | null;
+  virtual: boolean;
+  addressBook: AddressBookEntry[];
+  policy: VaultPolicy;
+}
+
+export async function viewWithPrf(record: VaultRecord, prf: BufferSource, dbName?: string): Promise<VaultView> {
+  const { payload, primary } = await openPrimary(record, prf, dbName);
+  if (hasExchangeKey(payload) && primary) {
+    const kind = keyKind(primary);
+    if (kind.exchange !== payload.exchange || kind.alg !== SIGNING_ALG[payload.exchange]) throw new Error(WRONG_EXCHANGE);
+  }
+  return { exchange: payload.exchange ?? null, virtual: hasVirtualKeys(payload), addressBook: payload.address_book, policy: payload.policy };
+}
+
+export async function viewWithPasskey(record: VaultRecord): Promise<VaultView> {
+  const prf = await evaluatePrf(record.credential_id, unb64u(record.prf_salt), record.meta.rp_id);
+  return viewWithPrf(record, prf);
+}
+
+/** 복호화 + v1 이전 + 주 키 id 확인. 거래소 키 없는 금고(#128)는 주 키가 null이다 */
+async function openPrimary(record: VaultRecord, prf: BufferSource, dbName?: string): Promise<{ payload: VaultPayload; primary: StoredSigningKey | null }> {
   const opened = await openVault(record, prf);
   let payload: VaultPayload;
   if ("secret_key" in opened) {
@@ -104,6 +135,7 @@ async function openPrimary(record: VaultRecord, prf: BufferSource, dbName?: stri
   } else {
     payload = opened;
   }
+  if (!hasExchangeKey(payload)) return { payload, primary: null };
   const primary = await loadSigningKey(dbName);
   if (!primary || primary.id !== payload.signing_key_id) throw new Error(MISSING_KEY);
   return { payload, primary };

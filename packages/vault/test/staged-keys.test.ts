@@ -8,8 +8,7 @@ import { addKeyChecked, listVaultKeys, readPolicyForEdit, removeVaultKey, replac
 import type { SendProbe } from "../src/key-probe.js";
 import { COMBINED_KEY_NOTICE, nextStageHint, revokeSteps, TRADE_KEY_AS_COMBINED } from "../src/key-guide.js";
 import { addKeyView, keyChanges, keyListView, replacementMockPermissions } from "../src/ui/key-perms.js";
-import { registerPracticeReadKey, stepDefs } from "../src/ui/onboarding.js";
-import { NoMockAccountError } from "../src/api.js";
+import { stepDefs } from "../src/ui/onboarding.js";
 import type { VaultKey } from "../src/envelope.js";
 import { stage1HomeView } from "../src/ui/home.js";
 import { b64u } from "../src/b64.js";
@@ -133,13 +132,22 @@ describe("staged key registration (#45): vault key management", () => {
     expect(o.probeError).toMatch(/server down/);
     expect(o.check).toBeUndefined();
     expect(o.keys[1]!.check).toBeUndefined();
-    // 실제 키 모양(mock- 아님)은 탐침에 서명하지 않는다(#44): 보내지 않고 이유만 남긴다
+    // 실제 키 모양(mock- 아님)은 탐침에 서명하지 않는다(#44): 보내지 않고 이유만 남긴다.
+    // 예전 가상거래소 금고(mock- 주 키)에는 실제 키를 넣지 않으므로(#128) 주 키도 실제 모양인 금고로 본다
     const name2 = db();
-    const { r: r2 } = await setupStage2(name2);
+    const mainSk = await newSigningKey(MAIN_SECRET);
+    const r2 = await sealVault({ ...base, access_key: "mx0-real-looking-main-0001", signing_key_id: mainSk.id }, prf, { ...seal, prf_salt: newPrfSalt() });
+    await saveSigningKey(mainSk, name2);
+    await saveRecord(r2, name2);
     const spy = fakeServer({});
     const real = await addKeyChecked(r2, prf, { purpose: "withdraw", accessKey: "mx0-real-looking-key-0001", secret: "dummy", hint: "mx0-…0001" }, spy, name2, NOW);
     expect(spy.calls).toEqual([]);
     expect(real.probeError).toBeTruthy();
+    // 가상거래소 금고에 같은 실제 모양 키를 넣으면 거부하고 저장하지 않는다(#128 리뷰 2회차)
+    const name3 = db();
+    const { r: r3 } = await setupStage2(name3);
+    await expect(addKeyChecked(r3, prf, { purpose: "withdraw", accessKey: "mx0-real-looking-key-0001", secret: "dummy", hint: "mx0-…0001" }, spy, name3, NOW)).rejects.toThrow("실제 거래소 키");
+    expect(await loadRecord(name3)).toEqual(r3);
   });
 
   it("replacing an extra key swaps its stored slot in one go; purpose is kept and the old judgement is replaced", async () => {
@@ -355,45 +363,15 @@ describe("staged key registration (#45): key management actions (practice keys o
   });
 });
 
-describe("staged key registration (#45): stage-1 practice read key", () => {
-  const readOk = async () => ({ ok: true as const, status: { registered: true } }) as never;
-  it("attaches to an existing simulated account; creates the account only when the server says there is none", async () => {
-    const calls: { addKey: boolean }[] = [];
-    let hasAccount = true;
-    const api = {
-      async registerMockAccount(_a: string, _s: string, o: { addKey?: boolean } = {}) {
-        calls.push({ addKey: !!o.addKey });
-        if (o.addKey && !hasAccount) throw new NoMockAccountError();
-      },
-      putReadKey: readOk,
-    };
-    await registerPracticeReadKey(api, { accessKey: "mock-read-key-000000001", secret: "x" });
-    expect(calls).toEqual([{ addKey: true }]);
-    hasAccount = false;
-    calls.length = 0;
-    await registerPracticeReadKey(api, { accessKey: "mock-read-key-000000002", secret: "x" });
-    expect(calls).toEqual([{ addKey: true }, { addKey: false }]);
-  });
-
-  it("any other refusal (for example too many keys) is shown, and the account is never rebuilt", async () => {
-    const calls: { addKey: boolean }[] = [];
-    const api = {
-      async registerMockAccount(_a: string, _s: string, o: { addKey?: boolean } = {}) {
-        calls.push({ addKey: !!o.addKey });
-        throw new Error("서버 오류 409");
-      },
-      putReadKey: readOk,
-    };
-    await expect(registerPracticeReadKey(api, { accessKey: "mock-read-key-000000003", secret: "x" })).rejects.toThrow("서버 오류 409");
-    expect(calls).toEqual([{ addKey: true }]);
-  });
-});
-
 describe("staged key registration (#45): screens", () => {
-  it("server-mode registration order is read key → address book → trade key → limits → save; demo has no read-key step", () => {
-    expect(stepDefs(true, true, "upbit", "가상거래소(테스트)").map((d) => d.id)).toEqual(["home", "account", "read", "address", "key", "policy", "save"]);
+  it("server-mode sign-up (#128) is home → account → vault → push with no exchange-key steps; demo keeps the key vault steps", () => {
+    // 서버 모드는 거래소·연습 키와 상관없이 같은 가입 단계다(사용자 결정 2026-12-08 1번)
+    for (const [mock, venue] of [[true, "upbit"], [false, "mexc"]] as const) {
+      expect(stepDefs(true, mock, venue, "가상거래소(테스트)").map((d) => d.id)).toEqual(["home", "account", "vault", "push"]);
+    }
     expect(stepDefs(false, true, "upbit", "가상거래소(테스트)").map((d) => d.id)).toEqual(["home", "account", "address", "key", "policy", "save"]);
-    expect(stepDefs(true, false, "mexc").find((d) => d.id === "key")!.does).toContain("거래 권한만 켠 키를 권장");
+    expect(stepDefs(false, false, "mexc").find((d) => d.id === "key")!.does).toContain("거래 권한만 켠 키를 권장");
+    expect(stepDefs(true, false, "mexc").find((d) => d.id === "vault")!.does).toContain("거래소 키 없이");
   });
 
   it("adding a trading key shows the composition C·D notice only when withdraw is also chosen (D38), and never blocks it", () => {
@@ -452,12 +430,14 @@ describe("staged key registration (#45): screens", () => {
     expect(revokeSteps("mexc", false)[0]).toContain("API 관리");
   });
 
-  it("stage-1 home (account linked, no vault) leads to stage 2 for the server's venue", () => {
+  it("home without a vault (account linked) leads to the sign-up vault step, no exchange key needed (#128)", () => {
     const routes: string[] = [];
     const root = document.createElement("div");
-    root.append(...stage1HomeView((r) => routes.push(r), "upbit", false));
+    root.append(...stage1HomeView((r) => routes.push(r), false));
     root.querySelector<HTMLButtonElement>("#start-stage2")!.click();
-    expect(routes).toEqual(["#/onboarding/upbit"]);
-    expect(root.textContent).toContain("1단계");
+    expect(routes).toEqual(["#/onboarding"]);
+    expect(root.textContent).toContain("금고 만들기");
+    expect(root.textContent).toContain("거래소 키 없이");
+    expect(root.textContent).not.toContain("가상거래소");
   });
 });

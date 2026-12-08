@@ -1,6 +1,8 @@
-import { purposeFit, type KeyPermissions, type PurposeFit, type VaultPolicy } from "@elysia-aid/shared";
+import { AddressBookEntry, purposeFit, VaultPolicy, type KeyPermissions, type PurposeFit } from "@elysia-aid/shared";
 import { probeSignerFor, probeWithSigner, signerForVaultKey, type SendProbe } from "./key-probe.js";
 import {
+  hasExchangeKey,
+  hasVirtualKeys,
   MAX_VAULT_KEYS,
   openVault,
   sealVault,
@@ -9,11 +11,12 @@ import {
   vaultKeys,
   type KeyCheck,
   type KeyPurpose,
+  type KeyedVaultPayload,
   type VaultKey,
   type VaultPayload,
   type VaultRecord,
 } from "./envelope.js";
-import { checkPrimaryKey } from "./session.js";
+import { checkPrimaryKey, NO_EXCHANGE_KEY } from "./session.js";
 import { unb64u } from "./b64.js";
 import { loadRecord, saveRecord, saveRecordAndDeleteExtraKey, saveRecordAndExtraKey, saveRecordAndKey, saveRecordReplaceExtraKey } from "./store.js";
 import { newSigningKey } from "./signing-key.js";
@@ -35,13 +38,79 @@ function resealInput(r: VaultRecord, meta: VaultRecord["meta"]) {
   return { user_id: r.user_id, credential_id: r.credential_id, prf_salt: unb64u(r.prf_salt), meta };
 }
 
+/** 키를 다루는 수정은 거래소 키가 있는 금고에서만 한다(#128). 없으면 먼저 addExchangeKey */
+async function openKeyed(record: VaultRecord, prf: BufferSource, dbName?: string): Promise<{ record: VaultRecord; payload: KeyedVaultPayload }> {
+  const { record: r, payload } = await openV2(record, prf, dbName);
+  if (!hasExchangeKey(payload)) throw new Error(NO_EXCHANGE_KEY);
+  return { record: r, payload };
+}
+
+/**
+ * 예전 가상거래소 금고(hasVirtualKeys)에 실제 키(mock- 아님)를 넣지 않는다(#128 리뷰 2회차).
+ * 그 금고에는 예전 모의 등록이 자동으로 채운 한도가 봉인돼 있어, 실제 키가 사용자가 확인하지 않은 한도와 함께 들어가게 된다.
+ * 화면(서버 모드 키 관리)도 숨기지만 함수 단계에서 한 번 더 막는다. 실제 거래소는 새 금고(재등록)에서 쓴다.
+ * 업비트 금고는 대상이 아니다: 실제 업비트 어댑터가 없어 그 금고의 키는 어느 것이든 가상 업비트에서만 쓰인다(데모의 키 추가가 그대로 동작해야 한다).
+ */
+function assertNoRealKeyInVirtual(payload: VaultPayload, accessKey: string): void {
+  if (payload.exchange === "mexc" && hasVirtualKeys(payload) && !accessKey.trim().startsWith("mock-")) throw new Error("예전 가상거래소 금고에는 실제 거래소 키를 넣지 않습니다. 금고를 새로 만드세요(재등록).");
+}
+
 /**
  * 수정 화면의 "현재 한도 불러오기"(#45, #54 운영 메모). 모든 키를 여는 openWithPasskey 대신 주 키만 확인하는 수정 경로로 연다:
  * 추가 키 자리가 빠진 금고도 화면에서 한도를 고칠 수 있다. 서명기는 만들지 않는다.
+ * exchange: 거래소 키 없는 금고(#128)는 null(한도 입력은 MEXC 자산·심볼로 한다. 거래소 키는 MEXC만 더할 수 있다).
  */
-export async function readPolicyForEdit(record: VaultRecord, prf: BufferSource, dbName?: string): Promise<{ record: VaultRecord; policy: VaultPolicy; exchange: VaultPayload["exchange"] }> {
+export async function readPolicyForEdit(record: VaultRecord, prf: BufferSource, dbName?: string): Promise<{ record: VaultRecord; policy: VaultPolicy; exchange: VaultPayload["exchange"] | null }> {
   const { record: r, payload } = await openV2(record, prf, dbName);
-  return { record: r, policy: payload.policy, exchange: payload.exchange };
+  return { record: r, policy: payload.policy, exchange: payload.exchange ?? null };
+}
+
+/**
+ * 주소록 보기(#128 설정의 주소록 화면). virtual: 예전 가상거래소 금고(주소록을 바꾸지 않는다, updateAddressBook)
+ */
+export async function readAddressBookForEdit(record: VaultRecord, prf: BufferSource, dbName?: string): Promise<{ record: VaultRecord; addressBook: AddressBookEntry[]; virtual: boolean }> {
+  const { record: r, payload } = await openV2(record, prf, dbName);
+  return { record: r, addressBook: payload.address_book, virtual: hasVirtualKeys(payload) };
+}
+
+/**
+ * 출금 주소록 바꾸기(#128, 사용자 결정 2026-12-08 1번: 주소록은 설정에서 나중에 더한다). 생체 인증(PRF)으로 열고 같은 패스키로 다시 봉인한다.
+ * - MEXC형 지갑만 받는다(업비트 지갑은 가상 업비트 금고에만 있었다). 라벨은 겹칠 수 없다.
+ * - 예전 가상거래소 금고(hasVirtualKeys)는 바꾸지 않는다: 연습 키로 서명하는 출금 대상을 늘리지 않는다. 실제 거래소는 새 금고에서 쓴다.
+ * - 서버 사본은 호출자가 저장 뒤에 보낸다(syncAddressBook). 금고 정책은 이 봉인된 주소록만 본다.
+ */
+export async function updateAddressBook(record: VaultRecord, prf: BufferSource, entries: AddressBookEntry[], dbName?: string): Promise<VaultRecord> {
+  const parsed = entries.map((e) => AddressBookEntry.parse(e));
+  if (parsed.some((e) => e.exchange !== undefined && e.exchange !== "mexc")) throw new Error("이 금고에는 MEXC형 출금 지갑만 넣을 수 있습니다.");
+  if (parsed.some((e) => e.secondary_address !== undefined)) throw new Error("메모·태그가 있는 지갑은 MEXC 출금에 쓸 수 없습니다.");
+  if (new Set(parsed.map((e) => e.label)).size !== parsed.length) throw new Error("같은 라벨이 둘 있습니다.");
+  const { record: r, payload } = await openV2(record, prf, dbName);
+  if (hasVirtualKeys(payload)) throw new Error("예전 가상거래소 금고의 주소록은 바꾸지 않습니다. 실제 거래소를 쓰려면 금고를 새로 만드세요(재등록).");
+  const next = await sealVault({ ...payload, address_book: parsed }, prf, resealInput(r, r.meta));
+  await saveRecord(next, dbName);
+  return next;
+}
+
+/**
+ * 거래소 키 없는 금고에 첫 거래소 키(MEXC)를 넣는다(#128, 사용자 결정 2026-12-08 1번: 거래소 키는 설정에서 나중에 더한다).
+ * 가입 때 거래소 키 단계와 같은 규칙: 시크릿은 바로 추출 불가 키로 바꾸고 버린다. 주 키 자리에 "합친 키"로 둔다(키 목록 없음 = 주 키 하나를 합친 키로 읽음).
+ * 새 키와 그 id를 봉인한 레코드를 한 트랜잭션으로 저장한다. 이미 거래소 키가 있으면 거부한다(키 관리의 교체·추가를 쓴다).
+ * 서버가 거래소에 연결돼 있는지는 화면이 확인한다(server-env serverHasExchange). 연결이 없는 서버에서는 이 화면을 열지 않는다.
+ * policy: 사용자가 이 화면에서 확인한 한도·허용 심볼. 가입 때 자동으로 넣은 추천값을 실제 키에 그대로 쓰지 않는다(리뷰 1회차, 막는 쪽):
+ * 키와 한도를 한 번에 봉인하므로 한도를 보지 않고 실제 키만 들어가는 경로가 없다.
+ */
+export async function addExchangeKey(record: VaultRecord, prf: BufferSource, key: { accessKey: string; secret: string; hint: string }, policy: VaultPolicy, dbName?: string, now = new Date()): Promise<VaultRecord> {
+  const accessKey = key.accessKey.trim();
+  if (!accessKey || !key.secret.trim()) throw new Error("Access Key와 Secret Key를 모두 입력하세요.");
+  if (accessKey.startsWith("mock-")) throw new Error("연습용 키는 넣을 수 없습니다.");
+  const checked = VaultPolicy.parse(policy);
+  const { record: r, payload } = await openV2(record, prf, dbName);
+  if (hasExchangeKey(payload)) throw new Error("이 금고에는 이미 거래소 키가 있습니다. 키 관리에서 교체하거나 추가하세요.");
+  const sk = await newSigningKey(key.secret.trim(), now, "mexc");
+  const meta = { ...r.meta, exchange: "mexc" as const, access_key_hint: key.hint };
+  const next = await sealVault({ ...payload, policy: checked, exchange: "mexc", access_key: accessKey, signing_key_id: sk.id }, prf, resealInput(r, meta));
+  await saveRecordAndKey(next, sk, dbName);
+  return next;
 }
 
 /** 한도·허용 심볼만 바꾼다. 실행 키·주소록은 그대로. */
@@ -64,7 +133,8 @@ export async function replaceExecutionKey(
   dbName?: string,
   now = new Date(),
 ): Promise<VaultRecord> {
-  const { record: r, payload } = await openV2(record, prf, dbName);
+  const { record: r, payload } = await openKeyed(record, prf, dbName);
+  assertNoRealKeyInVirtual(payload, key.accessKey);
   // 새 키도 이 금고의 거래소 알고리즘으로 만든다(업비트 = HMAC-SHA512)
   const sk = await newSigningKey(key.secret, now, payload.exchange);
   const meta = { ...r.meta, access_key_hint: hint, key_rotated_at: now.toISOString() };
@@ -96,7 +166,8 @@ export interface NewVaultKey {
  * 용도마다 키 1개만 둔다. 같은 용도의 키를 바꾸려면 지우고 다시 추가한다.
  */
 export async function addVaultKey(record: VaultRecord, prf: BufferSource, key: NewVaultKey, dbName?: string, now = new Date()): Promise<VaultRecord> {
-  const { record: r, payload } = await openV2(record, prf, dbName);
+  const { record: r, payload } = await openKeyed(record, prf, dbName);
+  assertNoRealKeyInVirtual(payload, key.accessKey);
   const keys = vaultKeys(payload, r.meta);
   assertCanAdd(keys, key);
   const sk = await newSigningKey(key.secret, now, payload.exchange);
@@ -119,7 +190,7 @@ function assertCanAdd(keys: VaultKey[], key: { purpose: KeyPurpose; accessKey: s
  * 서명기는 만들지 않는다.
  */
 export async function listVaultKeys(record: VaultRecord, prf: BufferSource, dbName?: string): Promise<KeyList> {
-  const { record: r, payload } = await openV2(record, prf, dbName);
+  const { record: r, payload } = await openKeyed(record, prf, dbName);
   return { record: r, keys: vaultKeys(payload, r.meta), primaryId: payload.signing_key_id };
 }
 
@@ -141,7 +212,7 @@ export interface KeyChangeOutcome extends KeyList {
  * 새 키의 권한 탐침(가상거래소에서만 send를 넘긴다). 저장 전에, 방금 만든 추출 불가 키로 서명한다.
  * 실패해도 추가·교체는 계속한다(판정 없음 = 모든 권한이 있는 것으로 봄). 실제 키(mock- 아님)는 buildProbeBundle이 서명하지 않는다(#44).
  */
-async function probeNewKey(venue: VaultPayload["exchange"], key: CryptoKey, accessKey: string, send: SendProbe | undefined, now: Date): Promise<{ check?: KeyCheck; probeError?: string }> {
+async function probeNewKey(venue: KeyedVaultPayload["exchange"], key: CryptoKey, accessKey: string, send: SendProbe | undefined, now: Date): Promise<{ check?: KeyCheck; probeError?: string }> {
   if (!send) return {};
   try {
     return { check: await probeWithSigner(probeSignerFor(venue, key), accessKey, send, now) };
@@ -172,7 +243,8 @@ export async function addKeyChecked(
   dbName?: string,
   now = new Date(),
 ): Promise<KeyChangeOutcome> {
-  const { record: r, payload } = await openV2(record, prf, dbName);
+  const { record: r, payload } = await openKeyed(record, prf, dbName);
+  assertNoRealKeyInVirtual(payload, key.accessKey);
   const keys = vaultKeys(payload, r.meta);
   assertCanAdd(keys, key);
   const sk = await newSigningKey(key.secret, now, payload.exchange);
@@ -201,7 +273,8 @@ export async function replaceVaultKey(
   dbName?: string,
   now = new Date(),
 ): Promise<KeyChangeOutcome> {
-  const { record: r, payload } = await openV2(record, prf, dbName);
+  const { record: r, payload } = await openKeyed(record, prf, dbName);
+  assertNoRealKeyInVirtual(payload, key.accessKey);
   const keys = vaultKeys(payload, r.meta);
   const old = keys.find((k) => k.signing_key_id === signingKeyId);
   if (!old) throw new Error("이 금고에 없는 키입니다.");
@@ -238,7 +311,7 @@ export interface ProbeOutcome extends KeyList {
  * 하나도 탐침하지 못하면 레코드를 바꾸지 않는다.
  */
 export async function probeVaultKeys(record: VaultRecord, prf: BufferSource, send: SendProbe, dbName?: string, now = new Date()): Promise<ProbeOutcome> {
-  const { record: r, payload } = await openV2(record, prf, dbName);
+  const { record: r, payload } = await openKeyed(record, prf, dbName);
   const keys = vaultKeys(payload, r.meta);
   const failures: ProbeOutcome["failures"] = [];
   let changed = false;
@@ -283,7 +356,7 @@ export async function setVaultKeyPurpose(
   purpose: KeyPurpose,
   dbName?: string,
 ): Promise<KeyList & { fit: PurposeFit }> {
-  const { record: r, payload } = await openV2(record, prf, dbName);
+  const { record: r, payload } = await openKeyed(record, prf, dbName);
   const keys = vaultKeys(payload, r.meta);
   const target = keys.find((k) => k.signing_key_id === signingKeyId);
   if (!target) throw new Error("이 금고에 없는 키입니다.");
@@ -301,7 +374,7 @@ export async function setVaultKeyPurpose(
  * 저장된 추가 키와 레코드를 한 트랜잭션으로 바꾼다. 거래소에서도 키를 지우라고 화면에서 안내한다(#45).
  */
 export async function removeVaultKey(record: VaultRecord, prf: BufferSource, signingKeyId: string, dbName?: string): Promise<VaultRecord> {
-  const { record: r, payload } = await openV2(record, prf, dbName);
+  const { record: r, payload } = await openKeyed(record, prf, dbName);
   if (signingKeyId === payload.signing_key_id) throw new Error("주 키는 지울 수 없습니다. 키 교체를 써 주세요.");
   const keys = vaultKeys(payload, r.meta);
   if (!keys.some((k) => k.signing_key_id === signingKeyId)) throw new Error("이 금고에 없는 키입니다.");
