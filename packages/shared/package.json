@@ -11,6 +11,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./enclave": {
+      "types": "./dist/enclave/index.d.ts",
+      "default": "./dist/enclave/index.js"
     }
   },
   "scripts": {

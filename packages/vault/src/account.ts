@@ -19,6 +19,7 @@ import {
 import { deviceName, HttpVaultApi } from "./api.js";
 import { createAccountPasskey, loginAccountPasskey, type CreationOptionsJSON, type Registration, type RequestOptionsJSON } from "./passkey.js";
 import { loadDevice, type DeviceLink } from "./store.js";
+import { t } from "./i18n/index.js";
 
 /**
  * 금고 안에서 계정 가입·로그인(서버 계정 패스키 1개로 계정 + 금고 PRF).
@@ -42,10 +43,11 @@ async function post(origin: string, path: string, body: unknown, fetchFn: typeof
     cache: "no-store",
     redirect: "error",
   });
-  if (res.status === 429) throw new Error("시도가 너무 많습니다. 잠시 후 다시 해 주세요.");
+  if (res.status === 429) throw new Error(t("onb.err.tooMany"));
   if (!res.ok && !accept.includes(res.status)) {
     const msg = ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error;
-    throw new Error(typeof msg === "string" && /[가-힣]/.test(msg) ? `${msg}.` : `서버 오류 ${res.status}`);
+    // 서버가 준 한국어 오류 문장은 번역하지 않고 그대로 보인다(#134: 서버 문구는 범위 밖)
+    throw new Error(typeof msg === "string" && /[가-힣]/.test(msg) ? `${msg}.` : t("onb.err.server", { status: res.status }));
   }
   return res.json();
 }
@@ -93,7 +95,7 @@ export async function storedTokenActive(origin: string, load: () => Promise<Devi
 /** 사용자가 기기 교체를 취소함. 기존 금고 앱은 그대로 연결돼 있다 */
 export class LoginCancelledError extends Error {
   constructor() {
-    super("로그인을 멈췄습니다. 기존 금고 앱은 그대로 연결돼 있으니 그 앱(홈 화면 아이콘)에서 계속하세요.");
+    super(t("onb.err.loginCancelled"));
     this.name = "LoginCancelledError";
   }
 }
@@ -119,7 +121,7 @@ export async function consentDecide(origin: string, confirmId: string, allow: bo
   const body: OAuthConsentDecideRequest = { confirm_id: confirmId, allow };
   const r = OAuthConsentDecideResponse.parse(await post(origin, VAULT_API.oauthConsentDecide, body, fetchFn));
   const url = safeOAuthRedirect(r.redirect);
-  if (!url) throw new Error("돌아갈 주소가 안전하지 않아 이동하지 않았습니다.");
+  if (!url) throw new Error(t("onb.err.unsafeRedirect"));
   return url;
 }
 

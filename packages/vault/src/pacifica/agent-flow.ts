@@ -15,6 +15,7 @@ import { SERVER_MODE } from "../api.js";
 import { serverTestMode } from "../server-env.js";
 import type { StoredPacificaAgentKey } from "../store.js";
 import { agentSigner } from "./agent-key.js";
+import { t } from "../i18n/index.js";
 
 /**
  * Pacifica agent 키 흐름(이슈 #84): 등록 → 등록 확인·탐침 → 판정 → (해지).
@@ -42,20 +43,20 @@ export function pacificaAgentAvailable(buildEnabled: boolean = __PACIFICA_TESTNE
  * 돌려준 값을 화면에 해석해 보여 준 뒤(D22) signAgentManage로 지갑에 서명을 요청한다.
  */
 export function prepareAgentManage(kind: PacificaAgentManageKind, k: StoredPacificaAgentKey, wallet: MainWallet, nowMs = Date.now()): PacificaAgentManageMessage {
-  if (wallet.address !== k.account) throw new Error("연결한 지갑이 이 agent 키를 등록하려던 계정과 다릅니다.");
+  if (wallet.address !== k.account) throw new Error(t("set.pac.err.walletMismatch"));
   return agentManageMessage(kind, { account: k.account, agentWallet: k.publicKey, nowMs });
 }
 
 /** 화면에 보여 줄 해석(서명할 문자열에서 다시 읽은 값) */
 export function describeAgentManage(m: PacificaAgentManageMessage): { label: string; lines: [string, string][] } {
   return {
-    label: m.kind === "bind" ? "agent 키 등록" : "agent 키 해지",
+    label: m.kind === "bind" ? t("set.pac.bindLabel") : t("set.pac.revokeLabel"),
     lines: [
-      ["종류", m.type],
-      ["메인 지갑 계정", m.account],
-      ["agent 공개키", m.data.agent_wallet],
-      ["서명 유효 시간", `${m.header.expiryWindowMs / 1000}초`],
-      ["네트워크", "Pacifica 테스트넷(개발·테스트 모드)"],
+      [t("set.pac.line.type"), m.type],
+      [t("set.pac.line.account"), m.account],
+      [t("set.pac.pubkey"), m.data.agent_wallet],
+      [t("set.pac.line.expiry"), t("set.pac.line.expiryValue", { sec: m.header.expiryWindowMs / 1000 })],
+      [t("set.pac.line.network"), t("set.pac.line.networkValue")],
     ],
   };
 }
@@ -74,7 +75,7 @@ export interface AgentManageRun {
  * 테스트넷 주소 하나로 고정하고 리다이렉트를 따라가지 않는다(redirect: "error"). 화면은 테스트넷 전용 지갑을 쓰라고 안내한다.
  */
 export async function signAgentManage(m: PacificaAgentManageMessage, wallet: MainWallet, transport: PacificaTransport<PacificaAgentManageKind> | null): Promise<AgentManageRun> {
-  if (wallet.address !== m.account) throw new Error("연결한 지갑이 이 요청의 계정과 다릅니다.");
+  if (wallet.address !== m.account) throw new Error(t("set.pac.err.requestMismatch"));
   const request = await agentManageRequest(m, await signMainWalletMessage(wallet, m.message));
   if (!transport) return { request, delivery: "not_sent", status: null };
   try {
@@ -101,13 +102,13 @@ export async function runAgentProbe(k: StoredPacificaAgentKey, transport: Pacifi
   const requests = await buildAgentProbeRequests({ account: k.account, agentWallet: k.publicKey, sign: agentSigner(k), nowMs });
   let responses: PacificaProbeResponse[] = [];
   let note: string | null = null;
-  if (!transport) note = "탐침 요청을 거래소로 보내는 경로가 아직 없습니다(후속 이슈). 응답이 없어 막습니다.";
+  if (!transport) note = t("set.pac.err.noRoute");
   else {
     try {
       const steps = new Set<string>(requests.map((r) => r.step));
       responses = (await transport(requests)).filter((r): r is PacificaProbeResponse => steps.has(r.step));
     } catch {
-      note = "탐침 요청 전달에 실패했습니다. 응답이 없어 막습니다.";
+      note = t("set.pac.err.sendFailed");
     }
   }
   const verdict = judgeAgentProbe(responses);

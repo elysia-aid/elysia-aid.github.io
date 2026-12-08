@@ -1,6 +1,7 @@
 import { base58Encode, isBase58, signPacificaMessage } from "@elysia-aid/shared";
 import { b64u, randomBytes } from "../b64.js";
 import type { StoredPacificaAgentKey } from "../store.js";
+import { t } from "../i18n/index.js";
 
 /**
  * Pacifica agent 키(거래 전용 키) 만들기(이슈 #84, design-arb-solana S16, 규칙 1 예외 1·규칙 5).
@@ -33,14 +34,14 @@ export async function ed25519Supported(subtle: SubtleCrypto | undefined = global
  * 돌려준 값은 저장 전이다(savePacificaAgentKey로 저장).
  */
 export async function newPacificaAgentKey(account: string, now = new Date(), subtle: SubtleCrypto = globalThis.crypto.subtle): Promise<StoredPacificaAgentKey> {
-  if (!isBase58(account)) throw new Error("메인 지갑 주소가 올바르지 않습니다.");
-  if (!(await ed25519Supported(subtle))) throw new Error("이 브라우저는 Ed25519 키를 만들 수 없습니다. agent 키를 만들지 않습니다.");
+  if (!isBase58(account)) throw new Error(t("set.pac.err.badAddress"));
+  if (!(await ed25519Supported(subtle))) throw new Error(t("set.pac.noEd25519"));
   const kp = (await subtle.generateKey(ED25519, false, ["sign"])) as CryptoKeyPair;
-  if (kp.privateKey.extractable) throw new Error("agent 키가 추출 불가로 만들어지지 않았습니다.");
+  if (kp.privateKey.extractable) throw new Error(t("set.pac.err.notExtractable"));
   const raw = new Uint8Array(await subtle.exportKey("raw", kp.publicKey));
-  if (raw.length !== 32) throw new Error("agent 공개키 길이가 올바르지 않습니다.");
+  if (raw.length !== 32) throw new Error(t("set.pac.err.pubLen"));
   const publicKey = base58Encode(raw);
-  if (publicKey === account) throw new Error("agent 키가 메인 지갑과 같습니다.");
+  if (publicKey === account) throw new Error(t("set.pac.err.sameAsMain"));
   return { id: b64u(randomBytes(16)), privateKey: kp.privateKey, publicKey, account, network: "testnet", created_at: now.toISOString() };
 }
 

@@ -1,6 +1,8 @@
 import { VaultRecord } from "./envelope.js";
 import type { SealedPhoenixKey } from "./phoenix/sealed-key.js";
 import { isStoredPhantomSession, type StoredPhantomSession } from "./solana/phantom-session.js";
+// 이 파일은 트랜잭션 변수를 t로 쓰므로 문구 함수는 tr로 들여온다
+import { t as tr } from "./i18n/index.js";
 
 /** IndexedDB에 금고 레코드 1개를 둔다(기기별 금고, 서버에는 암호문도 두지 않음 — D3). */
 const DB_NAME = "aid-vault";
@@ -41,7 +43,7 @@ export async function loadRecord(dbName?: string): Promise<VaultRecord | null> {
   const raw = await tx("readonly", (s) => s.get(KEY), dbName);
   if (raw === undefined) return null;
   const parsed = VaultRecord.safeParse(raw);
-  if (!parsed.success) throw new Error("금고 레코드 형식이 올바르지 않습니다. 재등록이 필요합니다.");
+  if (!parsed.success) throw new Error(tr("onb.err.badRecord"));
   return parsed.data;
 }
 
@@ -62,14 +64,13 @@ export async function deleteRecord(dbName?: string): Promise<void> {
  * 재온보딩 때 이전 금고의 추가 키가 참조 없이 남지 않게 한다.
  */
 export async function saveNewVault(record: VaultRecord, k: StoredSigningKey, dbName?: string): Promise<void> {
-  if (k.key.extractable) throw new Error("실행 키는 추출 불가 키로만 저장합니다.");
+  if (k.key.extractable) throw new Error(tr("onb.err.extractable"));
   const valid = VaultRecord.parse(record);
   await tx("readwrite", (s) => (s.clear(), s.put(k, SIGNING_KEY), s.put(valid, KEY)), dbName);
 }
 
-/** 이미 금고가 있는 기기에서 새 가입으로 금고를 덮어쓰려 할 때(#128 운영 리뷰). 재등록만 기존 금고를 바꾼다 */
-export const VAULT_EXISTS = "이 기기에는 이미 금고가 있습니다. 새로 만들려면 설정 → 재등록을 쓰세요(기존 금고와 Phoenix 위임 키가 지워집니다).";
-
+/** 이미 금고가 있는 기기에서 새 가입으로 금고를 덮어쓰려 할 때(#128 운영 리뷰). 재등록만 기존 금고를 바꾼다. 지금 언어(#134) */
+export const vaultExistsText = (): string => tr("onb.err.vaultExists");
 /**
  * 거래소 키 없는 새 금고 저장(#128 가입): saveNewVault와 같이 이전 금고의 레코드·서명 키(추가 키 포함)를 비우고 레코드만 넣는다.
  * 이전 금고의 실행 키가 새 금고 옆에 남지 않게 한다(거래소 키는 나중에 addExchangeKey가 레코드와 한 트랜잭션으로 넣는다).
@@ -95,7 +96,7 @@ export async function saveNewKeylessVault(record: VaultRecord, dbName?: string, 
         s.put(valid, KEY);
       };
       t.oncomplete = () => resolve();
-      t.onabort = () => reject(refused ? new Error(VAULT_EXISTS) : t.error);
+      t.onabort = () => reject(refused ? new Error(vaultExistsText()) : t.error);
       t.onerror = () => undefined;
     });
   } finally {
@@ -118,13 +119,13 @@ export interface StoredSigningKey {
 }
 
 export async function saveSigningKey(k: StoredSigningKey, dbName?: string): Promise<void> {
-  if (k.key.extractable) throw new Error("실행 키는 추출 불가 키로만 저장합니다.");
+  if (k.key.extractable) throw new Error(tr("onb.err.extractable"));
   await tx("readwrite", (s) => s.put(k, SIGNING_KEY), dbName);
 }
 
 /** 실행 키 교체: 새 키와 그 id를 봉인한 레코드를 한 트랜잭션으로 저장한다(중간에 끊겨도 둘이 어긋나지 않음). */
 export async function saveRecordAndKey(record: VaultRecord, k: StoredSigningKey, dbName?: string): Promise<void> {
-  if (k.key.extractable) throw new Error("실행 키는 추출 불가 키로만 저장합니다.");
+  if (k.key.extractable) throw new Error(tr("onb.err.extractable"));
   const valid = VaultRecord.parse(record);
   await tx("readwrite", (s) => (s.put(k, SIGNING_KEY), s.put(valid, KEY)), dbName);
 }
@@ -142,7 +143,7 @@ const extraKeySlot = (id: string) => `${SIGNING_KEY}:${id}`;
 
 /** 추가 키와 그 id를 봉인한 레코드를 한 트랜잭션으로 저장한다. */
 export async function saveRecordAndExtraKey(record: VaultRecord, k: StoredSigningKey, dbName?: string): Promise<void> {
-  if (k.key.extractable) throw new Error("실행 키는 추출 불가 키로만 저장합니다.");
+  if (k.key.extractable) throw new Error(tr("onb.err.extractable"));
   const valid = VaultRecord.parse(record);
   await tx("readwrite", (s) => (s.put(k, extraKeySlot(k.id)), s.put(valid, KEY)), dbName);
 }
@@ -155,8 +156,8 @@ export async function saveRecordAndDeleteExtraKey(record: VaultRecord, id: strin
 
 /** 추가 키 교체(#45): 새 키를 넣고 이전 키를 지운 레코드를 한 트랜잭션으로 저장한다(중간에 끊겨도 레코드와 키 자리가 어긋나지 않음). */
 export async function saveRecordReplaceExtraKey(record: VaultRecord, k: StoredSigningKey, oldId: string, dbName?: string): Promise<void> {
-  if (k.key.extractable) throw new Error("실행 키는 추출 불가 키로만 저장합니다.");
-  if (k.id === oldId) throw new Error("같은 키로는 교체할 수 없습니다.");
+  if (k.key.extractable) throw new Error(tr("onb.err.extractable"));
+  if (k.id === oldId) throw new Error(tr("onb.err.sameKey"));
   const valid = VaultRecord.parse(record);
   await tx("readwrite", (s) => (s.put(k, extraKeySlot(k.id)), s.delete(extraKeySlot(oldId)), s.put(valid, KEY)), dbName);
 }
@@ -189,8 +190,8 @@ export interface StoredPacificaAgentKey {
 }
 
 export async function savePacificaAgentKey(k: StoredPacificaAgentKey, dbName?: string): Promise<void> {
-  if (k.privateKey.extractable) throw new Error("agent 키는 추출 불가 키로만 저장합니다.");
-  if (k.network !== "testnet") throw new Error("agent 키는 테스트넷 전용입니다.");
+  if (k.privateKey.extractable) throw new Error(tr("onb.err.agentExtractable"));
+  if (k.network !== "testnet") throw new Error(tr("onb.err.agentTestnet"));
   await tx("readwrite", (s) => s.put(k, PACIFICA_AGENT_KEY), dbName);
 }
 
@@ -233,8 +234,8 @@ function isSealedPhoenixKey(s: unknown): s is SealedPhoenixKey {
 
 export async function savePhoenixDelegateKey(k: StoredPhoenixDelegateKey, dbName?: string): Promise<void> {
   // 개인키 CryptoKey(봉투 밖 키)는 저장하지 않는다
-  if ("privateKey" in k || !isSealedPhoenixKey(k.sealed)) throw new Error("위임 키는 패스키 봉투로 봉인한 형태로만 저장합니다.");
-  if (k.network !== "mainnet") throw new Error("Phoenix 위임 키 칸이 올바르지 않습니다.");
+  if ("privateKey" in k || !isSealedPhoenixKey(k.sealed)) throw new Error(tr("onb.err.phoenixSealed"));
+  if (k.network !== "mainnet") throw new Error(tr("onb.err.phoenixSlot"));
   await tx("readwrite", (s) => s.put(k, PHOENIX_DELEGATE_KEY), dbName);
 }
 
@@ -293,7 +294,7 @@ export async function addPhoenixLedgerEntry(e: PhoenixLedgerEntry, today: string
 const PHANTOM_SESSION = "phantom_session";
 
 export async function savePhantomSession(s: StoredPhantomSession, dbName?: string): Promise<void> {
-  if (!isStoredPhantomSession(s) || "dapp_secret_key" in s) throw new Error("Phantom 세션은 기기 봉인 키로 봉인한 형태로만 저장합니다.");
+  if (!isStoredPhantomSession(s) || "dapp_secret_key" in s) throw new Error(tr("onb.err.phantomSealed"));
   await tx("readwrite", (st) => st.put(s, PHANTOM_SESSION), dbName);
 }
 
@@ -314,7 +315,7 @@ export async function loadOrCreatePhantomSealKey(create: () => Promise<CryptoKey
   const cur = (await tx("readonly", (s) => s.get(PHANTOM_SEAL_KEY), dbName)) as unknown;
   if (isSealKey(cur)) return cur;
   const fresh = await create();
-  if (fresh.extractable) throw new Error("Phantom 세션 봉인 키는 추출 불가 키로만 저장합니다.");
+  if (fresh.extractable) throw new Error(tr("onb.err.phantomSealKey"));
   // 읽고 없을 때만 넣기를 한 트랜잭션에서 한다(다른 탭이 먼저 넣었으면 그 키를 쓴다)
   const db = await openDb(dbName);
   try {

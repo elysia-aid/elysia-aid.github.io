@@ -1,4 +1,5 @@
-import { exchangeDisplayName, type ExchangeApprovalRequest, type OnboardingStatus } from "@elysia-aid/shared";
+import { type ExchangeApprovalRequest, type OnboardingStatus } from "@elysia-aid/shared";
+import { exchangeDisplayName } from "../i18n/exchange-name.js";
 import { h, mount } from "../dom.js";
 import type { VaultApi } from "../api.js";
 import { accountLine, chip } from "./space.js";
@@ -12,6 +13,7 @@ import { connectAiBody } from "./connect-ai.js";
 import { approvalParamsView, approvalRefView, flowStrip } from "./approvals.js";
 import { approvalSummary } from "../upbit-format.js";
 import { limitsDiagram, replacedCard } from "./guide.js";
+import { t } from "../i18n/index.js";
 
 /**
  * #/preview: 화면 미리보기(데모) 모드. 패스키 없이 주요 화면을 예시 데이터로 차례로 본다.
@@ -28,15 +30,15 @@ export const previewApi: VaultApi = new Proxy({} as VaultApi, {
   get(_t, k) {
     if (k === "mode") return "demo";
     if (k === "then") return undefined;
-    return () => Promise.reject(new Error("미리보기에서는 동작하지 않습니다."));
+    return () => Promise.reject(new Error(t("home.preview.apiRefused")));
   },
 });
 
 const noop = () => {};
 
-/** 예시 값. 실제 계정·키·주소가 아니다 */
+/** 예시 값. 실제 계정·키·주소가 아니다(이름·라벨 예시는 지금 언어로) */
 const SAMPLE_CODE = "PDAS";
-const SAMPLE_ACCOUNT = { name: "홍길동", code: SAMPLE_CODE };
+const sampleAccount = () => ({ name: t("home.preview.sampleName"), code: SAMPLE_CODE });
 const SAMPLE_URL = "https://aid.example/mcp";
 const SAMPLE_WALLET = "0x1111111111111111111111111111111111111111";
 
@@ -51,7 +53,7 @@ function sampleStatus(): OnboardingStatus {
     ai_client_names: ["Claude"],
     server_limits: { per_tx_usd: 100, per_day_usd: 300 },
     whitelist_wait_hours: null,
-    account: { ...SAMPLE_ACCOUNT, vault_device: { name: "내 폰", created_at: "2026-11-28T09:00:00.000Z" } },
+    account: { ...sampleAccount(), vault_device: { name: t("home.preview.sampleDevice"), created_at: "2026-11-28T09:00:00.000Z" } },
   };
 }
 
@@ -81,7 +83,7 @@ function sampleOrder(now: number): ExchangeApprovalRequest {
     kind: "spot_order",
     created_at: new Date(now).toISOString(),
     expires_at: new Date(now + 3 * 60_000).toISOString(),
-    intent_text: "비트코인 1만 원어치 사 줘",
+    intent_text: t("home.preview.sampleIntentOrder"),
     params: { market: "KRW-BTC", side: "bid", ord_type: "price", price: "10000", identifier: "aidpreviewOrder1" },
   };
 }
@@ -93,202 +95,248 @@ function sampleWithdraw(now: number): ExchangeApprovalRequest {
     kind: "withdraw",
     created_at: new Date(now).toISOString(),
     expires_at: new Date(now + 3 * 60_000).toISOString(),
-    intent_text: "테스트 지갑으로 ETH 0.01개 보내 줘",
+    intent_text: t("home.preview.sampleIntentWithdraw"),
     display: { fee: "0.0012 ETH", net_amount: "0.0088 ETH", first_time_address: true },
-    params: { currency: "ETH", net_type: "ETH", to_label: "테스트 지갑", amount: "0.01", address: SAMPLE_WALLET, transaction_type: "default" },
+    params: { currency: "ETH", net_type: "ETH", to_label: t("home.preview.sampleTestWallet"), amount: "0.01", address: SAMPLE_WALLET, transaction_type: "default" },
   };
 }
 
 /** 미리보기의 거래소 표시 이름(예시 서버는 mock-upbit: "가상거래소(테스트)") */
-const EX = exchangeDisplayName(sampleStatus().exchange);
+// 그릴 때마다 지금 언어로 만든다(#134: 모듈을 읽을 때 정하면 언어를 바꿔도 남는다)
+const ex = () => exchangeDisplayName(sampleStatus().exchange);
 
 const top = (title: string) => h("header", { class: "top" }, h("h1", {}, title));
 // 가입 단계(#128: 계정 → 패스키 → 금고 → 알림). 거래소·가상거래소 단계는 없다
-const defs = stepDefs(true, false, "mexc");
+const defs = () => stepDefs(true, false, "mexc");
 const signupFrame = (step: number, title: string, ...body: (Node | string | false)[]) => [
-  h("header", { class: "top" }, h("h1", {}, "가입"), h("span", { class: "badge" }, `${step}/${defs.length}`)),
-  stepper(defs, step),
+  h("header", { class: "top" }, h("h1", {}, t("home.preview.signup")), h("span", { class: "badge" }, `${step}/${defs().length}`)),
+  stepper(defs(), step),
   h("section", { class: "card" }, h("h2", {}, title), ...body),
 ];
 const SAMPLE_POLICY = recommendedPolicy();
 
 function approvalScreen(req: ExchangeApprovalRequest, done: boolean): Node[] {
-  const timer = h("dd", { class: "time-left" }, done ? "-" : "2분 59초 남음");
+  const timer = h("dd", { class: "time-left" }, done ? "-" : t("home.preview.timeLeft"));
   return [
     // 미리보기 링크를 받은 사람이 실제 승인으로 오해하지 않게 제목과 내용 위에 "예시"를 밝힌다
-    h("header", { class: "top" }, h("h1", {}, "승인 요청 (예시)"), h("button", { class: "link" }, "목록")),
+    h("header", { class: "top" }, h("h1", {}, t("home.preview.approvalTitle")), h("button", { class: "link" }, t("home.preview.list"))),
     flowStrip(done ? 4 : 3),
-    h("p", { class: "warn" }, "예시 화면입니다. 실제 요청이 아니며 아무것도 승인·전송되지 않았습니다."),
-    h("p", { class: "mock-note" }, `${EX}: 실제 자산은 이동하지 않습니다. 승인·서명 절차는 실제와 같습니다.`),
-    h("p", { class: "muted small" }, `거래소: ${EX}`),
-    h("section", { class: "card" }, ...approvalParamsView(req, timer, EX)),
+    h("p", { class: "warn" }, t("home.preview.exampleWarn")),
+    h("p", { class: "mock-note" }, t("home.preview.mockNote", { ex: ex() })),
+    h("p", { class: "muted small" }, t("home.preview.exchangeLine", { ex: ex() })),
+    h("section", { class: "card" }, ...approvalParamsView(req, timer, ex())),
     approvalRefView(req),
     h(
       "section",
       { class: "card" },
-      h("p", { class: "small" }, "위 금액·주소·네트워크가 맞을 때만 승인하세요. 승인하면 이 값에만 유효한 서명이 만들어집니다."),
+      h("p", { class: "small" }, t("home.preview.checkNote")),
       done
-        ? h("div", {}, h("p", { class: "ok" }, "승인 완료"), h("button", { class: "secondary" }, "목록으로"))
-        : h("div", {}, h("button", {}, "생체 인증 후 승인"), h("button", { class: "danger" }, "거절")),
+        ? h("div", {}, h("p", { class: "ok" }, t("home.preview.approved")), h("button", { class: "secondary" }, t("home.preview.backToList")))
+        : h("div", {}, h("button", {}, t("home.preview.approveBio")), h("button", { class: "danger" }, t("home.preview.decline"))),
     ),
   ];
 }
 
 interface Screen {
   slug: string;
-  title: string;
+  /** 화면 이름(지금 언어로 읽는다) */
+  readonly title: string;
   build(now: number): Node[];
 }
 
 export const SCREENS: Screen[] = [
   {
     slug: "welcome",
-    title: "시작 (iPhone Safari에서 연 경우)",
+    get title() {
+      return t("home.preview.s.welcome");
+    },
     build: () => serverWelcomeView(noop, { prompts: "none", device: "ios", standalone: false }),
   },
   {
     slug: "signup-account",
-    title: "가입 (계정 만들기)",
+    get title() {
+      return t("home.preview.s.signupAccount");
+    },
     build: () =>
       signupFrame(
-        stepNo(defs, "account"),
-        "계정 + 금고 패스키",
-        h("p", { class: "muted small" }, "패스키는 하나만 만듭니다. 금고를 푸는 열쇠는 이 폰 안에서만 계산되고 서버로 가지 않습니다."),
-        h("label", {}, "초대 코드"),
+        stepNo(defs(), "account"),
+        t("home.preview.accountPasskey"),
+        h("p", { class: "muted small" }, t("home.preview.passkeyNote")),
+        h("label", {}, t("home.link.inviteLabel")),
         h("input", { value: "ABCDE-FGHJK" }),
-        h("label", {}, "이름"),
-        h("input", { value: SAMPLE_ACCOUNT.name }),
-        h("button", {}, "초대 코드로 계정 만들기"),
-        h("p", { class: "muted small center" }, "이미 계정이 있나요?"),
-        h("button", { class: "secondary" }, "기존 계정으로 로그인"),
+        h("label", {}, t("home.link.nameLabel")),
+        h("input", { value: sampleAccount().name }),
+        h("button", {}, t("home.link.signup")),
+        h("p", { class: "muted small center" }, t("home.link.haveAccount")),
+        h("button", { class: "secondary" }, t("home.link.login")),
       ),
   },
   {
     slug: "signup-vault",
-    title: "가입 (금고 만들기)",
+    get title() {
+      return t("home.preview.s.signupVault");
+    },
     build: () =>
       signupFrame(
-        stepNo(defs, "vault"),
-        "금고 만들기",
-        h("p", {}, "이 기기에 금고를 만듭니다. 방금 만든 패스키(지문·얼굴 인증)로만 열립니다."),
-        h("h3", {}, "1회 한도 (추천값)"),
-        h("dl", { class: "kv" }, ...Object.entries(SAMPLE_POLICY.limits).flatMap(([a, n]) => [h("dt", {}, `${a} 1회 최대`), h("dd", {}, `${n} ${a}`)])),
-        h("p", { class: "small" }, "출금 주소록과 거래소 키는 지금 넣지 않습니다. 필요할 때 설정에서 더합니다. 거래소 키가 없는 동안 이 금고는 거래소 출금·주문에 서명하지 않습니다."),
-        h("button", {}, "금고 만들기"),
+        stepNo(defs(), "vault"),
+        t("home.stage1.create"),
+        h("p", {}, t("home.preview.vaultIntro")),
+        h("h3", {}, t("home.preview.recommended")),
+        h("dl", { class: "kv" }, ...Object.entries(SAMPLE_POLICY.limits).flatMap(([a, n]) => [h("dt", {}, t("home.preview.perTxMax", { a })), h("dd", {}, `${n} ${a}`)])),
+        h("p", { class: "small" }, t("home.preview.vaultNote")),
+        h("button", {}, t("home.stage1.create")),
       ),
   },
   {
     slug: "signup-push",
-    title: "가입 (알림)",
+    get title() {
+      return t("home.preview.s.signupPush");
+    },
     build: () =>
       signupFrame(
-        stepNo(defs, "push"),
-        "알림 켜기",
-        h("p", { class: "ok" }, "금고를 만들었습니다."),
-        h("p", { class: "muted small" }, "AI가 승인 요청을 보내면 폰에 알림이 옵니다. 알림에는 금액·주소가 들어가지 않습니다."),
-        h("button", { class: "secondary" }, "알림 켜기 (권장)"),
-        h("button", {}, "다음"),
+        stepNo(defs(), "push"),
+        t("home.ready.push.action"),
+        h("p", { class: "ok" }, t("home.preview.vaultCreated")),
+        h("p", { class: "muted small" }, t("home.preview.pushNote")),
+        h("button", { class: "secondary" }, t("home.preview.pushRecommended")),
+        h("button", {}, t("home.preview.next")),
       ),
   },
   {
     slug: "stored",
-    title: "가입 완료",
-    build: () => [top("가입"), stepper(defs, defs.length + 1), h("section", { class: "card" }, h("h2", {}, "가입을 마쳤습니다"), h("button", {}, "AI 연결 방법 보기"), h("button", { class: "secondary" }, "홈으로")), storedSummary(true, "mexc")],
+    get title() {
+      return t("home.preview.s.stored");
+    },
+    build: () => [top(t("home.preview.signup")), stepper(defs(), defs().length + 1), h("section", { class: "card" }, h("h2", {}, t("home.preview.signedUp")), h("button", {}, t("home.ready.ai.action")), h("button", { class: "secondary" }, t("common.goHome"))), storedSummary(true, "mexc")],
   },
   {
     slug: "no-vault-home",
-    title: "홈 (계정만 있고 금고가 없는 경우)",
+    get title() {
+      return t("home.preview.s.noVaultHome");
+    },
     build: () => stage1HomeView(noop, readinessView({ ...sampleStatus(), exchange: "none", read_key_required: false, address_book: 0, ai_clients: 0, ai_client_names: [] }, previewApi, noop, noop)),
   },
   {
     slug: "address-book",
-    title: "설정: 출금 주소록",
+    get title() {
+      return t("home.preview.s.addressBook");
+    },
     build: () => [
-      h("header", { class: "top" }, h("h1", {}, "금고 수정"), h("button", { class: "link" }, "설정")),
+      h("header", { class: "top" }, h("h1", {}, t("home.preview.editVault")), h("button", { class: "link" }, t("home.settings"))),
       h(
         "section",
         { class: "card" },
-        h("h2", {}, "출금 주소록"),
-        h("p", { class: "muted small" }, "출금은 여기 등록한 본인 지갑으로만 할 수 있습니다. AI는 라벨로만 요청합니다. 주소록이 비어 있으면 금고는 출금에 서명하지 않습니다."),
-        h("div", { class: "card" }, h("strong", {}, "내 지갑"), " ", h("span", { class: "badge" }, "ETH"), h("div", { class: "mono" }, SAMPLE_WALLET)),
-        h("button", { class: "secondary" }, "주소 추가"),
-        h("button", {}, "저장 (생체 인증)"),
+        h("h2", {}, t("home.ready.book.name")),
+        h("p", { class: "muted small" }, t("home.preview.bookNote")),
+        h("div", { class: "card" }, h("strong", {}, t("home.preview.sampleMyWallet")), " ", h("span", { class: "badge" }, "ETH"), h("div", { class: "mono" }, SAMPLE_WALLET)),
+        h("button", { class: "secondary" }, t("home.preview.addAddress")),
+        h("button", {}, t("home.preview.saveBio")),
       ),
     ],
   },
   {
     slug: "limits",
-    title: "설정: 한도 (두 가지 한도)",
+    get title() {
+      return t("home.preview.s.limits");
+    },
     build: () => [
-      h("header", { class: "top" }, h("h1", {}, "금고 수정"), h("button", { class: "link" }, "설정")),
+      h("header", { class: "top" }, h("h1", {}, t("home.preview.editVault")), h("button", { class: "link" }, t("home.settings"))),
       h(
         "section",
         { class: "card" },
-        h("h2", {}, "한도와 허용 심볼"),
-        h("p", { class: "muted small" }, "금고는 이 한도를 넘는 요청에 서명하지 않습니다. 1회 기준 수량입니다."),
+        h("h2", {}, t("home.preview.limitsTitle")),
+        h("p", { class: "muted small" }, t("home.preview.limitsNote")),
         limitsDiagram(sampleStatus().server_limits, "mexc"),
         ...policyForm({ limits: SAMPLE_POLICY.limits, symbols: () => true }, "mexc").fields,
-        h("button", {}, "저장 (생체 인증)"),
+        h("button", {}, t("home.preview.saveBio")),
       ),
     ],
   },
   {
     slug: "connect-ai",
-    title: "AI 연결 (PC claude.ai)",
-    build: () => [top("AI 연결 (PC)"), connectAiBody(SAMPLE_URL, SAMPLE_ACCOUNT, h("button", {}, "연결 확인"), h("div", {}))],
+    get title() {
+      return t("home.preview.s.connectAi");
+    },
+    build: () => [top(t("home.ready.ai.name")), connectAiBody(SAMPLE_URL, sampleAccount(), h("button", {}, t("home.preview.checkConnection")), h("div", {}))],
   },
   {
     slug: "home",
-    title: "홈 (준비 완료 · 연결된 AI)",
+    get title() {
+      return t("home.preview.s.home");
+    },
     build: (now) => [
-      h("header", { class: "top" }, h("h1", {}, "AID 금고"), h("button", { class: "link settings-link" }, "설정")),
+      h("header", { class: "top" }, h("h1", {}, t("home.title")), h("button", { class: "link settings-link" }, t("home.settings"))),
       h(
         "section",
         { class: "card" },
-        h("h2", {}, "대기 중 승인"),
-        h("button", { class: "list-item" }, h("div", {}, `${EX} · ${approvalSummary(sampleOrder(now))}`), h("div", { class: "muted small time-left" }, "2분 59초 남음")),
+        h("h2", {}, t("home.preview.pendingTitle")),
+        h("button", { class: "list-item" }, h("div", {}, `${ex()} · ${approvalSummary(sampleOrder(now))}`), h("div", { class: "muted small time-left" }, t("home.preview.timeLeft"))),
       ),
       readinessView(sampleStatus(), previewApi, noop, noop),
       buildFooter(),
     ],
   },
-  { slug: "approve-order", title: "승인 화면: 주문", build: (now) => approvalScreen(sampleOrder(now), false) },
-  { slug: "approve-withdraw", title: "승인 화면: 출금", build: (now) => approvalScreen(sampleWithdraw(now), false) },
-  { slug: "approved", title: "승인 완료", build: (now) => approvalScreen(sampleOrder(now), true) },
+  {
+    slug: "approve-order",
+    get title() {
+      return t("home.preview.s.approveOrder");
+    },
+    build: (now) => approvalScreen(sampleOrder(now), false),
+  },
+  {
+    slug: "approve-withdraw",
+    get title() {
+      return t("home.preview.s.approveWithdraw");
+    },
+    build: (now) => approvalScreen(sampleWithdraw(now), false),
+  },
+  {
+    slug: "approved",
+    get title() {
+      return t("home.preview.approved");
+    },
+    build: (now) => approvalScreen(sampleOrder(now), true),
+  },
   {
     slug: "replaced",
-    title: "끊김 카드",
+    get title() {
+      return t("home.preview.s.replaced");
+    },
     build: () => [
-      h("header", { class: "top" }, h("h1", {}, "AID 금고"), h("button", { class: "link settings-link" }, "설정")),
-      replacedCard("2026. 11. 28. 오후 3:00:00에 다른 곳(Chrome on Mac)에서 같은 계정으로 로그인했습니다. 한 계정에는 금고 앱 하나만 연결되므로 이 폰의 연결이 끊겼고, 지금은 알림과 승인 요청을 받지 못합니다.", noop),
+      h("header", { class: "top" }, h("h1", {}, t("home.title")), h("button", { class: "link settings-link" }, t("home.settings"))),
+      replacedCard(t("home.preview.replacedSample"), noop),
     ],
   },
   {
     slug: "settings",
-    title: "설정",
+    get title() {
+      return t("home.preview.s.settings");
+    },
     build: () => [
-      h("header", { class: "top" }, h("h1", {}, "설정"), h("button", { class: "link" }, "홈")),
-      h("section", { class: "card" }, h("h2", {}, "알림"), h("p", { class: "muted small" }, "새 승인 요청이 오면 알림을 받습니다. 알림에는 금액·주소를 넣지 않습니다."), h("button", { class: "secondary" }, "알림 켜기"), h("button", { class: "secondary" }, "테스트 알림")),
-      h("section", { class: "card" }, h("h2", {}, "서버"), accountLine(SAMPLE_ACCOUNT), h("button", { class: "secondary" }, "주소록 서버에 다시 보내기 (생체 인증)"), h("button", { class: "secondary" }, "잔고 보기 전용 키"), h("button", { class: "danger" }, "이 기기 연결 해제")),
-      h("section", { class: "card" }, h("h2", {}, "금고 관리"), h("p", { class: "muted small" }, "한도·허용 마켓을 바꾸고, 거래·출금 키를 추가·교체·삭제합니다(지문·얼굴 인증). 키마다 할 수 있는 일과 폐기 방법도 여기서 봅니다."), h("button", { class: "secondary" }, "한도·키 수정"), h("button", { class: "danger" }, "금고 삭제")),
+      h("header", { class: "top" }, h("h1", {}, t("home.settings")), h("button", { class: "link" }, t("common.home"))),
+      h("section", { class: "card" }, h("h2", {}, t("home.ready.push.name")), h("p", { class: "muted small" }, t("home.preview.pushCardNote")), h("button", { class: "secondary" }, t("home.ready.push.action")), h("button", { class: "secondary" }, t("home.preview.testPush"))),
+      h("section", { class: "card" }, h("h2", {}, t("home.server.title")), accountLine(sampleAccount()), h("button", { class: "secondary" }, t("home.server.sync")), h("button", { class: "secondary" }, t("home.server.readKey")), h("button", { class: "danger" }, t("home.server.unlink"))),
+      h("section", { class: "card" }, h("h2", {}, t("home.preview.vaultManage")), h("p", { class: "muted small" }, t("home.preview.vaultManageNote")), h("button", { class: "secondary" }, t("home.preview.editLimitsKeys")), h("button", { class: "danger" }, t("home.preview.deleteVault"))),
       h(
         "section",
         { class: "card" },
-        h("h2", {}, "문제 해결"),
-        h("p", { class: "muted small" }, "알림이 안 오거나 금고가 사라졌을 때 운영자에게 이 정보를 보내 주세요. 키는 여기 나오지 않습니다."),
-        h("details", { class: "other", open: true }, h("summary", {}, "진단 정보 보기"), h("dl", { class: "kv" }, h("dt", {}, "홈 화면 앱"), h("dd", {}, "true"), h("dt", {}, "PRF 경로"), h("dd", {}, "create"), h("dt", {}, "저장소 유지(persisted)"), h("dd", {}, "true"))),
+        h("h2", {}, t("home.preview.troubleshoot")),
+        h("p", { class: "muted small" }, t("home.preview.troubleshootNote")),
+        h("details", { class: "other", open: true }, h("summary", {}, t("home.preview.showDiag")), h("dl", { class: "kv" }, h("dt", {}, t("home.preview.diagStandalone")), h("dd", {}, "true"), h("dt", {}, t("home.preview.diagPrf")), h("dd", {}, "create"), h("dt", {}, t("home.preview.diagPersisted")), h("dd", {}, "true"))),
       ),
     ],
   },
   {
     slug: "key-manage",
-    title: "키 관리 (거래 키 + 출금 키)",
+    get title() {
+      return t("home.preview.s.keyManage");
+    },
     build: () => [
-      h("header", { class: "top" }, h("h1", {}, "금고 수정"), h("button", { class: "link" }, "설정")),
+      h("header", { class: "top" }, h("h1", {}, t("home.preview.editVault")), h("button", { class: "link" }, t("home.settings"))),
       h(
         "section",
         { class: "card" },
-        h("h2", {}, "키 관리"),
+        h("h2", {}, t("home.preview.keyManage")),
         h("ol", { class: "steps small" }, h("li", {}, STAGE_TITLE[1]), h("li", {}, STAGE_TITLE[2]), h("li", {}, STAGE_TITLE[3])),
         keyListView({ keys: SAMPLE_KEYS, primaryId: SAMPLE_KEYS[0]!.signing_key_id }, { venue: "upbit", mock: true }),
         addKeyView({ venue: "upbit", mock: true }),
@@ -308,23 +356,23 @@ export function renderPreview(root: HTMLElement, hash: string, go: (r: string) =
   const i = previewIndex(hash);
   const s = SCREENS[i]!;
   const to = (k: number) => go(`#/preview/${SCREENS[(k + SCREENS.length) % SCREENS.length]!.slug}`);
-  const screen = h("div", { class: "preview-screen", inert: true, "aria-label": `미리보기: ${s.title}` }, ...s.build(Date.now()));
+  const screen = h("div", { class: "preview-screen", inert: true, "aria-label": t("home.preview.screenAria", { title: s.title }) }, ...s.build(Date.now()));
   // 눈으로도 비활성임을 보이게: 화면 안의 버튼·입력은 모두 끈다(inert가 클릭·포커스를 막는다)
   for (const el of screen.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>("button, input, select, textarea")) el.disabled = true;
   for (const d of screen.querySelectorAll("details")) d.open = true;
-  const picker = h("select", { "aria-label": "미리볼 화면", id: "preview-pick" }, ...SCREENS.map((x, k) => h("option", { value: x.slug, ...(k === i ? { selected: true } : {}) }, `${k + 1}. ${x.title}`)));
+  const picker = h("select", { "aria-label": t("home.preview.pickAria"), id: "preview-pick" }, ...SCREENS.map((x, k) => h("option", { value: x.slug, ...(k === i ? { selected: true } : {}) }, `${k + 1}. ${x.title}`)));
   picker.addEventListener("change", () => go(`#/preview/${picker.value}`));
   mount(
     root,
     h(
       "div",
       { class: "preview-band", role: "note", id: "preview-band" },
-      h("strong", {}, "미리보기"),
-      " 예시 데이터 · 버튼은 동작하지 않습니다 · 서명·저장·서버 호출 없음 ",
+      h("strong", {}, t("home.preview.band")),
+      t("home.preview.bandNote"),
       chip("phone", `${i + 1}/${SCREENS.length}`),
     ),
-    h("nav", { class: "preview-nav" }, h("button", { class: "secondary small-btn", onclick: () => to(i - 1) }, "← 이전"), picker, h("button", { class: "secondary small-btn", onclick: () => to(i + 1) }, "다음 →")),
+    h("nav", { class: "preview-nav" }, h("button", { class: "secondary small-btn", onclick: () => to(i - 1) }, t("home.preview.prev")), picker, h("button", { class: "secondary small-btn", onclick: () => to(i + 1) }, t("home.preview.nextScreen"))),
     screen,
-    h("p", { class: "muted small center" }, h("button", { class: "link", onclick: () => go("#/") }, "미리보기 끝내기")),
+    h("p", { class: "muted small center" }, h("button", { class: "link", onclick: () => go("#/") }, t("home.preview.exit"))),
   );
 }

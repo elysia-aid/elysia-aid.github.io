@@ -1,5 +1,6 @@
 import { base58Encode } from "@elysia-aid/shared";
 import type { MainWallet, MainWalletConnector } from "./main-wallet.js";
+import { t } from "../i18n/index.js";
 
 export type { MainWallet, MainWalletConnector } from "./main-wallet.js";
 
@@ -74,7 +75,7 @@ function usableAccount(a: unknown): a is StdAccount {
 /** 지갑 이름: 표시용으로 길이·제어 문자를 줄인다 */
 function displayName(name: string): string {
   const cleaned = name.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 40);
-  return cleaned || "이름 없는 지갑";
+  return cleaned || t("phx.ws.unnamed");
 }
 
 function connectorFor(w: StdWallet): MainWalletConnector {
@@ -85,7 +86,7 @@ function connectorFor(w: StdWallet): MainWalletConnector {
     async connect(): Promise<MainWallet> {
       const res = await (w.features[CONNECT] as ConnectFeature).connect();
       const account = (isObj(res) && Array.isArray(res.accounts) ? res.accounts : []).find(usableAccount);
-      if (!account) throw new Error("지갑이 메시지 서명을 할 수 있는 솔라나 계정을 주지 않았습니다.");
+      if (!account) throw new Error(t("phx.ws.noAccount"));
       const address = account.address;
       const txFeature = (w.features as Record<string, unknown>)[SIGN_TRANSACTION];
       const canSignTx = isObj(txFeature) && typeof txFeature.signTransaction === "function" && (account.features === undefined || account.features.includes(SIGN_TRANSACTION));
@@ -97,7 +98,7 @@ function connectorFor(w: StdWallet): MainWalletConnector {
         async signMessage(message: Uint8Array) {
           const out = await (w.features[SIGN_MESSAGE] as SignMessageFeature).signMessage({ account, message });
           const first = Array.isArray(out) ? out[0] : undefined;
-          if (!isObj(first) || !(first.signedMessage instanceof Uint8Array) || !(first.signature instanceof Uint8Array)) throw new Error("지갑의 서명 응답 모양이 올바르지 않습니다.");
+          if (!isObj(first) || !(first.signedMessage instanceof Uint8Array) || !(first.signature instanceof Uint8Array)) throw new Error(t("phx.ws.badSignResponse"));
           return { signedMessage: first.signedMessage, signature: first.signature };
         },
         ...(canSignTx
@@ -105,7 +106,7 @@ function connectorFor(w: StdWallet): MainWalletConnector {
               async signTransaction(transaction: Uint8Array) {
                 const out = await (txFeature as unknown as SignTransactionFeature).signTransaction({ account, transaction, chain: SOLANA_MAINNET });
                 const first = Array.isArray(out) ? out[0] : undefined;
-                if (!isObj(first) || !(first.signedTransaction instanceof Uint8Array)) throw new Error("지갑의 트랜잭션 서명 응답 모양이 올바르지 않습니다.");
+                if (!isObj(first) || !(first.signedTransaction instanceof Uint8Array)) throw new Error(t("phx.ws.badTxResponse"));
                 return first.signedTransaction;
               },
             }
@@ -115,7 +116,7 @@ function connectorFor(w: StdWallet): MainWalletConnector {
               async signAndSendTransaction(transaction: Uint8Array) {
                 const out = await (sendFeature as unknown as SignAndSendFeature).signAndSendTransaction({ account, transaction, chain: SOLANA_MAINNET });
                 const first = Array.isArray(out) ? out[0] : undefined;
-                if (!isObj(first) || !(first.signature instanceof Uint8Array) || first.signature.length !== 64) throw new Error("지갑의 전송 응답 모양이 올바르지 않습니다.");
+                if (!isObj(first) || !(first.signature instanceof Uint8Array) || first.signature.length !== 64) throw new Error(t("phx.ws.badSendResponse"));
                 return first.signature;
               },
             }

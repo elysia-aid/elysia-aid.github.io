@@ -1,4 +1,5 @@
 import { base58Encode, bytesEqual, checkWalletAdditions, emptySignature, parseLegacyMessage, parseTransaction, serializeTransaction, verifyPacificaSignature, verifySolanaSignature } from "@elysia-aid/shared";
+import { t } from "../i18n/index.js";
 
 /**
  * 메인 솔라나 지갑 서명 인터페이스(#84, #100). 연결 방식(Wallet Standard 확장, Phantom 딥링크 #104 등)은 이 인터페이스만 구현한다.
@@ -53,10 +54,10 @@ export interface MainWalletConnector {
 export async function signMainWalletMessage(wallet: MainWallet, message: string): Promise<string> {
   const bytes = new TextEncoder().encode(message);
   const { signedMessage, signature } = await wallet.signMessage(bytes.slice());
-  if (signedMessage.length !== bytes.length || signedMessage.some((b, i) => b !== bytes[i])) throw new Error("지갑이 다른 메시지에 서명했습니다. 이 서명은 쓰지 않습니다.");
-  if (signature.length !== 64) throw new Error("지갑 서명 길이가 올바르지 않습니다.");
+  if (signedMessage.length !== bytes.length || signedMessage.some((b, i) => b !== bytes[i])) throw new Error(t("phx.mw.otherMessage"));
+  if (signature.length !== 64) throw new Error(t("phx.mw.sigLen"));
   const sig = base58Encode(signature);
-  if (!(await verifyPacificaSignature(wallet.address, message, sig))) throw new Error("지갑 서명이 계정 공개키로 검증되지 않습니다. 이 서명은 쓰지 않습니다.");
+  if (!(await verifyPacificaSignature(wallet.address, message, sig))) throw new Error(t("phx.mw.sigVerify"));
   return sig;
 }
 
@@ -64,7 +65,7 @@ export async function signMainWalletMessage(wallet: MainWallet, message: string)
 function walletSlot(message: Uint8Array, address: string): number {
   const parsed = parseLegacyMessage(message);
   const slot = parsed.accountKeys.slice(0, parsed.numSigners).indexOf(address);
-  if (slot < 0) throw new Error("지갑 계정이 이 트랜잭션의 서명자가 아닙니다.");
+  if (slot < 0) throw new Error(t("phx.mw.notSigner"));
   return slot;
 }
 
@@ -95,23 +96,24 @@ export async function walletTransactionSignature(message: Uint8Array, address: s
   try {
     back = parseTransaction(signedTransaction);
   } catch {
-    throw new Error("지갑이 돌려준 트랜잭션을 읽을 수 없습니다(버전 있는 트랜잭션 등). 이 서명은 쓰지 않습니다.");
+    throw new Error(t("phx.mw.unreadable"));
   }
   // 추가 허용은 호출하는 쪽이 명시한다(Phoenix 위임·주문만). 기본은 바이트 완전 일치(계정 순서만 바뀐 메시지도 거부)
   if (!opts.allowWalletAdditions && !bytesEqual(back.message, message)) {
-    throw new Error(`지갑이 트랜잭션 내용을 바꿔 서명했습니다(이 서명은 바뀐 메시지를 받지 않음: ${describeChange(message, back.message)}). 이 서명은 쓰지 않습니다.`);
+    throw new Error(t("phx.mw.changedStrict", { change: describeChange(message, back.message) }));
   }
   const check = checkWalletAdditions(message, back.message);
-  if (!check.ok) throw new Error(`지갑이 트랜잭션 내용을 바꿔 서명했습니다(${check.problems.join(", ")}). 이 서명은 쓰지 않습니다.`);
+  // check.problems는 shared checkWalletAdditions가 만든 문구다
+  if (!check.ok) throw new Error(t("phx.mw.changed", { problems: check.problems.join(", ") }));
   // 서명자 목록이 같다는 것은 checkWalletAdditions가 확인했다(지갑 칸 번호도 같다)
   const sig = back.signatures[slot]!;
-  if (!(await verifySolanaSignature(address, back.message, sig))) throw new Error("지갑 서명이 계정 공개키로 검증되지 않습니다. 이 서명은 쓰지 않습니다.");
+  if (!(await verifySolanaSignature(address, back.message, sig))) throw new Error(t("phx.mw.sigVerify"));
   return { message: back.message, signature: sig, added: check.added };
 }
 
 /** 금고가 만든 트랜잭션 메시지에 메인 지갑 서명을 받는다(#100, 수수료 지불자·위임 설정). 두 단계 함수를 한 번에 한다 */
 export async function signMainWalletTransaction(wallet: MainWallet, message: Uint8Array, opts: WalletAdditionsOption = {}): Promise<WalletSigned> {
-  if (!wallet.signTransaction) throw new Error("이 지갑은 트랜잭션 서명(solana:signTransaction)을 지원하지 않습니다.");
+  if (!wallet.signTransaction) throw new Error(t("phx.mw.noSignTx"));
   const request = walletTransactionRequest(message, wallet.address);
   const signed = await wallet.signTransaction(request.slice());
   return walletTransactionSignature(message, wallet.address, signed, opts);
@@ -126,6 +128,6 @@ export interface WalletAdditionsOption {
 export function describeChange(ours: Uint8Array, theirs: Uint8Array): string {
   const c = checkWalletAdditions(ours, theirs);
   if (!c.ok) return c.problems.join(", ");
-  if (c.added) return `허용된 Lighthouse 추가 ${c.added}개: ${c.addedNames.join(", ")}`;
-  return bytesEqual(ours, theirs) ? "바뀐 것 없음" : "계정 순서·인코딩 바뀜(명령 내용은 같음)";
+  if (c.added) return t("phx.mw.lighthouseAdded", { n: c.added, names: c.addedNames.join(", ") });
+  return bytesEqual(ours, theirs) ? t("phx.mw.unchanged") : t("phx.mw.reordered");
 }

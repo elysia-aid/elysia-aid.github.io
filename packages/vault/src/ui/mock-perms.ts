@@ -1,12 +1,14 @@
 import { MOCK_KEY_PERMISSIONS, type MockKeyPermission } from "@elysia-aid/shared";
 import { h } from "../dom.js";
+import { lazyText } from "../key-guide.js";
+import { t } from "../i18n/index.js";
 
-/** 가상거래소 테스트 키 권한 이름(화면 표시) */
-export const MOCK_PERMISSION_LABEL: Record<MockKeyPermission, string> = {
-  read: "조회 (잔고·기록 보기)",
-  trade: "거래 (주문)",
-  withdraw: "출금",
-};
+/** 가상거래소 테스트 키 권한 이름(화면 표시). 읽을 때 지금 언어(#134) */
+export const MOCK_PERMISSION_LABEL: Readonly<Record<MockKeyPermission, string>> = lazyText({
+  read: "onb.mockPerm.read",
+  trade: "onb.mockPerm.trade",
+  withdraw: "onb.mockPerm.withdraw",
+});
 
 export interface MockPermissionPicker {
   el: HTMLElement;
@@ -27,8 +29,8 @@ export function mockPermissionPicker(opts: { defaults?: readonly MockKeyPermissi
   const el = h(
     "details",
     { class: "other mock-perms" },
-    h("summary", {}, opts.summary ?? "키 권한 고르기 (선택, 기본: 모든 권한)"),
-    h("p", { class: "muted small" }, "실제 거래소처럼 이 테스트 키에 줄 권한을 고릅니다. 끈 권한의 요청(예: 출금을 끄면 출금)은 가상거래소가 권한 오류로 거부합니다."),
+    h("summary", {}, opts.summary ?? t("onb.mockPerm.summary")),
+    h("p", { class: "muted small" }, t("onb.mockPerm.help")),
     ...boxes.map(([p, box]) => h("label", { class: "check" }, box, MOCK_PERMISSION_LABEL[p])),
   );
   return {

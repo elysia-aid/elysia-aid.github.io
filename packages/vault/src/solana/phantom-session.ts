@@ -2,6 +2,7 @@ import { base58Decode, base58Encode, isSolanaPubkey } from "@elysia-aid/shared";
 import { b64u, randomBytes, unb64u } from "../b64.js";
 import type { PhoenixKeyBinding } from "../phoenix/sealed-key.js";
 import { dappPublicKey, newDappKeyPair, phantomSharedKey } from "./phantom-crypto.js";
+import { t } from "../i18n/index.js";
 
 /**
  * Phantom 딥링크 세션을 **이 기기에만 있는 추출 불가 WebCrypto 키**로 봉인해 둔다(이슈 #104, #123에서 바꿈).
@@ -77,8 +78,8 @@ export async function newPhantomSealKey(subtle: SubtleCrypto = globalThis.crypto
 
 /** 봉인 키가 이 용도로 쓸 수 있는 모양인지(추출 불가 AES-GCM). 아니면 쓰지 않는다 */
 export function checkPhantomSealKey(key: CryptoKey): void {
-  if (key.extractable) throw new Error("Phantom 세션 봉인 키가 추출 불가가 아닙니다. 쓰지 않습니다.");
-  if (key.algorithm.name !== "AES-GCM" || !key.usages.includes("encrypt") || !key.usages.includes("decrypt")) throw new Error("Phantom 세션 봉인 키 모양이 올바르지 않습니다.");
+  if (key.extractable) throw new Error(t("phx.session.sealExtractable"));
+  if (key.algorithm.name !== "AES-GCM" || !key.usages.includes("encrypt") || !key.usages.includes("decrypt")) throw new Error(t("phx.session.sealShape"));
 }
 
 function aad(b: PhoenixKeyBinding, p: PhantomSessionPublic): Uint8Array<ArrayBuffer> {
@@ -117,8 +118,8 @@ export async function connectedSession(
   now: number,
   subtle: SubtleCrypto = globalThis.crypto.subtle,
 ): Promise<StoredPhantomSession> {
-  if (opened.pub.state !== "connecting") throw new Error("연결 중인 Phantom 세션이 아닙니다.");
-  if (!isSolanaPubkey(r.address)) throw new Error("지갑 주소가 올바르지 않습니다.");
+  if (opened.pub.state !== "connecting") throw new Error(t("phx.session.notConnecting"));
+  if (!isSolanaPubkey(r.address)) throw new Error(t("phx.session.badAddress"));
   const pub: PhantomSessionPublic = {
     ...opened.pub,
     state: "connected",
@@ -139,8 +140,8 @@ export function phantomSessionExpired(s: Pick<PhantomSessionPublic, "expires_at"
  * 풀린 X25519 비밀키가 저장된 공개키와 맞는지도 확인한다.
  */
 export async function openPhantomSession(stored: StoredPhantomSession, key: CryptoKey, b: PhoenixKeyBinding, now: number, subtle: SubtleCrypto = globalThis.crypto.subtle): Promise<OpenedPhantomSession> {
-  if (phantomSessionExpired(stored, now)) throw new Error(stored.state === "connecting" ? "Phantom 연결 요청이 만료됐습니다. 다시 연결하세요." : "Phantom 연결이 만료됐습니다. 다시 연결하세요.");
-  if (stored.sealed.v !== 2) throw new Error("예전 방식으로 저장한 Phantom 연결입니다. 다시 연결하세요.");
+  if (phantomSessionExpired(stored, now)) throw new Error(stored.state === "connecting" ? t("phx.session.connectExpired") : t("phx.phantom.expired"));
+  if (stored.sealed.v !== 2) throw new Error(t("phx.session.oldFormat"));
   checkPhantomSealKey(key);
   const pub: PhantomSessionPublic = { id: stored.id, state: stored.state, dapp_public_key: stored.dapp_public_key, address: stored.address, created_at: stored.created_at, expires_at: stored.expires_at };
   let secret: Secret;
@@ -148,13 +149,13 @@ export async function openPhantomSession(stored: StoredPhantomSession, key: Cryp
     const pt = await subtle.decrypt({ name: "AES-GCM", iv: unb64u(stored.sealed.iv), additionalData: aad(b, pub) }, key, unb64u(stored.sealed.ct));
     secret = JSON.parse(dec.decode(pt)) as Secret;
   } catch {
-    throw new Error("Phantom 세션을 풀지 못했습니다(이 기기의 봉인 키가 다르거나 기록이 바뀌었습니다). 다시 연결하세요.");
+    throw new Error(t("phx.session.openFailed"));
   }
   const dappSecretKey = base58Decode(secret.dapp_secret_key);
   const dappPub = dappPublicKey(dappSecretKey);
-  if (base58Encode(dappPub) !== pub.dapp_public_key) throw new Error("Phantom 세션 키가 기록과 다릅니다.");
+  if (base58Encode(dappPub) !== pub.dapp_public_key) throw new Error(t("phx.session.keyMismatch"));
   if (pub.state === "connected") {
-    if (!secret.phantom_public_key || !secret.session || !pub.address) throw new Error("Phantom 세션 기록이 올바르지 않습니다.");
+    if (!secret.phantom_public_key || !secret.session || !pub.address) throw new Error(t("phx.session.recordBad"));
     return { pub, dappSecretKey, dappPublicKey: dappPub, sharedKey: phantomSharedKey(base58Decode(secret.phantom_public_key), dappSecretKey), session: secret.session };
   }
   return { pub, dappSecretKey, dappPublicKey: dappPub, sharedKey: null, session: null };

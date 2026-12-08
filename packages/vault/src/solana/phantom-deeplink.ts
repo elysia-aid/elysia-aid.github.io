@@ -1,5 +1,6 @@
 import { PHANTOM_SESSION_MAX_CHARS, PhantomRedirectParams, PhantomRequestId, base58Decode, base58Encode, isSolanaPubkey } from "@elysia-aid/shared";
 import { base58DecodeLong, decryptPhantomPayload, encryptPhantomPayload, phantomSharedKey } from "./phantom-crypto.js";
+import { t } from "../i18n/index.js";
 
 /**
  * Phantom 딥링크 규약(이슈 #104). 문서: https://docs.phantom.com/phantom-deeplinks (2026-12-07에 읽음)
@@ -42,9 +43,9 @@ export function newPhantomRequestId(): string {
 
 /** Phantom이 돌려보낼 금고 주소. base는 금고 출처+경로(조각·쿼리 없이) */
 export function phantomRedirectLink(base: string, requestId: string): string {
-  if (!PhantomRequestId.safeParse(requestId).success) throw new Error("요청 ID가 올바르지 않습니다.");
+  if (!PhantomRequestId.safeParse(requestId).success) throw new Error(t("phx.dl.badRequestId"));
   const u = new URL(base);
-  if (u.protocol !== "https:" && u.hostname !== "localhost" && u.hostname !== "127.0.0.1") throw new Error("돌아올 주소는 https여야 합니다.");
+  if (u.protocol !== "https:" && u.hostname !== "localhost" && u.hostname !== "127.0.0.1") throw new Error(t("phx.dl.https"));
   u.search = "";
   u.hash = "";
   u.searchParams.set(PHANTOM_REQUEST_PARAM, requestId);
@@ -124,14 +125,14 @@ export function readPhantomRedirect(search: string): { requestId: string; params
 function throwIfError(params: PhantomRedirectParams): void {
   if ("errorCode" in params) {
     // 오류 문구(errorMessage)는 보여 주지 않는다: 중계 맡기기로 누구나 넣을 수 있는 값이라 금고 화면에 그대로 띄우지 않는다(코드만)
-    const why = params.errorCode === "4001" ? "Phantom에서 요청을 거절했습니다." : `Phantom 오류(코드 ${params.errorCode}).`;
+    const why = params.errorCode === "4001" ? t("phx.dl.declined") : t("phx.dl.errCode", { code: params.errorCode });
     throw new PhantomError(params.errorCode, why);
   }
 }
 
 function encrypted(params: PhantomRedirectParams): { nonce: string; data: string; phantom_encryption_public_key?: string } {
   throwIfError(params);
-  if (!("data" in params) || typeof params.data !== "string" || typeof params.nonce !== "string") throw new Error("Phantom 응답에 값이 없습니다.");
+  if (!("data" in params) || typeof params.data !== "string" || typeof params.nonce !== "string") throw new Error(t("phx.dl.noValue"));
   return { nonce: params.nonce, data: params.data, ...(params.phantom_encryption_public_key ? { phantom_encryption_public_key: params.phantom_encryption_public_key } : {}) };
 }
 
@@ -144,11 +145,11 @@ export function checkResponseNonce(nonce: string, requestNonce: string | null, s
   try {
     n = base58Decode(nonce);
   } catch {
-    throw new Error("Phantom 응답 nonce가 올바르지 않습니다.");
+    throw new Error(t("phx.dl.nonceBad"));
   }
-  if (n.length !== 24) throw new Error("Phantom 응답 nonce 길이가 올바르지 않습니다.");
-  if (nonce === requestNonce) throw new Error("Phantom 응답 nonce가 요청 nonce와 같습니다. 쓰지 않습니다.");
-  if (seen.includes(nonce)) throw new Error("이미 받은 Phantom 응답입니다. 쓰지 않습니다.");
+  if (n.length !== 24) throw new Error(t("phx.dl.nonceLen"));
+  if (nonce === requestNonce) throw new Error(t("phx.dl.nonceSame"));
+  if (seen.includes(nonce)) throw new Error(t("phx.dl.seen"));
 }
 
 export interface ConnectResult {
@@ -161,18 +162,18 @@ export interface ConnectResult {
 /** connect 응답: Phantom 공개키로 공유 키를 만들고 풀어 지갑 주소·세션을 꺼낸다 */
 export function decodeConnectResponse(params: PhantomRedirectParams, dappSecretKey: Uint8Array): ConnectResult {
   const p = encrypted(params);
-  if (!p.phantom_encryption_public_key) throw new Error("Phantom 연결 응답에 공개키가 없습니다.");
+  if (!p.phantom_encryption_public_key) throw new Error(t("phx.dl.noPubKey"));
   let pk: Uint8Array;
   try {
     pk = base58Decode(p.phantom_encryption_public_key);
   } catch {
-    throw new Error("Phantom 공개키가 올바르지 않습니다.");
+    throw new Error(t("phx.dl.badPubKey"));
   }
   const sharedKey = phantomSharedKey(pk, dappSecretKey);
   const body = decryptPhantomPayload(p.data, p.nonce, sharedKey) as { public_key?: unknown; session?: unknown } | null;
-  if (!body || typeof body !== "object" || !isSolanaPubkey(body.public_key)) throw new Error("Phantom 연결 응답에 지갑 주소가 없습니다.");
+  if (!body || typeof body !== "object" || !isSolanaPubkey(body.public_key)) throw new Error(t("phx.dl.noAddress"));
   if (typeof body.session !== "string" || body.session.length < 10 || body.session.length > PHANTOM_SESSION_MAX_CHARS ||!/^[1-9A-HJ-NP-Za-km-z]+$/.test(body.session)) {
-    throw new Error("Phantom 세션 값이 올바르지 않습니다.");
+    throw new Error(t("phx.dl.badSession"));
   }
   return { address: body.public_key, session: body.session, phantomPublicKey: p.phantom_encryption_public_key, sharedKey };
 }
@@ -181,11 +182,11 @@ export function decodeConnectResponse(params: PhantomRedirectParams, dappSecretK
 export function decodeSignTransactionResponse(params: PhantomRedirectParams, sharedKey: Uint8Array): Uint8Array {
   const p = encrypted(params);
   const body = decryptPhantomPayload(p.data, p.nonce, sharedKey) as { transaction?: unknown } | null;
-  if (!body || typeof body !== "object" || typeof body.transaction !== "string" || body.transaction.length > 2000) throw new Error("Phantom 서명 응답에 트랜잭션이 없습니다.");
+  if (!body || typeof body !== "object" || typeof body.transaction !== "string" || body.transaction.length > 2000) throw new Error(t("phx.dl.noTx"));
   try {
     return base58DecodeLong(body.transaction, 2000);
   } catch {
-    throw new Error("Phantom이 돌려준 트랜잭션 형식이 올바르지 않습니다.");
+    throw new Error(t("phx.dl.badTx"));
   }
 }
 

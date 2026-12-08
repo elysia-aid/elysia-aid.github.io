@@ -2,6 +2,7 @@ import { buildProbeBundle, judgeProbeResults, MexcSigner, UpbitSigner, type KeyP
 import type { KeyCheck, KeyedVaultPayload, VaultKey } from "./envelope.js";
 import { loadExtraSigningKey, loadSigningKey } from "./store.js";
 import { keyKind, SIGNING_ALG } from "./signing-key.js";
+import { t } from "./i18n/index.js";
 
 /**
  * 금고의 키 권한 탐침(#44, 설계 v2 D31·D39).
@@ -32,8 +33,8 @@ export function probeSignerFor(venue: KeyedVaultPayload["exchange"], key: Crypto
  */
 export async function signerForVaultKey(payload: Pick<KeyedVaultPayload, "exchange" | "signing_key_id">, key: VaultKey, dbName?: string): Promise<ProbeSigner> {
   const stored = key.signing_key_id === payload.signing_key_id ? await loadSigningKey(dbName) : await loadExtraSigningKey(key.signing_key_id, dbName);
-  if (!stored || stored.id !== key.signing_key_id) throw new Error("이 키의 서명 키를 찾을 수 없습니다.");
+  if (!stored || stored.id !== key.signing_key_id) throw new Error(t("onb.err.noSigningKey"));
   const kind = keyKind(stored);
-  if (kind.exchange !== payload.exchange || kind.alg !== SIGNING_ALG[payload.exchange]) throw new Error("저장된 키의 거래소가 금고와 다릅니다.");
+  if (kind.exchange !== payload.exchange || kind.alg !== SIGNING_ALG[payload.exchange]) throw new Error(t("onb.err.keyExchangeMismatch"));
   return payload.exchange === "upbit" ? { venue: "upbit", signer: UpbitSigner.fromKey(stored.key) } : { venue: "mexc", signer: MexcSigner.fromKey(stored.key) };
 }

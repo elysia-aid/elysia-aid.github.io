@@ -1,5 +1,6 @@
 import { h, copyButton } from "../dom.js";
 import { qrSvg } from "../qr.js";
+import { t } from "../i18n/index.js";
 
 /**
  * PC 위임용 1회용 주소 옮기기(#124 피드백 6). 화면에는 짧게 줄여 보여 주고, 복사 버튼과 QR에는 전체 주소를 그대로 넣는다.
@@ -16,9 +17,9 @@ export function handoffShare(url: string): HTMLElement {
     { class: "handoff-share", id: "phoenix-handoff-share" },
     h("p", { class: "mono short-url", id: "phoenix-handoff-url", title: url }, shortHandoffUrl(url)),
     // PC 주소창과 끝까지 맞춰 볼 수 있게 전체 주소도 펼쳐 볼 수 있다(리뷰 1회차)
-    h("details", { class: "other" }, h("summary", {}, "전체 주소 보기"), h("p", { class: "mono small", id: "phoenix-handoff-url-full" }, url)),
-    copyButton(url, "전체 주소 복사"),
-    h("p", { class: "muted small" }, "복사한 주소를 PC로 옮기거나, PC 웹캠·다른 기기 카메라로 아래 QR을 찍어 여세요. 복사와 QR에는 전체 주소가 들어 있습니다."),
-    qrSvg(url, "PC 위임 1회용 주소 QR"),
+    h("details", { class: "other" }, h("summary", {}, t("phx.share.showFull")), h("p", { class: "mono small", id: "phoenix-handoff-url-full" }, url)),
+    copyButton(url, t("phx.share.copy")),
+    h("p", { class: "muted small" }, t("phx.share.note")),
+    qrSvg(url, t("phx.share.qr")),
   );
 }

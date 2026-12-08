@@ -1,5 +1,6 @@
 import { b64u, randomBytes } from "./b64.js";
 import type { StoredSigningKey } from "./store.js";
+import { t } from "./i18n/index.js";
 
 export type VaultExchange = NonNullable<StoredSigningKey["exchange"]>;
 
@@ -16,7 +17,7 @@ export function keyKind(k: Pick<StoredSigningKey, "exchange" | "alg">): { exchan
  * 호출자는 이 함수를 부른 뒤 시크릿을 들고 있지 않는다. 거래소·알고리즘을 키와 함께 기록한다.
  */
 export async function newSigningKey(secret: string, now = new Date(), exchange: VaultExchange = "mexc"): Promise<StoredSigningKey> {
-  if (!secret) throw new Error("빈 시크릿");
+  if (!secret) throw new Error(t("onb.err.emptySecret"));
   const alg = SIGNING_ALG[exchange];
   const hash = alg === "HMAC-SHA512" ? "SHA-512" : "SHA-256";
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash }, false, ["sign"]);

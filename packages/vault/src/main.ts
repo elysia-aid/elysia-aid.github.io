@@ -37,6 +37,7 @@ import { phantomPendingCard, phantomRedirectRoute, renderPhantomRelayDrop, rende
 import { idbPhantomStore } from "./phoenix/phantom-flow.js";
 import { loadPhantomPending } from "./store.js";
 import { collectPending, pendingTarget, renderPendingList } from "./ui/pending.js";
+import { applyDocumentLang, syncServiceWorkerLang, t } from "./i18n/index.js";
 
 const app = document.getElementById("app")!;
 let record: VaultRecord | null = null;
@@ -114,11 +115,11 @@ async function render(): Promise<void> {
     phantomUnreadable = false;
     return mount(
       app,
-      h("h1", {}, "Phantom 응답"),
+      h("h1", {}, t("home.phantom.title")),
       h("div", { class: "card", id: "phantom-unreadable" },
-        h("p", {}, "Phantom이 돌려준 값을 읽지 못했습니다(형식이 다르거나 너무 깁니다). 아무것도 서명·전송하지 않았습니다."),
-        h("p", { class: "muted small" }, "기다리는 요청은 그대로 남아 있습니다. Phantom에서 다시 서명해 돌아오거나, 금고 앱의 \"Phantom 응답\" 화면에서 그 요청을 버리고 처음부터 다시 하세요. 주문 요청을 버리거나 10분 뒤 정리되면 예약했던 하루 사용량을 돌려줍니다."),
-        h("button", { onclick: () => go("#/") }, "홈으로")),
+        h("p", {}, t("home.phantom.unreadable")),
+        h("p", { class: "muted small" }, t("home.phantom.unreadableHelp")),
+        h("button", { onclick: () => go("#/") }, t("common.goHome"))),
     );
   }
   // 미리보기(예시 데이터): 금고 레코드·기기 토큰·서버 환경을 읽기 전에 보낸다(저장·서버 호출 없음, ui/preview.ts)
@@ -129,10 +130,10 @@ async function render(): Promise<void> {
   // PC에서 Phoenix 위임하기(#100, 사용자 결정 2026-12-07): 폰 금고가 준 1회용 주소. 금고 레코드·기기 연결 없이 연다
   if (location.hash.startsWith("#/phoenix-pc/") && SERVER_MODE()) {
     const pcLink = parseHandoffHash(location.hash);
-    if (!pcLink) return mount(app, h("section", { class: "card" }, h("p", { class: "bad" }, "주소가 올바르지 않습니다. 폰 금고가 보여 준 주소를 끝까지 그대로 여세요.")));
+    if (!pcLink) return mount(app, h("section", { class: "card" }, h("p", { class: "bad" }, t("home.phoenixPc.badLink"))));
     // 최신 버전 확인을 화면보다 먼저 끝낸다(#124): 새 버전이면 지갑 버튼을 그리지 않고 새로고침한다(서명 도중 끊김 방지)
-    mount(app, h("p", { class: "muted small", id: "phoenix-pc-checking" }, "최신 버전을 확인하는 중…"));
-    if (await applyLatestBeforeRender(await swRegistration)) return mount(app, h("p", { class: "muted small", id: "phoenix-pc-updating" }, "새 버전으로 바꾸는 중입니다. 잠시 뒤 다시 열립니다."));
+    mount(app, h("p", { class: "muted small", id: "phoenix-pc-checking" }, t("home.phoenixPc.checking")));
+    if (await applyLatestBeforeRender(await swRegistration)) return mount(app, h("p", { class: "muted small", id: "phoenix-pc-updating" }, t("home.phoenixPc.updating")));
     return renderPhoenixPc(app, pcLink.code, pcLink.expected, new HttpPhoenixHandoffApi(__SERVER_ORIGIN__));
   }
   try {
@@ -140,7 +141,7 @@ async function render(): Promise<void> {
     device = SERVER_MODE() ? await loadDevice() : null;
     resyncPushOnNewToken();
   } catch (e) {
-    return mount(app, h("section", { class: "card" }, h("p", { class: "bad" }, errorText(e)), h("button", { onclick: () => go("#/reregister") }, "재등록")));
+    return mount(app, h("section", { class: "card" }, h("p", { class: "bad" }, errorText(e)), h("button", { onclick: () => go("#/reregister") }, t("home.reregisterShort"))));
   }
   const route = location.hash || "#/";
   await loadServerEnv();
@@ -203,8 +204,8 @@ async function render(): Promise<void> {
   if (route === "#/phantom-return" && phantomDirect) {
     phantomDirect = null;
     return mount(app, h("section", { class: "card", id: "phantom-no-device" },
-      h("p", { class: "bad" }, "이 기기가 서버에 연결돼 있지 않아 Phantom 응답을 마무리할 수 없습니다. 아무것도 서명·전송하지 않았습니다."),
-      h("button", { onclick: () => go("#/") }, "홈으로")));
+      h("p", { class: "bad" }, t("home.phantom.noDevice")),
+      h("button", { onclick: () => go("#/") }, t("common.goHome"))));
   }
 
   const m = route.match(/^#\/approval\/(.+)$/);
@@ -214,8 +215,8 @@ async function render(): Promise<void> {
 
   mount(
     app,
-    h("header", { class: "top" }, h("h1", {}, "AID 금고"),
-      h("div", {}, api.mode === "demo" && h("span", { class: "badge" }, "데모 모드"), " ", h("button", { class: "link settings-link", onclick: () => go("#/settings") }, "설정"))),
+    h("header", { class: "top" }, h("h1", {}, t("home.title")),
+      h("div", {}, api.mode === "demo" && h("span", { class: "badge" }, t("home.demoBadge")), " ", h("button", { class: "link settings-link", onclick: () => go("#/settings") }, t("home.settings")))),
     sessionBand(() => void render()),
     // iPhone Safari 탭에서 연 금고: 홈 화면 앱과 저장소가 따로라는 것을 알린다(잘못 연 경우 안내). 다른 기기는 표시하지 않는다.
     deviceKind() === "ios" && installGuide("ios", isStandalone(), true),
@@ -241,6 +242,9 @@ function markBand(): void {
 
 // 다른 페이지의 iframe 안이면 아무것도 그리지 않고 멈춘다(규칙 7, frame-ancestors 대체)
 if (!refuseIfFramed(window, document)) {
+  // 화면 언어(#134): 고른 적이 없으면 영어. 앱 틀(index.html)의 고정 문구와 서비스 워커 알림 언어를 맞춘다
+  applyDocumentLang();
+  void syncServiceWorkerLang();
   swRegistration = registerServiceWorker();
   window.addEventListener("hashchange", () => void render());
   // 알림을 눌러 돌아왔을 때 등: 홈 화면이 다시 보이면 대기 목록을 새로 받는다

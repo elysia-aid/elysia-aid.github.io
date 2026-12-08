@@ -11,8 +11,9 @@ import { limitsDiagram } from "./guide.js";
 import { keyManageCard } from "./key-perms.js";
 import { addressEditor, addressRow } from "./onboarding.js";
 import { serverHasExchange } from "../server-env.js";
-import { COMBINED_KEY_NOTICE, TRADE_KEY_AS_COMBINED } from "../key-guide.js";
+import { combinedKeyNotice, tradeKeyAsCombined } from "../key-guide.js";
 import { hint } from "../format.js";
+import { fmtDateTime, t } from "../i18n/index.js";
 
 /**
  * 금고 수정(A-4): 한도·허용 심볼, 출금 주소록(#128), 거래소 키(#128) 또는 키 관리(추가·교체·삭제·권한 확인, #45).
@@ -26,7 +27,7 @@ export function renderVaultEdit(root: HTMLElement, record: VaultRecord, api: Vau
 
   // 한도·허용 심볼: 열어서 현재 값을 채운 뒤, 저장할 때 한 번 더 생체 인증
   const policyArea = h("div", {});
-  const openPolicy = h("button", { class: "secondary" }, "현재 한도 불러오기 (생체 인증)");
+  const openPolicy = h("button", { class: "secondary" }, t("set.edit.loadPolicy"));
   openPolicy.addEventListener("click", async () => {
     openPolicy.disabled = true;
     try {
@@ -35,7 +36,7 @@ export function renderVaultEdit(root: HTMLElement, record: VaultRecord, api: Vau
       // 거래소 키 없는 금고(#128)는 MEXC 자산·심볼로 한도를 정한다(거래소 키는 MEXC만 더할 수 있다)
       const form = policyForm({ limits: v.policy.limits, daily: v.policy.daily_limits, symbols: (s) => v.policy.symbols.some((x) => x.symbol === s.symbol) }, v.exchange ?? "mexc");
       const msg = h("p", { class: "small", role: "status" });
-      const save = h("button", {}, "저장 (생체 인증)");
+      const save = h("button", {}, t("set.edit.save"));
       save.addEventListener("click", async () => {
         const policy = form.read();
         if (typeof policy === "string") return void ((msg.className = "bad small"), (msg.textContent = policy));
@@ -44,17 +45,17 @@ export function renderVaultEdit(root: HTMLElement, record: VaultRecord, api: Vau
           record = await updatePolicy(record, await prfOf(record), policy);
           lockSession();
           msg.className = "ok small";
-          msg.textContent = "저장했습니다. 다음 승인부터 새 한도가 적용됩니다.";
+          msg.textContent = t("set.edit.saved");
         } catch (e) {
           msg.className = "bad small";
-          msg.textContent = `저장 실패: ${errorText(e)}`;
+          msg.textContent = t("set.edit.saveFailed", { error: errorText(e) });
         } finally {
           save.disabled = false;
         }
       });
       policyArea.replaceChildren(...form.fields, msg, save);
     } catch (e) {
-      policyArea.replaceChildren(h("p", { class: "bad" }, `잠금 해제 실패: ${errorText(e)}`));
+      policyArea.replaceChildren(h("p", { class: "bad" }, t("set.edit.unlockFailed", { error: errorText(e) })));
     } finally {
       openPolicy.disabled = false;
     }
@@ -68,19 +69,19 @@ export function renderVaultEdit(root: HTMLElement, record: VaultRecord, api: Vau
 
   const keyless = record.meta.exchange === "none";
   const rotated = keyless
-    ? `등록 ${new Date(record.meta.created_at).toLocaleString()} · 거래소 키 없음`
+    ? t("set.edit.keyless", { date: fmtDateTime(record.meta.created_at) })
     : record.meta.key_rotated_at
-    ? `주 키 마지막 교체 ${new Date(record.meta.key_rotated_at).toLocaleString()}`
-    : `등록 ${new Date(record.meta.created_at).toLocaleString()} 이후 주 키 교체 없음`;
+    ? t("set.edit.rotated", { date: fmtDateTime(record.meta.key_rotated_at) })
+    : t("set.edit.notRotated", { date: fmtDateTime(record.meta.created_at) });
   // 거래소 키·주소록은 거래소 연결이 있는 서버나 데모에서만 다룬다(#128: 연결 없는 서버에는 실제 키·주소를 넣게 하지 않는다)
   const exchangeOk = api.mode === "demo" || serverHasExchange();
   const rerender = () => renderVaultEdit(root, record, api, go);
   mount(
     root,
-    h("header", { class: "top" }, h("h1", {}, "금고 수정"), h("button", { class: "link", onclick: () => go("#/settings") }, "설정")),
+    h("header", { class: "top" }, h("h1", {}, t("set.edit.title")), h("button", { class: "link", onclick: () => go("#/settings") }, t("set.title"))),
     h("section", { class: "card" },
-      h("h2", {}, "한도와 허용 심볼"),
-      h("p", { class: "muted small" }, "금고는 이 한도를 넘는 요청에 서명하지 않습니다. 1회 기준 수량입니다."),
+      h("h2", {}, t("set.edit.limitsTitle")),
+      h("p", { class: "muted small" }, t("set.edit.limitsDesc")),
       diagram,
       openPolicy,
       policyArea),
@@ -93,8 +94,8 @@ export function renderVaultEdit(root: HTMLElement, record: VaultRecord, api: Vau
 /** 거래소 연결이 없는 서버(#128): 주소록·거래소 키를 넣을 곳이 없다는 안내 */
 function noExchangeCard(): HTMLElement {
   return h("section", { class: "card", id: "no-exchange" },
-    h("h2", {}, "출금 주소록과 거래소 키"),
-    h("p", { class: "muted small" }, "이 서버는 거래소에 연결돼 있지 않아 출금 주소록과 거래소 키를 쓰지 않습니다. 거래소 연결이 열리면 여기서 더합니다."));
+    h("h2", {}, t("set.noEx.title")),
+    h("p", { class: "muted small" }, t("set.noEx.desc")));
 }
 
 /**
@@ -105,7 +106,7 @@ export function addressBookCard(getRecord: () => VaultRecord, setRecord: (r: Vau
   const prfOf = (r: VaultRecord) => evaluatePrf(r.credential_id, unb64u(r.prf_salt), r.meta.rp_id);
   const area = h("div", {});
   const msg = h("p", { class: "small", role: "status" });
-  const open = h("button", { class: "secondary", id: "address-open" }, "주소록 불러오기 (생체 인증)");
+  const open = h("button", { class: "secondary", id: "address-open" }, t("set.addr.open"));
   open.addEventListener("click", async () => {
     open.disabled = true;
     msg.textContent = "";
@@ -113,13 +114,13 @@ export function addressBookCard(getRecord: () => VaultRecord, setRecord: (r: Vau
       const v = await readAddressBookForEdit(getRecord(), await prfOf(getRecord()));
       setRecord(v.record);
       if (v.virtual) {
-        area.replaceChildren(h("p", { class: "muted small", id: "address-virtual" }, "예전 가상거래소(테스트) 금고라 주소록을 바꾸지 않습니다. 실제 거래소를 쓰려면 금고를 새로 만드세요(재등록)."));
+        area.replaceChildren(h("p", { class: "muted small", id: "address-virtual" }, t("set.addr.virtual")));
         return;
       }
       const list: AddressBookEntry[] = v.addressBook.map((e) => ({ ...e }));
       const rows = h("div", {});
-      const save = h("button", { id: "address-save" }, "저장 (생체 인증)");
-      const redraw = () => rows.replaceChildren(...(list.length ? list.map((e, i) => addressRow(e, () => { list.splice(i, 1); redraw(); })) : [h("p", { class: "muted small" }, "등록한 주소가 없습니다.")]));
+      const save = h("button", { id: "address-save" }, t("set.edit.save"));
+      const redraw = () => rows.replaceChildren(...(list.length ? list.map((e, i) => addressRow(e, () => { list.splice(i, 1); redraw(); })) : [h("p", { class: "muted small" }, t("set.addr.empty"))]));
       const editor = addressEditor(list, redraw);
       save.addEventListener("click", async () => {
         save.disabled = true;
@@ -132,22 +133,22 @@ export function addressBookCard(getRecord: () => VaultRecord, setRecord: (r: Vau
           if (api.mode === "server") {
             try {
               await api.syncAddressBook(list);
-              synced = list.length ? " 서버에 사본(라벨·주소)을 보냈습니다. 새 주소를 더했다면 MEXC 화이트리스트 확인을 다시 해 주세요." : " 서버 사본도 지웠습니다.";
+              synced = list.length ? t("set.addr.syncedSome") : t("set.addr.syncedNone");
             } catch (e) {
-              synced = ` 서버 사본은 바꾸지 못했습니다(${errorText(e)}). 서버에는 예전 주소록이 남아 있을 수 있습니다. 설정 → 서버에서 다시 보낼 수 있습니다.`;
+              synced = t("set.addr.syncFailed", { error: errorText(e) });
             }
           }
           msg.className = "ok small";
-          msg.textContent = `저장했습니다(${list.length}개).${synced}`;
+          msg.textContent = t("set.addr.saved", { count: list.length, synced });
         } catch (e) {
           msg.className = "bad small";
-          msg.textContent = `저장 실패: ${errorText(e)}`;
+          msg.textContent = t("set.edit.saveFailed", { error: errorText(e) });
         } finally {
           save.disabled = false;
         }
       });
       area.replaceChildren(
-        h("p", { class: "warn small" }, "MEXC 출금 주소록에 같은 주소를 등록하고 화이트리스트로 지정한 뒤, 화이트리스트 기능을 켜세요. 그래야 키가 새도 출금이 이 주소로만 갑니다."),
+        h("p", { class: "warn small" }, t("set.addr.whitelist")),
         rows,
         ...editor.fields,
         save,
@@ -155,14 +156,14 @@ export function addressBookCard(getRecord: () => VaultRecord, setRecord: (r: Vau
       redraw();
     } catch (e) {
       msg.className = "bad small";
-      msg.textContent = `잠금 해제 실패: ${errorText(e)}`;
+      msg.textContent = t("set.edit.unlockFailed", { error: errorText(e) });
     } finally {
       open.disabled = false;
     }
   });
   return h("section", { class: "card", id: "address-book" },
-    h("h2", {}, "출금 주소록"),
-    h("p", { class: "muted small" }, "출금은 여기 등록한 본인 지갑으로만 할 수 있습니다. AI는 라벨로만 요청합니다. 주소록이 비어 있으면 금고는 출금에 서명하지 않습니다."),
+    h("h2", {}, t("set.addr.title")),
+    h("p", { class: "muted small" }, t("set.addr.desc")),
     open,
     msg,
     area);
@@ -177,22 +178,22 @@ export function exchangeKeyCard(getRecord: () => VaultRecord, onAdded: (r: Vault
   const prfOf = (r: VaultRecord) => evaluatePrf(r.credential_id, unb64u(r.prf_salt), r.meta.rp_id);
   const ak = h("input", { id: "exchange-key-access", autocomplete: "off", autocapitalize: "off", spellcheck: "false", maxlength: "128" });
   const sk = h("input", { id: "exchange-key-secret", type: "password", autocomplete: "off", autocapitalize: "off", spellcheck: "false", maxlength: "256" });
-  const notice = h("p", { class: "warn small", hidden: true }, COMBINED_KEY_NOTICE);
+  const notice = h("p", { class: "warn small", hidden: true }, combinedKeyNotice());
   const both = h("input", { type: "checkbox" });
   both.addEventListener("change", () => (notice.hidden = !both.checked));
   const out = h("p", { class: "small", role: "status" });
   // 실제 키와 함께 봉인할 한도(리뷰 1회차, 막는 쪽): 예전 실제 MEXC 등록과 같이 1회 한도는 비워 두고 허용 심볼은 ELUSDT 하나로 시작한다.
   // 가입 때 자동으로 넣은 추천값은 실제 키에 그대로 쓰지 않는다. 사용자가 여기서 넣은 한도가 키와 같이 저장된다
   const limits = policyForm({ limits: {}, symbols: (s) => s.symbol === "ELUSDT" }, "mexc");
-  const btn = h("button", { id: "exchange-key-add" }, "키와 한도를 금고에 넣기 (생체 인증)");
+  const btn = h("button", { id: "exchange-key-add" }, t("set.exk.add"));
   btn.addEventListener("click", async () => {
     const accessKey = ak.value.trim();
     const secret = sk.value.trim();
     // 시크릿은 화면에 남기지 않는다
     sk.value = "";
-    if (!accessKey || !secret) return void ((out.className = "bad small"), (out.textContent = "두 값을 모두 입력하세요."));
+    if (!accessKey || !secret) return void ((out.className = "bad small"), (out.textContent = t("set.bothRequired")));
     const policy = limits.read();
-    if (typeof policy === "string") return void ((out.className = "bad small"), (out.textContent = `${policy} 시크릿은 지웠으니 다시 붙여 넣어 주세요.`));
+    if (typeof policy === "string") return void ((out.className = "bad small"), (out.textContent = t("set.exk.policyError", { error: policy })));
     btn.disabled = true;
     try {
       const r = await addExchangeKey(getRecord(), await prfOf(getRecord()), { accessKey, secret, hint: hint(accessKey) }, policy);
@@ -201,28 +202,28 @@ export function exchangeKeyCard(getRecord: () => VaultRecord, onAdded: (r: Vault
     } catch (e) {
       btn.disabled = false;
       out.className = "bad small";
-      out.textContent = `넣지 않았습니다: ${errorText(e)}`;
+      out.textContent = t("set.exk.notAdded", { error: errorText(e) });
     }
   });
   return h("section", { class: "card", id: "exchange-key" },
-    h("h2", {}, "거래소 키 (MEXC)"),
-    h("p", {}, "이 금고에는 아직 거래소 키가 없습니다. 키를 넣으면 AI가 요청한 MEXC 주문·출금을 이 폰에서 확인하고 지문으로 승인할 수 있습니다."),
+    h("h2", {}, t("set.exk.title")),
+    h("p", {}, t("set.exk.intro")),
     h(
       "ol",
       { class: "steps" },
-      h("li", {}, "MEXC → 프로필 → API 관리 → API 키 만들기"),
-      h("li", {}, "권한은 \"현물 거래\"만 켭니다(권장). 출금은 필요할 때 키 관리에서 출금 키로 따로 더합니다."),
-      h("li", {}, "IP 바인딩: AID 서버 IP를 입력합니다."),
-      h("li", {}, "발급된 Access Key와 Secret Key를 아래에 붙여 넣습니다."),
+      h("li", {}, t("set.exk.step1")),
+      h("li", {}, t("set.exk.step2")),
+      h("li", {}, t("set.exk.step3")),
+      h("li", {}, t("set.pasteKeys")),
     ),
-    h("p", { class: "muted small" }, "이 키는 이 기기 금고에만 암호화돼 저장되고 서버·PC·AI로 보내지 않습니다."),
-    h("p", { class: "muted small" }, TRADE_KEY_AS_COMBINED),
+    h("p", { class: "muted small" }, t("set.exk.localOnly")),
+    h("p", { class: "muted small" }, tradeKeyAsCombined()),
     h("label", {}, "Access Key"), ak,
     h("label", {}, "Secret Key"), sk,
-    h("label", { class: "check" }, both, " 이 키에 출금 권한도 켰습니다(키 하나로 거래·출금)"),
+    h("label", { class: "check" }, both, t("set.exk.both")),
     notice,
-    h("h3", {}, "이 키로 쓸 금고 한도"),
-    h("p", { class: "small" }, "실제 자금에 쓰는 키라서 한도를 직접 정합니다. 금고는 이 한도를 넘는 주문·출금에 서명하지 않습니다(1회 기준 수량). 지금 금고 한도(가입 때 넣은 추천 한도나 위에서 고친 값, 하루 한도 포함)는 이 값으로 모두 바뀝니다. 하루 한도를 쓰려면 여기서 다시 넣으세요."),
+    h("h3", {}, t("set.exk.limitsTitle")),
+    h("p", { class: "small" }, t("set.exk.limitsDesc")),
     ...limits.fields,
     btn,
     out);

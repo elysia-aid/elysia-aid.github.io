@@ -13,15 +13,35 @@ self.addEventListener("message", (event) => {
 });
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
 
+// 알림 문구(#134): 기본은 영어, 금고 설정에서 한국어를 고른 기기만 한국어. 금고 화면이 Cache 저장소에 언어 한 줄("en"/"ko")을
+// 적어 둔다(src/i18n/index.ts syncServiceWorkerLang, 같은 이름). 다른 값이거나 읽지 못하면 영어. 두 언어의 뜻은 같다.
+const NOTIFY_TEXT = {
+  en: { title: "AID Vault", body: "You have a new approval request. Open it to review the details." },
+  ko: { title: "AID 금고", body: "새 승인 요청이 있습니다. 열어서 내용을 확인하세요." },
+};
+async function notifyLang() {
+  try {
+    const c = await caches.open("aid-pref");
+    const r = await c.match("/__aid_lang");
+    const v = r ? (await r.text()).trim() : "";
+    return v === "ko" ? "ko" : "en";
+  } catch {
+    return "en";
+  }
+}
+
 self.addEventListener("push", (event) => {
   event.waitUntil(
-    self.registration.showNotification("AID 금고", {
-      body: "새 승인 요청이 있습니다. 열어서 내용을 확인하세요.",
-      tag: "aid-approval",
-      renotify: true,
-      icon: "/icons/icon-192.png",
-      badge: "/icons/icon-192.png",
-    }),
+    (async () => {
+      const text = NOTIFY_TEXT[await notifyLang()];
+      await self.registration.showNotification(text.title, {
+        body: text.body,
+        tag: "aid-approval",
+        renotify: true,
+        icon: "/icons/icon-192.png",
+        badge: "/icons/icon-192.png",
+      });
+    })(),
   );
 });
 

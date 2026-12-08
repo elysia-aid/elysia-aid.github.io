@@ -5,6 +5,7 @@
  * PC 위임 화면은 그리기 전에 새 버전을 확인해 있으면 바로 적용한다(applyLatestBeforeRender). 같은 탭에서 한 번만(새로고침 반복 방지).
  * 서명·검사·저장과는 무관하다. 실패하면 조용히 넘어간다(지금 화면을 그대로 쓴다).
  */
+import { t } from "./i18n/index.js";
 
 /** 테스트에서 바꿔 넣는 부분 */
 export interface UpdateEnv {
@@ -84,10 +85,10 @@ export function updateBand(apply: () => void): HTMLElement {
   band.id = "update-band";
   band.setAttribute("role", "status");
   const text = document.createElement("span");
-  text.textContent = "새 버전이 있습니다";
+  text.textContent = t("home.update.available");
   const btn = document.createElement("button");
   btn.type = "button";
-  btn.textContent = "새로고침";
+  btn.textContent = t("home.update.reload");
   btn.addEventListener("click", () => {
     btn.disabled = true;
     apply();

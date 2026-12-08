@@ -1,6 +1,7 @@
 import type { ApprovalRequest } from "@elysia-aid/shared";
 import type { Opened, OpenedKey } from "./session.js";
 import { batchApprovalAllowed, selectKey } from "./key-select.js";
+import { t } from "./i18n/index.js";
 
 /**
  * 승인 세션 (design-v1 D13).
@@ -108,5 +109,5 @@ export function lockSession(): void {
 
 export function fmtSession(v: SessionView): string {
   const s = Math.ceil(v.remainingMs / 1000);
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} 남음 · ${v.used}/${v.max}건`;
+  return t("home.session.remaining", { time: `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`, used: v.used, max: v.max });
 }

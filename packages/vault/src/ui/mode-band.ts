@@ -1,4 +1,5 @@
 import { chip } from "./space.js";
+import { t } from "../i18n/index.js";
 
 /**
  * 맨 위 공간 띠의 모드 배지(#124). 서버 모드가 기준이다:
@@ -17,18 +18,18 @@ export interface BandBadge {
 export function bandBadgeFor(mode: "real" | "test" | null, mockExchange: boolean): BandBadge | null {
   if (mode === "real")
     return {
-      text: "실제 모드",
+      text: t("home.band.real"),
       kind: "real",
-      title: mockExchange ? "Phoenix(솔라나) 주문은 메인넷 실제 자금입니다. 거래소 연결은 연습용 가상거래소입니다." : "실제 자금이 움직입니다.",
+      title: mockExchange ? t("home.band.realMockTitle") : t("home.band.realTitle"),
     };
   if (mockExchange)
     return {
-      text: "모의 거래소",
+      text: t("home.band.mock"),
       kind: "mock",
       // 모드를 모르면(이전 서버·조회 실패) 실제 모드일 수도 있으므로 Phoenix는 단정하지 않는다(리뷰 2회차)
-      title: mode === "test" ? "실제 자산은 이동하지 않습니다" : "거래소 연결은 모의입니다. Phoenix(솔라나) 주문은 실제 자금일 수 있습니다.",
+      title: mode === "test" ? t("home.band.mockTestTitle") : t("home.band.mockUnknownTitle"),
     };
-  if (mode === "test") return { text: "개발·테스트 모드", kind: "test", title: "가상 거래소·테스트넷만 씁니다" };
+  if (mode === "test") return { text: t("home.band.test"), kind: "test", title: t("home.band.testTitle") };
   return null;
 }
 
@@ -52,7 +53,7 @@ export function markModeBand(band: Element | null, badge: BandBadge | null): voi
 export function practiceTag(): HTMLSpanElement {
   const el = document.createElement("span");
   el.className = "tag practice";
-  el.textContent = "연습";
-  el.title = "거래소 연결은 연습용 가상거래소입니다. 실제 돈이 움직이지 않습니다.";
+  el.textContent = t("home.band.practice");
+  el.title = t("home.band.practiceTitle");
   return el;
 }

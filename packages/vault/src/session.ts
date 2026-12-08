@@ -4,6 +4,7 @@ import { evaluatePrf } from "./passkey.js";
 import { unb64u } from "./b64.js";
 import { loadExtraSigningKey, loadSigningKey, saveRecord, saveSigningKey, type StoredSigningKey } from "./store.js";
 import { keyKind, newSigningKey, SIGNING_ALG } from "./signing-key.js";
+import { t } from "./i18n/index.js";
 
 /**
  * 금고 열기. 잠금 해제 세션을 두지 않는다: 승인할 때마다 생체 인증 → 복호화 → 사용 → 버린다
@@ -42,9 +43,13 @@ export async function openWithPasskey(record: VaultRecord): Promise<Opened> {
   return openWithPrf(record, prf);
 }
 
-const MISSING_KEY = "이 금고의 실행 키를 찾을 수 없습니다. 금고를 재등록해 주세요.";
-const WRONG_EXCHANGE = "저장된 실행 키의 거래소가 금고와 다릅니다. 금고를 재등록해 주세요.";
-export const NO_EXCHANGE_KEY = "이 금고에는 거래소 키가 없어 거래소 요청에 서명하지 않습니다. 거래소 키는 설정 → 한도·키 수정에서 추가합니다.";
+// 오류 문구는 던질 때 지금 언어로 만든다(#134)
+const MISSING_KEY = () => t("home.vaultOpen.missingKey");
+const WRONG_EXCHANGE = () => t("home.vaultOpen.wrongExchange");
+/** 거래소 키 없는 금고의 서명 거부 문구(지금 언어) */
+export function noExchangeKeyText(): string {
+  return t("home.vaultOpen.noExchangeKey");
+}
 
 /**
  * PRF 출력으로 금고를 연다. v1 레코드(시크릿 포함)는 이 자리에서 한 번 v2로 옮긴다:
@@ -54,14 +59,14 @@ export const NO_EXCHANGE_KEY = "이 금고에는 거래소 키가 없어 거래�
  */
 export async function openWithPrf(record: VaultRecord, prf: BufferSource, dbName?: string): Promise<Opened> {
   const { payload, primary } = await openPrimary(record, prf, dbName);
-  if (!hasExchangeKey(payload) || !primary) throw new Error(NO_EXCHANGE_KEY);
+  if (!hasExchangeKey(payload) || !primary) throw new Error(noExchangeKeyText());
   const stored: { entry: ReturnType<typeof vaultKeys>[number]; key: StoredSigningKey }[] = [];
   for (const entry of vaultKeys(payload, record.meta)) {
     const isPrimary = entry.signing_key_id === payload.signing_key_id;
     const key = isPrimary ? primary : await loadExtraSigningKey(entry.signing_key_id, dbName);
-    if (!key || key.id !== entry.signing_key_id) throw new Error(MISSING_KEY);
+    if (!key || key.id !== entry.signing_key_id) throw new Error(MISSING_KEY());
     const kind = keyKind(key);
-    if (kind.exchange !== payload.exchange || kind.alg !== SIGNING_ALG[payload.exchange]) throw new Error(WRONG_EXCHANGE);
+    if (kind.exchange !== payload.exchange || kind.alg !== SIGNING_ALG[payload.exchange]) throw new Error(WRONG_EXCHANGE());
     stored.push({ entry, key });
   }
   const base = (e: (typeof stored)[number]["entry"]): OpenedKeyBase => ({
@@ -87,7 +92,7 @@ export async function checkPrimaryKey(record: VaultRecord, prf: BufferSource, db
   // 거래소 키 없는 금고(#128): 복호화(= 패스키 확인)까지만 한다
   if (!hasExchangeKey(payload) || !primary) return;
   const kind = keyKind(primary);
-  if (kind.exchange !== payload.exchange || kind.alg !== SIGNING_ALG[payload.exchange]) throw new Error(WRONG_EXCHANGE);
+  if (kind.exchange !== payload.exchange || kind.alg !== SIGNING_ALG[payload.exchange]) throw new Error(WRONG_EXCHANGE());
 }
 
 /**
@@ -106,7 +111,7 @@ export async function viewWithPrf(record: VaultRecord, prf: BufferSource, dbName
   const { payload, primary } = await openPrimary(record, prf, dbName);
   if (hasExchangeKey(payload) && primary) {
     const kind = keyKind(primary);
-    if (kind.exchange !== payload.exchange || kind.alg !== SIGNING_ALG[payload.exchange]) throw new Error(WRONG_EXCHANGE);
+    if (kind.exchange !== payload.exchange || kind.alg !== SIGNING_ALG[payload.exchange]) throw new Error(WRONG_EXCHANGE());
   }
   return { exchange: payload.exchange ?? null, virtual: hasVirtualKeys(payload), addressBook: payload.address_book, policy: payload.policy };
 }
@@ -137,6 +142,6 @@ async function openPrimary(record: VaultRecord, prf: BufferSource, dbName?: stri
   }
   if (!hasExchangeKey(payload)) return { payload, primary: null };
   const primary = await loadSigningKey(dbName);
-  if (!primary || primary.id !== payload.signing_key_id) throw new Error(MISSING_KEY);
+  if (!primary || primary.id !== payload.signing_key_id) throw new Error(MISSING_KEY());
   return { payload, primary };
 }

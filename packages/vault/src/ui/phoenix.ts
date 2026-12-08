@@ -2,7 +2,7 @@ import { PHOENIX_MAINNET_TABLE, PHOENIX_TRADER_PDA_INDEX, phoenixFeePayerMode, p
 import { h, mount, errorText } from "../dom.js";
 import type { VaultRecord } from "../envelope.js";
 import { discoverWalletStandard, type MainWallet, type MainWalletConnector } from "../solana/wallet-standard.js";
-import { PHOENIX_ACCOUNT_NOTE, approveOrder, createDelegateHandoff, handoffUrl, newPhoenixDelegateKey, planDelegate, reviewOrder, runDelegate, runReadProbe, traderPdaIndexProblem } from "../phoenix/flow.js";
+import { phoenixAccountNote, phoenixProbeText, approveOrder, createDelegateHandoff, handoffUrl, newPhoenixDelegateKey, planDelegate, reviewOrder, runDelegate, runReadProbe, traderPdaIndexProblem } from "../phoenix/flow.js";
 import type { PhoenixApi } from "../phoenix/api.js";
 import {
   addPhoenixLedgerEntry,
@@ -22,6 +22,7 @@ import type { PhantomRelayApi } from "../solana/phantom-relay-api.js";
 import { phantomLaunchUrl } from "../solana/phantom-deeplink.js";
 import { deviceKind } from "./guide.js";
 import { handoffShare } from "./handoff-share.js";
+import { t, fmtDateTime, fmtTime } from "../i18n/index.js";
 
 /**
  * 화면 #/phoenix: Phoenix 메인넷 소액 수동 거래(#100). 기능 우선 화면이다.
@@ -42,9 +43,9 @@ export async function phoenixPendingCard(api: PhoenixApi, go: (r: string) => voi
     const n = (await api.pending()).length;
     if (n === 0) return null;
     return h("section", { class: "card", id: "phoenix-pending" },
-      h("h2", {}, "Phoenix 주문 승인 대기"),
-      h("p", {}, `메인넷 주문 ${n}건이 승인을 기다립니다.`),
-      h("button", { onclick: () => go("#/phoenix") }, "열기"));
+      h("h2", {}, t("phx.pending.title")),
+      h("p", {}, t("phx.pending.body", { n })),
+      h("button", { onclick: () => go("#/phoenix") }, t("common.open")));
   } catch {
     return null;
   }
@@ -121,29 +122,31 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
 
   const drawStatus = () => {
     if (!info) {
-      statusArea.replaceChildren(h("p", { class: "bad" }, `서버 상태를 받지 못했습니다: ${infoError}`));
+      // infoError는 서버가 준 오류 문구일 수 있다(그대로 보인다)
+      statusArea.replaceChildren(h("p", { class: "bad" }, t("phx.status.infoFailed", { error: infoError })));
       return;
     }
     const rows: Node[] = [
-      h("p", { class: info.enabled ? "ok" : "bad" }, info.enabled ? "서버: Phoenix 수동 주문이 열려 있습니다." : "서버: Phoenix 수동 주문이 닫혀 있습니다."),
+      h("p", { class: info.enabled ? "ok" : "bad" }, info.enabled ? t("phx.status.open") : t("phx.status.closed")),
     ];
+    // 닫힌 이유(reasons)는 서버가 준 문구다(번역하지 않는다)
     if (!info.enabled) rows.push(h("ul", {}, ...info.reasons.map((r) => h("li", { class: "small" }, r))));
-    if (!table) rows.push(h("p", { class: "bad" }, "이 금고 빌드의 Phoenix 표가 비어 있어 주문에 서명하지 않습니다."));
-    rows.push(h("p", { class: "muted small" }, `상한: 주문당 ${info.max_order_usdc} USDC, 하루(UTC) ${info.max_daily_usdc} USDC. 서버 기준 오늘 사용: ${info.used_today_usdc} USDC.`));
+    if (!table) rows.push(h("p", { class: "bad" }, t("phx.status.noTable")));
+    rows.push(h("p", { class: "muted small" }, t("phx.status.limits", { perOrder: info.max_order_usdc, perDay: info.max_daily_usdc, used: info.used_today_usdc })));
     statusArea.replaceChildren(...rows);
   };
 
   const drawWallet = (connectors: MainWalletConnector[]) => {
     if (wallet) {
       walletArea.replaceChildren(...keep(
-        h("p", {}, "연결됨: ", h("span", { class: "mono" }, short(wallet.address)), ` (${wallet.walletName})`),
-        !wallet.signTransaction && h("p", { class: "bad" }, "이 지갑은 트랜잭션 서명을 지원하지 않아 위임·주문을 할 수 없습니다."),
+        h("p", {}, t("phx.common.connected"), h("span", { class: "mono" }, short(wallet.address)), ` (${wallet.walletName})`),
+        !wallet.signTransaction && h("p", { class: "bad" }, t("phx.wallet.noSignTx")),
       ));
       return;
     }
     walletArea.replaceChildren(
       connectors.length === 0
-        ? h("p", { class: "muted small" }, "이 브라우저에서 솔라나 지갑 확장을 찾지 못했습니다. 폰에서는 아래 Phantom 앱 연결을 쓰세요.")
+        ? h("p", { class: "muted small" }, t("phx.wallet.none"))
         : h("div", {}, ...connectors.map((c) =>
             h("button", {
               class: "secondary",
@@ -153,7 +156,7 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
                 drawKey();
                 await drawOrders();
               }),
-            }, `${c.name} 연결`))),
+            }, t("phx.common.connectWallet", { name: c.name })))),
     );
   };
 
@@ -168,8 +171,8 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
     const rows: (Node | string | false | null | undefined)[] = [];
     if (phantom.state === "connected") {
       rows.push(
-        h("p", { id: "phantom-state" }, "Phantom 앱 연결됨: ", h("span", { class: "mono" }, short(phantom.address)), ` (금고 기준 만료 ${new Date(phantom.expires_at).toLocaleString()})`),
-        key && phantom.address !== key.authority && h("p", { class: "warn" }, "Phantom 지갑이 위임 키를 만든 지갑과 다릅니다. 이 지갑으로는 위임·주문 서명을 요청하지 않습니다."),
+        h("p", { id: "phantom-state" }, t("phx.phantom.connected"), h("span", { class: "mono" }, short(phantom.address)), t("phx.phantom.expiresAt", { time: fmtDateTime(phantom.expires_at) })),
+        key && phantom.address !== key.authority && h("p", { class: "warn" }, t("phx.phantom.walletMismatch")),
         h("button", {
           class: "secondary",
           id: "phantom-disconnect",
@@ -181,22 +184,22 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
             drawDelegate();
             await drawOrders();
             if (url) navigate(url);
-            else out.textContent = "이 금고에서 Phantom 연결 기록을 지웠습니다.";
+            else out.textContent = t("phx.phantom.cleared");
           }),
-        }, "Phantom 연결 해제"),
+        }, t("phx.phantom.disconnect")),
       );
     } else {
       rows.push(
-        phantom.state === "connecting" && h("p", { class: "muted small" }, "Phantom 연결 응답을 기다리고 있습니다. 응답을 받았으면 홈의 \"Phantom 응답\"에서 마무리하세요. 다시 연결해도 됩니다."),
-        phantom.state === "expired" && h("p", { class: "muted small" }, "Phantom 연결이 만료됐습니다. 다시 연결하세요."),
-        h("button", { class: "secondary", id: "phantom-connect", onclick: connectPhantom }, "Phantom 앱 연결"),
+        phantom.state === "connecting" && h("p", { class: "muted small" }, t("phx.phantom.connecting")),
+        phantom.state === "expired" && h("p", { class: "muted small" }, t("phx.phantom.expired")),
+        h("button", { class: "secondary", id: "phantom-connect", onclick: connectPhantom }, t("phx.phantom.connect")),
       );
     }
-    rows.push(h("p", { class: "muted small" }, "Phantom 앱으로 갔다가 이 금고로 돌아옵니다. Phantom이 Safari나 Chrome 탭으로 돌려보내도 응답은 서버를 거쳐 이 앱으로 옵니다. 그 탭에 \"금고 앱으로 돌아가세요\"가 보이면 이 앱으로 돌아오세요(기다리는 화면이 자동으로 확인합니다). 연결 정보는 이 기기에서만 풀 수 있는 키로 암호화해 둡니다. 연결 자체로는 서명할 수 없고, 서명은 매번 Phantom 앱에서 승인합니다."));
+    rows.push(h("p", { class: "muted small" }, t("phx.phantom.note")));
     phantomArea.replaceChildren(...keep(...rows));
   };
 
-  const authorityInput = h("input", { type: "text", id: "phoenix-authority", autocomplete: "off", spellcheck: "false", placeholder: "메인 솔라나 지갑 주소" }) as HTMLInputElement;
+  const authorityInput = h("input", { type: "text", id: "phoenix-authority", autocomplete: "off", spellcheck: "false", placeholder: t("phx.key.authorityPlaceholder") }) as HTMLInputElement;
 
   const create = guarded(async () => {
     // 트레이더 계정 번호는 0번으로 고정한다(#123: Phoenix는 지금 지갑당 계정 0번만 쓸 수 있다). 입력칸은 두지 않는다
@@ -206,13 +209,13 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
     // (connect 응답은 소유 증명이 아니므로 확인 없이 위임 키의 지갑 주소로 쓰지 않는다)
     if (!wallet && !authorityInput.value.trim() && phantom.state === "connected") {
       authorityInput.value = phantom.address;
-      throw new Error("Phantom에 연결된 주소를 칸에 넣었습니다. 내 메인 지갑 주소가 맞는지 확인한 뒤 다시 누르세요.");
+      throw new Error(t("phx.key.phantomFilled"));
     }
     const authority = wallet?.address ?? authorityInput.value.trim();
     const k = await newPhoenixDelegateKey(authority, pda, await unlock(), binding);
     await savePhoenixDelegateKey(k);
     key = k;
-    out.textContent = "위임 키를 만들었습니다. 다음으로 위임을 설정하세요.";
+    out.textContent = t("phx.key.created");
     drawKey();
     await drawOrders();
   });
@@ -222,39 +225,39 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
     if (key) {
       const current = key;
       rows.push(h("dl", { class: "kv" },
-        h("dt", {}, "위임 공개키"), h("dd", { class: "mono" }, current.publicKey),
-        h("dt", {}, "메인 지갑"), h("dd", { class: "mono" }, current.authority),
-        h("dt", {}, "트레이더 계정"), h("dd", { class: "mono" }, `${phoenixTraderAccount(current.authority, current.trader_pda_index)} (번호 ${current.trader_pda_index})`)));
-      if (wallet && wallet.address !== current.authority) rows.push(h("p", { class: "warn" }, "연결한 지갑이 이 위임 키를 만든 지갑과 다릅니다."));
+        h("dt", {}, t("phx.key.pub")), h("dd", { class: "mono" }, current.publicKey),
+        h("dt", {}, t("phx.key.mainWallet")), h("dd", { class: "mono" }, current.authority),
+        h("dt", {}, t("phx.key.trader")), h("dd", { class: "mono" }, t("phx.key.traderValue", { account: phoenixTraderAccount(current.authority, current.trader_pda_index), index: current.trader_pda_index }))));
+      if (wallet && wallet.address !== current.authority) rows.push(h("p", { class: "warn" }, t("phx.key.walletMismatch")));
       // 예전에 0이 아닌 번호로 만든 키(#123): 위임·주문을 하지 않는다. 지우고 다시 만들게 안내한다
       const pdaProblem = traderPdaIndexProblem(current.trader_pda_index);
-      if (pdaProblem) rows.push(h("p", { class: "bad", id: "phoenix-pda-problem" }, `${pdaProblem} 이 키로는 위임·주문을 하지 않습니다. 아래에서 이 키를 지우고 다시 만드세요(새 키는 0번 계정).`));
-      rows.push(h("p", { class: "muted small" }, "개인키는 이 금고의 패스키 봉투 안에 암호화해 둡니다. 주문마다 생체 인증으로 풀어 금고가 만든 Phoenix IOC 주문에만 서명하고 바로 버립니다."));
+      if (pdaProblem) rows.push(h("p", { class: "bad", id: "phoenix-pda-problem" }, t("phx.key.pdaProblem", { problem: pdaProblem })));
+      rows.push(h("p", { class: "muted small" }, t("phx.key.sealedNote")));
       rows.push(h("button", {
         class: "danger",
         onclick: () => keyArea.replaceChildren(
-          h("p", { class: "warn" }, "이 기기에서 위임 키를 지웁니다. 체인에 걸린 위임은 그대로 남으므로 먼저 ③에서 위임을 해지하세요. 위임 키 공개키:"),
+          h("p", { class: "warn" }, t("phx.key.deleteWarn")),
           h("p", { class: "mono small" }, current.publicKey),
           h("button", { class: "danger", onclick: guarded(async () => {
             await authorize();
             await deletePhoenixDelegateKey();
             key = null;
-            out.textContent = "위임 키를 지웠습니다.";
+            out.textContent = t("phx.key.deleted");
             drawKey();
-          }) }, "정말 지우기"),
-          h("button", { class: "secondary", onclick: drawKey }, "취소")),
-      }, "이 기기에서 위임 키 지우기"));
+          }) }, t("phx.key.deleteConfirm")),
+          h("button", { class: "secondary", onclick: drawKey }, t("common.cancel"))),
+      }, t("phx.key.delete")));
     } else {
       rows.push(...keep(
         wallet
-          ? h("p", {}, "메인 지갑: ", h("span", { class: "mono" }, short(wallet.address)))
+          ? h("p", {}, t("phx.key.mainWalletLabel"), h("span", { class: "mono" }, short(wallet.address)))
           : h("div", {},
-              h("label", { for: "phoenix-authority" }, "메인 솔라나 지갑 주소(위임은 PC에서 이 지갑으로 서명합니다)"),
+              h("label", { for: "phoenix-authority" }, t("phx.key.authorityLabel")),
               authorityInput),
-        h("p", { id: "phoenix-pda" }, `트레이더 계정: ${PHOENIX_TRADER_PDA_INDEX}번(고정)`),
-        h("p", { class: "muted small" }, PHOENIX_ACCOUNT_NOTE),
-        h("button", { onclick: create }, "위임 키 만들기"),
-        h("p", { class: "muted small" }, "위임 키는 폰 금고에서 만드세요(생체 인증). 키는 이 금고의 패스키 봉투 안에만 있습니다."),
+        h("p", { id: "phoenix-pda" }, t("phx.key.pdaFixed", { index: PHOENIX_TRADER_PDA_INDEX })),
+        h("p", { class: "muted small" }, phoenixAccountNote()),
+        h("button", { onclick: create }, t("phx.key.create")),
+        h("p", { class: "muted small" }, t("phx.key.createNote")),
       ));
     }
     keyArea.replaceChildren(...rows);
@@ -268,23 +271,23 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
     const base = `${win.location.origin}${win.location.pathname}`;
     const url = handoffUrl(base, r.code, r.plan, current.trader_pda_index);
     delegateArea.replaceChildren(
-      h("p", {}, `PC 브라우저(메인 지갑 확장이 있는 곳)에서 아래 주소를 그대로(끝까지) 여세요. ${new Date(r.expires_at).toLocaleTimeString()}까지, 한 번만 쓸 수 있습니다.`),
+      h("p", {}, t("phx.handoff.open", { time: fmtTime(r.expires_at) })),
       // 짧게 줄인 표시 + 전체 주소 복사·QR(#124)
       handoffShare(url),
-      h("p", { class: "muted small" }, `주소 끝에 이 폰의 위임 키(${short(current.publicKey)})가 들어 있어, PC 화면이 서버가 준 내용과 대조합니다. PC에서 서명하기 전에 PC 화면의 "새 위임 키"가 이 폰의 위임 공개키와 같은지도 직접 보세요.`),
+      h("p", { class: "muted small" }, t("phx.handoff.keyNote", { key: short(current.publicKey) })),
       h("dl", { class: "kv" }, ...r.plan.lines.flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: "mono" }, v)])),
-      h("p", { class: "muted small" }, "PC에서 보낸 뒤 이 화면 ④ 탐침으로 R1이 통과(해지는 \"위임 키가 걸려 있지 않습니다\")하는지 확인하세요. 주소를 다른 사람에게 보내지 마세요."),
-      h("button", { class: "secondary", onclick: drawDelegate }, "돌아가기"));
+      h("p", { class: "muted small" }, t("phx.handoff.after")),
+      h("button", { class: "secondary", onclick: drawDelegate }, t("phx.common.back")));
   });
 
   const drawDelegate = () => {
     if (!key || !info?.enabled) {
-      delegateArea.replaceChildren(h("p", { class: "muted small" }, "서버가 열려 있고 위임 키가 있으면 위임을 설정·해지할 수 있습니다."));
+      delegateArea.replaceChildren(h("p", { class: "muted small" }, t("phx.delegate.unavailable")));
       return;
     }
     const current = key;
     if (traderPdaIndexProblem(current.trader_pda_index)) {
-      delegateArea.replaceChildren(h("p", { class: "bad small" }, "이 위임 키는 0번이 아닌 트레이더 계정으로 만들어져 이 화면에서 위임하지 않습니다(② 참고)."));
+      delegateArea.replaceChildren(h("p", { class: "bad small" }, t("phx.delegate.pdaBlocked")));
       return;
     }
     if (!wallet) {
@@ -295,7 +298,7 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
       const viaPhantom = (kind: "delegate" | "revoke") => () => {
         const plan = planDelegate(kind, current);
         delegateArea.replaceChildren(
-          h("p", {}, "Phantom 앱에 아래 트랜잭션 서명을 요청합니다. Phantom 화면의 내용도 같은지 확인하세요."),
+          h("p", {}, t("phx.delegate.phantomAsk")),
           h("dl", { class: "kv" }, ...plan.lines.flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: "mono" }, v)])),
           h("button", {
             id: "phantom-delegate-go",
@@ -303,50 +306,52 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
               const url = await startPhantomDelegate(kind, current, api, phantomDeps, unlock);
               navigate(url);
             }),
-          }, "생체 인증 후 Phantom으로 서명하기"),
-          h("button", { class: "secondary", onclick: drawDelegate }, "취소"));
+          }, t("phx.delegate.phantomGo")),
+          h("button", { class: "secondary", onclick: drawDelegate }, t("common.cancel")));
       };
       delegateArea.replaceChildren(...keep(
-        info.link && h("p", { class: "small" }, `서버 기록(전송 기준, 체인 확정 전일 수 있음): ${short(info.link.delegate)} 위임 (${new Date(info.link.delegated_at).toLocaleString()}). 실제 상태는 ④ 탐침으로 확인하세요.`),
-        phantomReady() && h("button", { class: "secondary", id: "phantom-delegate", onclick: viaPhantom("delegate") }, "Phantom으로 위임 설정"),
-        phantomReady() && h("button", { class: "secondary", id: "phantom-revoke", onclick: viaPhantom("revoke") }, "Phantom으로 위임 해지"),
-        h("p", { class: "muted small" }, phantomReady() ? "또는 PC에서 메인 지갑(확장)으로 서명할 수 있습니다." : "위임 설정·해지는 PC에서 메인 지갑으로 서명하거나, ①에서 Phantom 앱을 연결해 이 폰에서 서명합니다."),
-        h("button", { class: "secondary", id: "phoenix-handoff-delegate", onclick: handoff("delegate", current) }, "PC에서 위임 설정하기"),
-        h("button", { class: "secondary", id: "phoenix-handoff-revoke", onclick: handoff("revoke", current) }, "PC에서 위임 해지하기")));
+        info.link && h("p", { class: "small" }, t("phx.delegate.serverRecord", { delegate: short(info.link.delegate), time: fmtDateTime(info.link.delegated_at) })),
+        phantomReady() && h("button", { class: "secondary", id: "phantom-delegate", onclick: viaPhantom("delegate") }, t("phx.delegate.phantomSet")),
+        phantomReady() && h("button", { class: "secondary", id: "phantom-revoke", onclick: viaPhantom("revoke") }, t("phx.delegate.phantomRevoke")),
+        h("p", { class: "muted small" }, phantomReady() ? t("phx.delegate.orPc") : t("phx.delegate.howTo")),
+        h("button", { class: "secondary", id: "phoenix-handoff-delegate", onclick: handoff("delegate", current) }, t("phx.delegate.pcSet")),
+        h("button", { class: "secondary", id: "phoenix-handoff-revoke", onclick: handoff("revoke", current) }, t("phx.delegate.pcRevoke"))));
       return;
     }
     const w = wallet;
     const start = (kind: "delegate" | "revoke") => guarded(async () => {
-      if (w.address !== current.authority) throw new Error("연결한 지갑이 위임 키를 만든 지갑과 다릅니다.");
+      if (w.address !== current.authority) throw new Error(t("phx.err.walletMismatch"));
       const plan = planDelegate(kind, current);
       delegateArea.replaceChildren(
-        h("p", {}, "지갑에 아래 트랜잭션 서명을 요청합니다. 지갑 화면의 내용도 같은지 확인하세요."),
+        h("p", {}, t("phx.delegate.walletAsk")),
         h("dl", { class: "kv" }, ...plan.lines.flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: "mono" }, v)])),
         h("button", { onclick: guarded(async () => {
           await authorize();
           const r = await runDelegate(plan, current, w, api);
           delegateArea.replaceChildren(...keep(
-            h("p", { class: r.status === "sent" ? "ok" : "bad" }, r.status === "sent" ? "보냈습니다(아직 체인 확정 전). 잠시 뒤 ④ 탐침으로 실제로 바뀌었는지 확인하세요. 해지는 탐침에서 \"위임 키가 걸려 있지 않습니다\"가 나와야 끝난 것입니다." : `보내지 못했습니다: ${r.detail ?? r.status}`),
-            r.tx_signature && h("p", { class: "mono small" }, `트랜잭션: ${r.tx_signature}`),
-            h("button", { class: "secondary", onclick: drawDelegate }, "돌아가기")));
-        }) }, "지갑으로 서명하고 보내기"),
-        h("button", { class: "secondary", onclick: drawDelegate }, "취소"));
+            // r.detail은 서버가 준 문구다
+            h("p", { class: r.status === "sent" ? "ok" : "bad" }, r.status === "sent" ? t("phx.delegate.sent") : t("phx.common.sendFailed", { detail: r.detail ?? r.status })),
+            r.tx_signature && h("p", { class: "mono small" }, t("phx.common.tx", { sig: r.tx_signature })),
+            h("button", { class: "secondary", onclick: drawDelegate }, t("phx.common.back"))));
+        }) }, t("phx.common.signAndSend")),
+        h("button", { class: "secondary", onclick: drawDelegate }, t("common.cancel")));
     });
     delegateArea.replaceChildren(...keep(
-      info.link && h("p", { class: "small" }, `서버 기록(전송 기준, 체인 확정 전일 수 있음): ${short(info.link.delegate)} 위임 (${new Date(info.link.delegated_at).toLocaleString()}). 실제 상태는 ④ 탐침으로 확인하세요.`),
-      h("button", { class: "secondary", onclick: start("delegate") }, "위임 설정"),
-      h("button", { class: "secondary", onclick: start("revoke") }, "위임 해지")));
+      info.link && h("p", { class: "small" }, t("phx.delegate.serverRecord", { delegate: short(info.link.delegate), time: fmtDateTime(info.link.delegated_at) })),
+      h("button", { class: "secondary", onclick: start("delegate") }, t("phx.delegate.set")),
+      h("button", { class: "secondary", onclick: start("revoke") }, t("phx.delegate.revoke"))));
   };
 
+  // 탐침 문구는 shared가 준 코드로 화면 언어에서 고른다(#134). 판정(ok)은 shared 그대로
   const drawProbe = (p: PhoenixReadProbe) =>
     probeArea.replaceChildren(
-      h("p", { class: p.r1.ok ? "ok" : "bad" }, `R1 위임 확인: ${p.r1.ok ? "통과" : "실패"} — ${p.r1.detail}`),
-      h("p", { class: p.r2.ok ? "ok" : "warn" }, `R2 스왑 차단: ${p.r2.ok ? "켜짐" : "꺼짐"} — ${p.r2.detail}`),
-      h("p", { class: "muted small" }, "값은 서버가 RPC에서 받아 전달한 공개 데이터입니다. 서버가 꾸밀 수 있어 참고용이며, 주문은 체인에서 위임 키 서명으로 다시 검사됩니다."));
+      h("p", { class: p.r1.ok ? "ok" : "bad" }, t("phx.probe.r1", { result: p.r1.ok ? t("phx.probe.pass") : t("phx.probe.fail"), detail: phoenixProbeText(p.r1, "r1") })),
+      h("p", { class: p.r2.ok ? "ok" : "warn" }, t("phx.probe.r2", { result: p.r2.ok ? t("phx.probe.on") : t("phx.probe.off"), detail: phoenixProbeText(p.r2, "r2") })),
+      h("p", { class: "muted small" }, t("phx.probe.note")));
 
   const drawOrders = async () => {
     if (!info?.enabled) {
-      ordersArea.replaceChildren(h("p", { class: "muted small" }, "서버가 닫혀 있어 승인 요청이 없습니다."));
+      ordersArea.replaceChildren(h("p", { class: "muted small" }, t("phx.orders.closed")));
       return;
     }
     let pending;
@@ -357,7 +362,7 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
       return;
     }
     if (pending.length === 0) {
-      ordersArea.replaceChildren(h("p", { class: "muted small" }, "승인 대기 중인 Phoenix 주문이 없습니다."), h("button", { class: "secondary", onclick: guarded(drawOrders) }, "새로고침"));
+      ordersArea.replaceChildren(h("p", { class: "muted small" }, t("phx.orders.none")), h("button", { class: "secondary", onclick: guarded(drawOrders) }, t("phx.orders.refresh")));
       return;
     }
     const ledger = await loadPhoenixLedger();
@@ -365,7 +370,7 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
       const rev = reviewOrder(raw, key, table, ledger, now());
       const box = h("div", { class: "approval" });
       if (!rev) {
-        box.append(h("p", { class: "bad" }, "모양이 올바르지 않은 승인 요청입니다."));
+        box.append(h("p", { class: "bad" }, t("phx.orders.malformed")));
         return box;
       }
       const id = rev.approval.approval_id;
@@ -378,58 +383,59 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
       const walletMissing = needsWallet && !wallet && !viaPhantom;
       // 승인 버튼이 막힌 이유를 버튼 바로 위에 모은다(#123 피드백 8: 예전에는 "거절" 아래에 있어 보이지 않았다)
       const why: string[] = [...rev.problems];
-      if (!key && !why.length) why.push("위임 키가 필요합니다(②).");
+      if (!key && !why.length) why.push(t("phx.orders.needKey"));
       if (walletMissing) {
         why.push(
           phantom.state === "connected" && key && phantom.address !== key.authority
-            ? "이 주문은 메인 지갑이 수수료를 냅니다. 연결된 Phantom 지갑이 위임 키를 만든 지갑과 달라 서명을 요청할 수 없습니다. 맞는 지갑으로 다시 연결하세요."
-            : "이 주문은 메인 지갑이 수수료를 내므로 Phantom 연결이 필요합니다(PC에서는 지갑 확장을 ①에서 연결해도 됩니다).",
+            ? t("phx.orders.phantomWrongWallet")
+            : t("phx.orders.needPhantom"),
         );
       }
       const blocked = why.length > 0;
       const result = h("div", {});
       box.append(
-        h("p", { class: "warn" }, "실제 모드 · 메인넷 · 실제 자금"),
+        h("p", { class: "warn" }, t("phx.realModeBadge")),
         h("dl", { class: "kv" }, ...rev.lines.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
         ...keep(blocked && h("div", { class: "why-blocked", id: `phoenix-why-${id}`, role: "note" }, ...why.map((p) => h("p", { class: "bad small" }, p)))),
         // Phantom이 없어서 막혔으면 카드 안에서 바로 연결한다(#123). 다른 이유가 있으면 연결해도 승인할 수 없으므로 두지 않는다
-        ...keep(walletMissing && why.length === 1 && h("button", { class: "secondary phantom-connect-inline", onclick: connectPhantom }, "Phantom 연결하기")),
-        ...keep(viaPhantom && h("p", { class: "muted small" }, "Phantom에서 수수료 서명 → 돌아와 지문 한 번으로 보내기. 위임 키 서명은 돌아온 뒤 지문 한 번으로만 합니다. 약 1분(150슬롯) 안에 Phantom에서 서명하고 돌아와 마무리해야 체인이 받습니다.")),
+        ...keep(walletMissing && why.length === 1 && h("button", { class: "secondary phantom-connect-inline", onclick: connectPhantom }, t("phx.orders.connectPhantom"))),
+        ...keep(viaPhantom && h("p", { class: "muted small" }, t("phx.orders.phantomNote"))),
         ...keep(viaPhantom && h("button", {
           class: "phantom-approve",
           disabled: blocked,
           onclick: guarded(async () => {
-            if (!key) throw new Error("위임 키가 필요합니다.");
+            if (!key) throw new Error(t("phx.err.needKey"));
             // 시작에는 금고 생체 인증이 없다(#123). 사용량 예약 뒤 Phantom으로 간다
             const url = await startPhantomOrder(raw, { api, key, table, ledger: loadPhoenixLedger, addLedger: addPhoenixLedgerEntry, binding, now }, phantomDeps);
             navigate(url);
           }),
-        }, "Phantom에서 수수료 서명하기")),
+        }, t("phx.orders.phantomSign"))),
         ...keep(!viaPhantom && h("button", {
           disabled: blocked,
           onclick: guarded(async () => {
-            if (!key) throw new Error("위임 키가 필요합니다.");
+            if (!key) throw new Error(t("phx.err.needKey"));
             const r = await approveOrder(raw, { api, wallet, key, table, ledger: loadPhoenixLedger, addLedger: addPhoenixLedgerEntry, unlock, binding, now });
             result.replaceChildren(...keep(
-              h("p", { class: r.send.status === "sent" ? "ok" : "bad" }, r.send.status === "sent" ? "보냈습니다(체결 여부는 트랜잭션으로 확인)." : `보내지 못했습니다: ${r.send.detail ?? r.send.status}`),
-              r.send.tx_signature && h("p", { class: "mono small" }, `트랜잭션: ${r.send.tx_signature}`),
-              h("p", { class: "muted small" }, `받은 슬롯 ${r.slot}, 만료 슬롯 ${r.lastValidSlot}`)));
+              // r.send.detail은 서버가 준 문구다
+              h("p", { class: r.send.status === "sent" ? "ok" : "bad" }, r.send.status === "sent" ? t("phx.orders.sent") : t("phx.common.sendFailed", { detail: r.send.detail ?? r.send.status })),
+              r.send.tx_signature && h("p", { class: "mono small" }, t("phx.common.tx", { sig: r.send.tx_signature })),
+              h("p", { class: "muted small" }, t("phx.common.slots", { slot: r.slot, last: r.lastValidSlot }))));
           }),
-        }, "생체 인증 후 서명·보내기")),
+        }, t("phx.orders.approve"))),
         h("button", {
           class: "secondary",
           onclick: guarded(async () => {
             await api.reject(id, { reason: "user_rejected" });
-            result.replaceChildren(h("p", {}, "거절했습니다."));
+            result.replaceChildren(h("p", {}, t("phx.orders.rejected")));
           }),
-        }, "거절"),
+        }, t("phx.orders.reject")),
         result,
       );
       return box;
     });
     // 알림에서 특정 주문으로 왔는데(#/phoenix/<승인 ID>) 그 주문이 목록에 없으면 알린다
     const missing = focusId && !pending.some((p) => (p as { approval_id?: unknown }).approval_id === focusId);
-    ordersArea.replaceChildren(...keep(missing && h("p", { class: "muted small", id: "phoenix-focus-missing" }, "알림의 주문은 더 이상 승인 대기 중이 아닙니다(처리됐거나 만료됐습니다)."), ...boxes));
+    ordersArea.replaceChildren(...keep(missing && h("p", { class: "muted small", id: "phoenix-focus-missing" }, t("phx.orders.focusMissing")), ...boxes));
   };
 
   const discovery = discoverWalletStandard(win, (cs) => drawWallet(cs));
@@ -440,29 +446,30 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
   drawKey();
   await drawOrders();
 
+  const feeMode = info?.fee_payer_mode === "delegate" ? t("phx.main.feeDelegate") : info?.fee_payer_mode === "sponsor" ? t("phx.main.feeSponsor") : t("phx.main.feeMain");
   mount(
     root,
-    h("header", { class: "top" }, h("h1", {}, "Phoenix 수동 거래"), h("button", { class: "link", onclick: () => go("#/settings") }, "설정")),
+    h("header", { class: "top" }, h("h1", {}, t("phx.main.title")), h("button", { class: "link", onclick: () => go("#/settings") }, t("phx.main.settings"))),
     h("section", { class: "card" },
-      h("p", { class: "warn" }, "Solana 메인넷 · 실제 자금입니다. 주문마다 보내기 직전에 이 금고의 생체 인증이 한 번 필요합니다(수수료를 메인 지갑이 내는 설정이면 그 전에 지갑 서명도 — 폰에서는 Phantom 앱에서 서명하고 돌아와 지문 한 번)."),
-      h("p", { class: "muted small" }, `수수료 지불: ${info?.fee_payer_mode === "delegate" ? "위임 키(위임 키 주소에 SOL을 조금 넣어 두세요)" : info?.fee_payer_mode === "sponsor" ? "대납" : "메인 지갑"}.`),
-      h("p", { class: "muted small" }, "금고는 Phoenix 주문(IOC 지정가)과 위임 설정·해지만 만듭니다. 담보 이동·스왑·출금은 만들지 않습니다. 메인 지갑 개인키는 금고에 들어오지 않습니다."),
+      h("p", { class: "warn" }, t("phx.main.warn")),
+      h("p", { class: "muted small" }, t("phx.main.feePayer", { mode: feeMode })),
+      h("p", { class: "muted small" }, t("phx.main.scope")),
       statusArea),
-    h("section", { class: "card" }, h("h2", {}, "① 메인 솔라나 지갑"), walletArea, h("h3", {}, "폰: Phantom 앱"), phantomArea),
-    h("section", { class: "card" }, h("h2", {}, "② 위임 키"), keyArea),
-    h("section", { class: "card" }, h("h2", {}, "③ 위임 설정·해지"), delegateArea),
+    h("section", { class: "card" }, h("h2", {}, t("phx.main.h.wallet")), walletArea, h("h3", {}, t("phx.main.h.phantom")), phantomArea),
+    h("section", { class: "card" }, h("h2", {}, t("phx.main.h.key")), keyArea),
+    h("section", { class: "card" }, h("h2", {}, t("phx.main.h.delegate")), delegateArea),
     h("section", { class: "card" },
-      h("h2", {}, "④ 읽기 탐침(R1·R2)"),
+      h("h2", {}, t("phx.main.h.probe")),
       h("button", {
         class: "secondary",
         disabled: !info?.enabled,
         onclick: guarded(async () => {
-          if (!key) throw new Error("먼저 위임 키를 만드세요.");
+          if (!key) throw new Error(t("phx.main.createKeyFirst"));
           drawProbe(await runReadProbe(key, api));
         }),
-      }, "탐침"),
+      }, t("phx.main.probe")),
       probeArea),
-    h("section", { class: "card" }, h("h2", {}, "⑤ 주문 승인"), ordersArea),
+    h("section", { class: "card" }, h("h2", {}, t("phx.main.h.orders")), ordersArea),
     out,
   );
   // 알림에서 온 주문이면 그 카드로 옮긴다(#123). 화면에 붙은 뒤에 한다

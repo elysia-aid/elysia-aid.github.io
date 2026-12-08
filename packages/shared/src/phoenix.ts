@@ -289,15 +289,23 @@ export function phoenixOrderAmounts(p: Pick<PhoenixOrderParams, "side" | "size" 
   return { priceInTicks, numBaseLots, notionalMicro, capMicro };
 }
 
-export type PhoenixLimitFailure = { reason: "order_cap" | "daily_cap"; detail: string };
+/**
+ * 상한 초과 사유. detail은 한국어 설명(서버·AI 안내용), 숫자 칸(USDC 10진 문자열)은 금고가 화면 언어로 다시 쓸 때 쓴다(#134).
+ * used는 daily_cap에서만 있다.
+ */
+export type PhoenixLimitFailure = { reason: "order_cap" | "daily_cap"; detail: string; limit_usdc: string; notional_usdc: string; used_usdc?: string };
 
 /** 소액 상한 검사. 금액은 phoenixOrderAmounts의 capMicro. dailyUsedMicro는 같은 UTC 날짜에 이미 쓴(또는 대기 중인) capMicro 합 */
 export function checkPhoenixLimits(notionalMicro: bigint, dailyUsedMicro: bigint): PhoenixLimitFailure | null {
   const perOrder = usdcToMicro(PHOENIX_MAX_ORDER_NOTIONAL_USDC);
   const perDay = usdcToMicro(PHOENIX_MAX_DAILY_NOTIONAL_USDC);
-  if (notionalMicro > perOrder) return { reason: "order_cap", detail: `주문당 명목가 상한 ${PHOENIX_MAX_ORDER_NOTIONAL_USDC} USDC를 넘습니다(${microToUsdc(notionalMicro)} USDC).` };
+  const notional_usdc = microToUsdc(notionalMicro);
+  if (notionalMicro > perOrder) {
+    return { reason: "order_cap", detail: `주문당 명목가 상한 ${PHOENIX_MAX_ORDER_NOTIONAL_USDC} USDC를 넘습니다(${notional_usdc} USDC).`, limit_usdc: String(PHOENIX_MAX_ORDER_NOTIONAL_USDC), notional_usdc };
+  }
   if (dailyUsedMicro + notionalMicro > perDay) {
-    return { reason: "daily_cap", detail: `하루(UTC) 명목가 상한 ${PHOENIX_MAX_DAILY_NOTIONAL_USDC} USDC를 넘습니다(오늘 ${microToUsdc(dailyUsedMicro)} + 이번 ${microToUsdc(notionalMicro)} USDC).` };
+    const used_usdc = microToUsdc(dailyUsedMicro);
+    return { reason: "daily_cap", detail: `하루(UTC) 명목가 상한 ${PHOENIX_MAX_DAILY_NOTIONAL_USDC} USDC를 넘습니다(오늘 ${used_usdc} + 이번 ${notional_usdc} USDC).`, limit_usdc: String(PHOENIX_MAX_DAILY_NOTIONAL_USDC), notional_usdc, used_usdc };
   }
   return null;
 }
@@ -612,8 +620,15 @@ export function decodePhoenixTraderAccount(data: Uint8Array): PhoenixTraderAccou
   };
 }
 
+/**
+ * 탐침 결과 코드(#134): 금고가 화면 언어로 문구를 고를 때 쓴다. detail은 한국어 설명 그대로(서버·AI 안내용).
+ * R1: ok | no_account | unreadable | wrong_authority | wrong_index | no_delegate | other_delegate
+ * R2: swap_disabled(ok) | swap_enabled | no_account | unreadable
+ */
+export type PhoenixProbeCode = "ok" | "no_account" | "unreadable" | "wrong_authority" | "wrong_index" | "no_delegate" | "other_delegate" | "swap_disabled" | "swap_enabled";
 export interface PhoenixProbeCheck {
   ok: boolean;
+  code: PhoenixProbeCode;
   detail: string;
 }
 export interface PhoenixReadProbe {
@@ -628,23 +643,23 @@ export interface PhoenixReadProbe {
  * R1이 통과하지 않으면 금고는 주문에 서명하지 않는다(어차피 체인에서 실패한다). R2는 보여 주기만 한다(사용자 결정 2026-12-07 3번).
  */
 export function phoenixReadProbe(data: Uint8Array | null, expect: { authority: string; delegate: string; traderPdaIndex: number }): PhoenixReadProbe {
-  if (!data) return { r1: { ok: false, detail: "트레이더 계정이 없습니다(Phoenix에서 이 번호의 계정을 먼저 만들고 입금하세요)." }, r2: { ok: false, detail: "트레이더 계정이 없어 확인하지 못했습니다." } };
+  if (!data) return { r1: { ok: false, code: "no_account", detail: "트레이더 계정이 없습니다(Phoenix에서 이 번호의 계정을 먼저 만들고 입금하세요)." }, r2: { ok: false, code: "no_account", detail: "트레이더 계정이 없어 확인하지 못했습니다." } };
   let v: PhoenixTraderAccountView;
   try {
     v = decodePhoenixTraderAccount(data);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    return { r1: { ok: false, detail: `트레이더 계정을 읽지 못했습니다: ${msg}` }, r2: { ok: false, detail: "트레이더 계정을 읽지 못했습니다." } };
+    return { r1: { ok: false, code: "unreadable", detail: `트레이더 계정을 읽지 못했습니다: ${msg}` }, r2: { ok: false, code: "unreadable", detail: "트레이더 계정을 읽지 못했습니다." } };
   }
   let r1: PhoenixProbeCheck;
-  if (v.authority !== expect.authority) r1 = { ok: false, detail: "트레이더 계정의 주인이 연결한 메인 지갑이 아닙니다." };
-  else if (v.traderPdaIndex !== expect.traderPdaIndex || v.subaccountIndex !== PHOENIX_SUBACCOUNT_INDEX) r1 = { ok: false, detail: "트레이더 계정 번호가 다릅니다." };
-  else if (v.positionAuthority === expect.authority) r1 = { ok: false, detail: "위임 키가 걸려 있지 않습니다(지갑 자신). 위임을 먼저 하세요." };
-  else if (v.positionAuthority !== expect.delegate) r1 = { ok: false, detail: "이 금고의 위임 키가 아닌 다른 키가 위임돼 있습니다." };
-  else r1 = { ok: true, detail: "트레이더 계정 주인과 위임 키가 맞습니다." };
+  if (v.authority !== expect.authority) r1 = { ok: false, code: "wrong_authority", detail: "트레이더 계정의 주인이 연결한 메인 지갑이 아닙니다." };
+  else if (v.traderPdaIndex !== expect.traderPdaIndex || v.subaccountIndex !== PHOENIX_SUBACCOUNT_INDEX) r1 = { ok: false, code: "wrong_index", detail: "트레이더 계정 번호가 다릅니다." };
+  else if (v.positionAuthority === expect.authority) r1 = { ok: false, code: "no_delegate", detail: "위임 키가 걸려 있지 않습니다(지갑 자신). 위임을 먼저 하세요." };
+  else if (v.positionAuthority !== expect.delegate) r1 = { ok: false, code: "other_delegate", detail: "이 금고의 위임 키가 아닌 다른 키가 위임돼 있습니다." };
+  else r1 = { ok: true, code: "ok", detail: "트레이더 계정 주인과 위임 키가 맞습니다." };
   const r2: PhoenixProbeCheck = v.swapDisabled
-    ? { ok: true, detail: "위임 키 스왑 차단이 켜져 있습니다." }
-    : { ok: false, detail: "위임 키 스왑 차단이 꺼져 있습니다. 키가 새면 위임 키로 담보를 스왑할 수 있습니다(금고는 스왑을 만들지 않습니다)." };
+    ? { ok: true, code: "swap_disabled", detail: "위임 키 스왑 차단이 켜져 있습니다." }
+    : { ok: false, code: "swap_enabled", detail: "위임 키 스왑 차단이 꺼져 있습니다. 키가 새면 위임 키로 담보를 스왑할 수 있습니다(금고는 스왑을 만들지 않습니다)." };
   return { r1, r2 };
 }
 

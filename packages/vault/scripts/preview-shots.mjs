@@ -16,6 +16,8 @@ const server = await preview({ root, preview: { host: "localhost", port: 8789, s
 const browser = await chromium.launch();
 try {
   const ctx = await browser.newContext({ viewport: { width: 375, height: 812 }, deviceScaleFactor: 2 });
+  // 화면 언어(#134): 기본은 영어. PREVIEW_LANG=ko 로 한국어 화면을 캡처한다
+  if (process.env.PREVIEW_LANG === "ko") await ctx.addInitScript(() => localStorage.setItem("aid.lang", "ko"));
   const page = await ctx.newPage();
   const errors = [];
   const requests = [];

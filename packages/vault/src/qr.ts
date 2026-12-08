@@ -4,6 +4,7 @@
  * 마스크는 표준 벌점이 가장 낮은 것을 고른다. 알고리즘은 ISO/IEC 18004를 따른다(Project Nayuki의 공개 구현과 같은 순서).
  * 읽기 결과는 test/qr.test.ts가 별도로 만든 해석기로 다시 읽어 확인한다.
  */
+import { t } from "./i18n/index.js";
 
 /** 오류 정정 M의 블록당 오류 정정 코드워드 수(버전 1~40, 0번은 쓰지 않음) */
 const ECC_PER_BLOCK_M = [-1, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28];
@@ -268,7 +269,7 @@ export function encodeQr(text: string): QrCode {
   const bytes = new TextEncoder().encode(text);
   let ver = 1;
   for (; ver <= 40; ver++) if (4 + countBits(ver) + bytes.length * 8 <= dataCodewords(ver) * 8) break;
-  if (ver > 40) throw new Error("QR에 넣기에 너무 깁니다");
+  if (ver > 40) throw new Error(t("home.qr.tooLong"));
   const capBits = dataCodewords(ver) * 8;
   const bits: number[] = [];
   const push = (v: number, n: number) => {

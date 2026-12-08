@@ -3,6 +3,7 @@ import type { VaultApi } from "../api.js";
 import { serverExchange } from "../server-env.js";
 import { accountLine } from "./space.js";
 import { claudeSteps, connectedAiLine, firstPromptBox as promptBox } from "./guide.js";
+import { t } from "../i18n/index.js";
 
 /**
  * #/connect-ai: AI 앱(Claude·ChatGPT)에 elysia AID를 추가하는 방법(claude.ai 메뉴 이름은 "플러그인", ChatGPT는 "앱·커넥터"). 이 일은 폰 금고 밖(PC)에서 하므로
@@ -24,22 +25,22 @@ export function connectAiBody(url: string, account: { name: string | null; code:
   return h(
     "section",
     { class: "card" },
-    h("p", {}, "PC의 claude.ai에 elysia AID를 추가하면, AI가 만든 요청이 이 폰으로 옵니다. 약 3분 걸립니다."),
+    h("p", {}, t("set.cai.intro")),
     account ? accountLine(account) : h("div", { class: "acct" }),
-    h("p", { class: "muted small" }, "플러그인 주소 (2번에서 붙여 넣기)"),
+    h("p", { class: "muted small" }, t("set.cai.urlLabel")),
     h("p", { class: "connector-url mono" }, url),
-    copyButton(url, "주소 복사"),
-    h("details", { class: "other", open: true }, h("summary", {}, "Claude (claude.ai 웹·데스크톱) 순서"), steps),
+    copyButton(url, t("set.cai.copyUrl")),
+    h("details", { class: "other", open: true }, h("summary", {}, t("set.cai.claudeSteps")), steps),
     h(
       "details",
       { class: "other" },
-      h("summary", {}, "ChatGPT (실험적)"),
+      h("summary", {}, t("set.cai.chatgpt")),
       h(
         "ol",
         { class: "steps" },
-        h("li", {}, "PC 웹에서 설정 → 앱·커넥터 → 고급 → 개발자 모드를 켭니다(유료 플랜 필요)."),
-        h("li", {}, "커넥터 만들기에서 URL에 위 주소를 넣고, 인증은 OAuth를 고릅니다."),
-        h("li", {}, "로그인과 계정 코드 확인은 Claude와 같습니다(이 금고의 패스키)."),
+        h("li", {}, t("set.cai.gpt1")),
+        h("li", {}, t("set.cai.gpt2")),
+        h("li", {}, t("set.cai.gpt3")),
       ),
     ),
     check,
@@ -50,7 +51,7 @@ export function connectAiBody(url: string, account: { name: string | null; code:
 export function renderConnectAi(root: HTMLElement, api: VaultApi, go: (r: string) => void): void {
   const url = connectorUrl();
   const out = h("div", { role: "status" });
-  const check = h("button", { id: "check-ai" }, "연결 확인");
+  const check = h("button", { id: "check-ai" }, t("set.cai.check"));
   const body = connectAiBody(url, null, check, out);
   // 이 금고의 계정(이름·코드). 동의 화면(PC)과 맞춰 보는 기준이다. 받으면 계정 줄과 코드 대조 상자를 채운다.
   void api
@@ -67,17 +68,17 @@ export function renderConnectAi(root: HTMLElement, api: VaultApi, go: (r: string
       const st = await api.onboardingStatus();
       if (st && st.ai_clients > 0) {
         out.replaceChildren(
-          h("p", { class: "ok" }, `연결됨 ✓ (계정 코드 ${st.account.code})`),
+          h("p", { class: "ok" }, t("set.cai.connected", { code: st.account.code })),
           connectedAiLine(st.ai_client_names, st.ai_clients) || "",
           promptBox(st.exchange),
-          h("button", { class: "link", id: "connect-ai-manage", onclick: () => go("#/ai-clients") }, "연결된 AI 보기·끊기"),
+          h("button", { class: "link", id: "connect-ai-manage", onclick: () => go("#/ai-clients") }, t("set.ai.open")),
         );
       } else {
         const code = st?.account.code ?? "";
         out.replaceChildren(
           h("div", { class: "warn small" },
-            h("p", {}, `이 금고의 계정(계정 코드 ${code})에 연결된 AI가 아직 없습니다.`),
-            h("p", {}, "claude.ai에서 연결을 끝냈는데도 이렇게 나오면 다른 계정으로 로그인한 것입니다. claude.ai 설정 → 플러그인에서 elysia AID 연결을 끊고 다시 연결한 뒤, 동의 화면의 계정 코드가 ", h("strong", {}, code), "인지 확인하세요.")),
+            h("p", {}, t("set.cai.none", { code })),
+            h("p", {}, t("set.cai.wrongAcctBefore"), h("strong", {}, code), t("set.cai.wrongAcctAfter"))),
         );
       }
     } catch (e) {
@@ -87,5 +88,5 @@ export function renderConnectAi(root: HTMLElement, api: VaultApi, go: (r: string
     }
   });
 
-  mount(root, h("header", { class: "top" }, h("h1", {}, "AI 연결 (PC)"), h("button", { class: "link", onclick: () => go("#/") }, "홈")), body);
+  mount(root, h("header", { class: "top" }, h("h1", {}, t("set.cai.title")), h("button", { class: "link", onclick: () => go("#/") }, t("common.home"))), body);
 }

@@ -3,6 +3,7 @@
  * 앱 종료·재부팅·며칠 뒤에도 남아 있는지 본다.
  * 실제 금고와 섞이지 않게 별도 DB(aid-diag)를 쓰고, 키는 공개된 더미 테스트 벡터만 쓴다. 서버 호출 없음.
  */
+import { t } from "./i18n/index.js";
 
 const DB_NAME = "aid-diag";
 const STORE = "keys";
@@ -73,14 +74,14 @@ async function check(results: CheckResult[], name: string, fn: () => Promise<str
 
 async function signCheck(key: CryptoKey): Promise<string> {
   const hex = toHex(await crypto.subtle.sign("HMAC", key, enc.encode(DIAG_VECTOR.query)));
-  if (hex !== DIAG_VECTOR.hex) throw new Error(`서명 불일치 ${hex.slice(0, 12)}…`);
-  return "기대값과 같음";
+  if (hex !== DIAG_VECTOR.hex) throw new Error(t("set.dk.sigMismatch", { hex: hex.slice(0, 12) }));
+  return t("set.dk.sigOk");
 }
 
 async function loadStored(): Promise<StoredKey> {
   const raw = (await tx("readonly", (s) => s.get(KEY))) as StoredKey | undefined | null;
-  if (raw === undefined) throw new Error("저장된 키 없음");
-  if (raw === null || !(raw.key instanceof CryptoKey)) throw new Error(`읽은 값이 CryptoKey가 아님 (${raw === null ? "null" : typeof raw?.key})`);
+  if (raw === undefined) throw new Error(t("set.dk.noStored"));
+  if (raw === null || !(raw.key instanceof CryptoKey)) throw new Error(t("set.dk.notCryptoKey", { type: raw === null ? "null" : typeof raw?.key }));
   return raw;
 }
 
@@ -96,13 +97,13 @@ export async function runStoreTest(): Promise<CheckResult[]> {
   const k = key;
   const stored = await check(results, "store", async () => {
     await tx("readwrite", (s) => s.put({ key: k, saved_at: new Date().toISOString() } satisfies StoredKey, KEY));
-    return "IndexedDB put 성공";
+    return t("set.dk.putOk");
   });
   if (!stored) return results;
   let loaded: CryptoKey | undefined;
   const read = await check(results, "read", async () => {
     loaded = (await loadStored()).key;
-    if (loaded.extractable) throw new Error("다시 읽은 키가 extractable=true");
+    if (loaded.extractable) throw new Error(t("set.dk.readExtractable"));
     return `CryptoKey, extractable=false, ${loaded.algorithm.name}`;
   });
   if (!read || !loaded) return results;
@@ -112,9 +113,9 @@ export async function runStoreTest(): Promise<CheckResult[]> {
     try {
       await crypto.subtle.exportKey("raw", l);
     } catch (e) {
-      return `거부됨 (${e instanceof DOMException ? e.name : "error"})`;
+      return t("set.dk.exportRefused", { name: e instanceof DOMException ? e.name : "error" });
     }
-    throw new Error("exportKey가 성공함 — 키를 꺼낼 수 있음");
+    throw new Error(t("set.dk.exportWorked"));
   });
   return results;
 }
@@ -126,7 +127,7 @@ export async function runRecheck(): Promise<CheckResult[]> {
   const read = await check(results, "recheck-read", async () => {
     stored = await loadStored();
     const hours = (Date.now() - Date.parse(stored.saved_at)) / 3_600_000;
-    return `저장 ${stored.saved_at} (${hours.toFixed(1)}시간 전)`;
+    return t("set.dk.savedAgo", { at: stored.saved_at, hours: hours.toFixed(1) });
   });
   if (read && stored) {
     const s = stored;

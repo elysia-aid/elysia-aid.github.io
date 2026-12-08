@@ -20,6 +20,7 @@ import { reviewOrder, type OrderReview } from "../phoenix/flow.js";
 import { phoenixKeyBinding } from "../phoenix/sealed-key.js";
 import { depositPhantomResponse, type PhantomRelayApi } from "../solana/phantom-relay-api.js";
 import { loadPhoenixDelegateKey, loadPhoenixLedger } from "../store.js";
+import { t, fmtTime } from "../i18n/index.js";
 
 /**
  * Phantom에서 돌아온 뒤(이슈 #104).
@@ -31,9 +32,9 @@ import { loadPhoenixDelegateKey, loadPhoenixLedger } from "../store.js";
 
 /** 마무리 화면의 주문 내용(실제 모드 표시 + 금고가 params에서 만든 값). 검토할 수 없으면 그렇다고만 보인다(마무리에서 다시 검사해 막는다) */
 function orderLines(rev: OrderReview | null): HTMLElement[] {
-  if (!rev) return [h("p", { class: "bad small", id: "phantom-order-summary" }, "주문 내용을 읽지 못했습니다. 보내지 않습니다.")];
+  if (!rev) return [h("p", { class: "bad small", id: "phantom-order-summary" }, t("phx.ret.orderUnreadable"))];
   return [
-    h("p", { class: "warn" }, "실제 모드 · 메인넷 · 실제 자금"),
+    h("p", { class: "warn" }, t("phx.realModeBadge")),
     h("dl", { class: "kv", id: "phantom-order-summary" }, ...rev.lines.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
   ];
 }
@@ -86,22 +87,23 @@ export async function shareDirectResponse(
 export const SHARE_TIMEOUT_MS = 3000;
 
 export function renderPhantomRelayDrop(root: HTMLElement, requestId: string, params: PhantomRedirectParams, serverOrigin: string, fetchImpl?: typeof fetch): Promise<void> {
-  const status = h("p", { id: "phantom-drop-status" }, "응답을 금고 앱으로 넘기는 중입니다…");
+  const status = h("p", { id: "phantom-drop-status" }, t("phx.drop.sending"));
   mount(
     root,
-    h("header", { class: "top" }, h("h1", {}, "Phantom 응답")),
+    h("header", { class: "top" }, h("h1", {}, t("phx.ret.title"))),
     h("section", { class: "card" },
       status,
-      h("p", { class: "muted small" }, "이 창에서는 응답 내용을 열지 않습니다. 암호화된 응답을 서버에 맡겼다가, 요청을 보낸 금고 앱이 받아서 직접 엽니다.")),
+      h("p", { class: "muted small" }, t("phx.drop.note"))),
   );
   return depositPhantomResponse(serverOrigin, requestId, params, fetchImpl).then(
     () => {
       status.className = "ok";
-      status.textContent = "넘겼습니다. 이 창을 닫고 홈 화면의 금고 앱으로 돌아가세요. 금고 앱의 \"Phantom 응답\" 화면이 자동으로 받으면 마무리 버튼을 한 번 누르세요(주문이면 그때 지문 한 번).";
+      status.textContent = t("phx.drop.done");
     },
     (e) => {
       status.className = "bad";
-      status.textContent = `응답을 넘기지 못했습니다(만료됐거나 이미 넘겼을 수 있습니다): ${errorText(e)} 금고 앱으로 돌아가 처음부터 다시 하세요.`;
+      // errorText(e)는 서버가 준 오류 문구일 수 있다
+      status.textContent = t("phx.drop.failed", { error: errorText(e) });
     },
   );
 }
@@ -110,34 +112,35 @@ export function renderPhantomRelayDrop(root: HTMLElement, requestId: string, par
 export async function phantomPendingCard(go: (r: string) => void, store: PhantomStore = idbPhantomStore(), now: () => number = Date.now): Promise<HTMLElement | null> {
   // 만료된 요청은 여기서도 정리한다(주문이면 예약한 하루 사용량을 돌려준다)
   const s = await sweepPhantomPending(store, now()).catch(() => ({ pending: null, refunded: null }));
-  if (s.refunded) return h("section", { class: "card", id: "phantom-refunded" }, h("p", { class: "small" }, "만료된 Phantom 주문 요청을 정리하고 예약했던 하루 사용량을 돌려줬습니다."));
+  if (s.refunded) return h("section", { class: "card", id: "phantom-refunded" }, h("p", { class: "small" }, t("phx.ret.refunded")));
   const p = s.pending;
   if (!p) return null;
   return h("section", { class: "card", id: "phantom-pending" },
-    h("h2", {}, "Phantom 응답 기다리는 중"),
-    h("p", { class: "small" }, "Phantom에서 서명하고 돌아왔으면 마무리하세요."),
-    h("button", { onclick: () => go("#/phantom-return") }, "열기"));
+    h("h2", {}, t("phx.ret.pendingTitle")),
+    h("p", { class: "small" }, t("phx.ret.pendingBody")),
+    h("button", { onclick: () => go("#/phantom-return") }, t("common.open")));
 }
 
+// 보내지 못한 이유(detail)는 서버가 준 문구다
 function describe(r: PhantomReturnResult): HTMLElement[] {
   switch (r.kind) {
     case "connected":
-      return [h("p", { class: "ok" }, "Phantom을 연결했습니다: ", h("span", { class: "mono" }, r.address))];
+      return [h("p", { class: "ok" }, t("phx.ret.connected"), h("span", { class: "mono" }, r.address))];
     case "disconnected":
-      return [h("p", { class: "ok" }, "Phantom 연결을 해제했습니다.")];
+      return [h("p", { class: "ok" }, t("phx.ret.disconnected"))];
     case "phoenix-delegate": {
       const s = r.send;
       return [
-        h("p", { class: s.status === "sent" ? "ok" : "bad" }, s.status === "sent" ? `${r.plan_kind === "delegate" ? "위임 설정" : "위임 해지"}을 보냈습니다(아직 체인 확정 전). Phoenix 화면 ④ 탐침으로 확인하세요.` : `보내지 못했습니다: ${s.detail ?? s.status}`),
-        ...(s.tx_signature ? [h("p", { class: "mono small" }, `트랜잭션: ${s.tx_signature}`)] : []),
+        h("p", { class: s.status === "sent" ? "ok" : "bad" }, s.status === "sent" ? (r.plan_kind === "delegate" ? t("phx.ret.delegateSent") : t("phx.ret.revokeSent")) : t("phx.common.sendFailed", { detail: s.detail ?? s.status })),
+        ...(s.tx_signature ? [h("p", { class: "mono small" }, t("phx.common.tx", { sig: s.tx_signature }))] : []),
       ];
     }
     case "phoenix-order": {
       const s = r.result.send;
       return [
-        h("p", { class: s.status === "sent" ? "ok" : "bad" }, s.status === "sent" ? "주문을 보냈습니다(체결 여부는 트랜잭션으로 확인)." : `보내지 못했습니다: ${s.detail ?? s.status}`),
-        ...(s.tx_signature ? [h("p", { class: "mono small" }, `트랜잭션: ${s.tx_signature}`)] : []),
-        h("p", { class: "muted small" }, `받은 슬롯 ${r.result.slot}, 만료 슬롯 ${r.result.lastValidSlot}`),
+        h("p", { class: s.status === "sent" ? "ok" : "bad" }, s.status === "sent" ? t("phx.ret.orderSent") : t("phx.common.sendFailed", { detail: s.detail ?? s.status })),
+        ...(s.tx_signature ? [h("p", { class: "mono small" }, t("phx.common.tx", { sig: s.tx_signature }))] : []),
+        h("p", { class: "muted small" }, t("phx.common.slots", { slot: r.result.slot, last: r.result.lastValidSlot })),
       ];
     }
   }
@@ -183,7 +186,7 @@ export async function renderPhantomReturn(
   const swept = await sweepPhantomPending(store, now());
   const pending = swept.pending;
   const body = h("div", {});
-  const out = h("p", { class: "small", role: "status", id: "phantom-return-status" }, swept.refunded ? "만료된 Phantom 주문 요청을 정리하고 예약했던 하루 사용량을 돌려줬습니다." : "");
+  const out = h("p", { class: "small", role: "status", id: "phantom-return-status" }, swept.refunded ? t("phx.ret.refunded") : "");
   /** 자동 확인 상태(#119). 응답이 도착했거나 요청이 사라지면 멈추고, 마무리가 실패해 요청이 남으면 다시 돈다 */
   const wait = h("p", { class: "muted small", id: "phantom-wait-status", role: "status" }, "");
   let incoming = direct;
@@ -193,10 +196,10 @@ export async function renderPhantomReturn(
   const pollMs = opts.pollMs ?? PHANTOM_POLL_MS;
   const isOrder = pending?.purpose.kind === "phoenix-order";
   // 금고 생체 인증은 주문의 위임 키를 풀 때만 한다(#123). 연결·위임 설정/해지·해제는 응답 검사만 하고 마무리한다
-  const finishLabel = isOrder ? "응답 확인 후 지문 한 번으로 보내기" : "응답 받아 마무리";
+  const finishLabel = isOrder ? t("phx.ret.finishOrder") : t("phx.ret.finish");
   const finishButton = h("button", { id: "phantom-finish", onclick: () => void finishOnce() }, finishLabel) as HTMLButtonElement;
-  const discardButton = h("button", { class: "secondary", id: "phantom-discard", onclick: () => void discard() }, pending?.purpose.kind === "phoenix-order" ? "이 요청 버리기(예약한 하루 사용량 돌려받기)" : "이 요청 버리기") as HTMLButtonElement;
-  const backButton = () => h("button", { onclick: () => go("#/phoenix") }, "Phoenix 화면으로");
+  const discardButton = h("button", { class: "secondary", id: "phantom-discard", onclick: () => void discard() }, pending?.purpose.kind === "phoenix-order" ? t("phx.ret.discardOrder") : t("phx.ret.discard")) as HTMLButtonElement;
+  const backButton = () => h("button", { onclick: () => go("#/phoenix") }, t("phx.ret.back"));
 
   /** 이 화면이 아직 보이고 끝나지 않았는지(다른 화면으로 가면 root의 내용이 바뀌어 자동 확인이 멈춘다) */
   const alive = () => !finished && root.contains(body);
@@ -209,14 +212,14 @@ export async function renderPhantomReturn(
   };
   const showArrived = () => {
     wait.className = "ok small";
-    wait.textContent = isOrder ? "Phantom 응답이 도착했습니다. 아래 버튼을 누르면 응답을 확인한 뒤 지문 한 번으로 주문을 보냅니다." : "Phantom 응답이 도착했습니다. 아래 버튼을 눌러 마무리하세요.";
+    wait.textContent = isOrder ? t("phx.ret.arrivedOrder") : t("phx.ret.arrived");
   };
   /** 요청이 이 저장소에서 사라짐: 다른 창(예: Chrome 탭)이 먼저 마무리했거나, 버렸거나, 만료됐다 */
   const showGone = (refunded: string | null) => {
     finished = true;
     stopPolling();
     body.replaceChildren(
-      h("p", { class: "muted", id: "phantom-gone" }, refunded ? "Phantom 요청이 만료돼 정리했고, 예약했던 하루 사용량을 돌려줬습니다." : "이 요청은 더 기다리지 않습니다(다른 창에서 마무리했거나, 버렸거나, 만료됐습니다). 결과는 Phoenix 화면에서 확인하세요."),
+      h("p", { class: "muted", id: "phantom-gone" }, refunded ? t("phx.ret.goneRefunded") : t("phx.ret.gone")),
       backButton(),
     );
   };
@@ -233,11 +236,12 @@ export async function renderPhantomReturn(
       if ((e as { status?: unknown }).status === 404) {
         stopPolling();
         wait.className = "bad small";
-        wait.textContent = "서버가 이 요청을 더 이상 갖고 있지 않습니다(서버 재시작 또는 만료). 이미 받아 둔 응답이 없다면 이 요청을 버리고 처음부터 다시 하세요.";
+        wait.textContent = t("phx.ret.serverGone");
         return;
       }
       wait.className = "muted small";
-      wait.textContent = `서버에서 응답을 확인하지 못했습니다(${errorText(e)}). 잠시 뒤 다시 확인합니다.`;
+      // errorText(e)는 서버가 준 오류 문구일 수 있다
+      wait.textContent = t("phx.ret.checkFailed", { error: errorText(e) });
       return schedule();
     }
     // 확인하는 동안 마무리를 시작했거나 끝났으면 화면을 건드리지 않는다(마무리 쪽이 결과를 보인다)
@@ -247,8 +251,8 @@ export async function renderPhantomReturn(
     wait.className = "muted small";
     wait.textContent =
       s.state === "rejected"
-        ? `Phantom에서 거절했다는 응답(코드 ${s.code})이 왔습니다. 확인할 수 없는 값이라 요청은 남겨 두었습니다. Phantom에서 다시 서명하면 자동으로 이어지고, 그만두려면 이 요청을 버리세요.`
-        : "Phantom 응답을 기다리는 중입니다. 몇 초마다 자동으로 확인합니다(버튼을 누르지 않아도 됩니다).";
+        ? t("phx.ret.rejected", { code: s.code })
+        : t("phx.ret.waiting");
     schedule();
   };
 
@@ -285,9 +289,9 @@ export async function renderPhantomReturn(
       h("p", { id: "phantom-discarded", class: r.discarded ? "ok" : "muted" },
         r.discarded
           ? r.refunded
-            ? "요청을 버리고 예약했던 하루 사용량을 돌려줬습니다. 이 주문은 다시 서명하지 않으니 새 승인 요청을 받으세요."
-            : "요청을 버렸습니다."
-          : "이 요청은 이미 처리됐거나 정리됐습니다(다른 창에서 마무리했을 수 있습니다)."),
+            ? t("phx.ret.discardedRefunded")
+            : t("phx.ret.discarded")
+          : t("phx.ret.discardGone")),
       backButton(),
     );
   };
@@ -301,12 +305,13 @@ export async function renderPhantomReturn(
         await takeRelayedResponse(base);
       } catch (e) {
         // 받기 실패는 다시 눌러 볼 수 있다(기다리는 요청은 그대로). 이미 받아 둔 응답이 있으면 그것으로 이어 간다
-        out.textContent = `서버에서 응답을 받지 못했습니다: ${errorText(e)}`;
+        // errorText(e)는 서버가 준 오류 문구일 수 있다
+        out.textContent = t("phx.ret.takeFailed", { error: errorText(e) });
       }
     }
     const cur = await store.loadPending().catch(() => null);
     if (!incoming && !(cur?.candidates ?? []).length) {
-      out.textContent = "아직 응답이 없습니다. Phantom에서 서명하고 돌아오면 이 화면이 자동으로 확인합니다.";
+      out.textContent = t("phx.ret.noResponseYet");
       return;
     }
     const fresh = incoming;
@@ -330,39 +335,39 @@ export async function renderPhantomReturn(
       }
       // 요청을 가져간 뒤(또는 만료로 정리된 뒤) 실패하면 처음부터 다시 한다
       finished = true;
-      body.replaceChildren(h("p", { class: "bad" }, `${errorText(e)}`), h("p", { class: "muted small" }, "이 요청은 다시 쓸 수 없습니다. Phoenix 화면에서 처음부터 다시 하세요."), backButton());
+      body.replaceChildren(h("p", { class: "bad" }, `${errorText(e)}`), h("p", { class: "muted small" }, t("phx.ret.cannotReuse")), backButton());
     }
   };
 
   if (!pending) {
-    body.replaceChildren(h("p", { class: "muted" }, "기다리는 Phantom 요청이 없습니다."), backButton());
+    body.replaceChildren(h("p", { class: "muted" }, t("phx.ret.noPending")), backButton());
   } else {
-    const what = pending.purpose.kind === "connect" ? "Phantom 연결" : pending.purpose.kind === "phoenix-delegate" ? "Phoenix 위임 설정·해지 서명" : pending.purpose.kind === "phoenix-order" ? "Phoenix 주문 수수료 서명" : "Phantom 연결 해제";
+    const what = pending.purpose.kind === "connect" ? t("phx.ret.whatConnect") : pending.purpose.kind === "phoenix-delegate" ? t("phx.ret.whatDelegate") : pending.purpose.kind === "phoenix-order" ? t("phx.ret.whatOrder") : t("phx.ret.whatDisconnect");
     const where = !direct
-      ? "Phantom이 Safari나 Chrome 탭으로 돌아가면, 그 탭이 서버에 맡긴 암호화된 응답을 받아 이 금고가 직접 엽니다."
+      ? t("phx.ret.whereRelay")
       : opts.inBrowserTab
-        ? `Phantom이 이 브라우저 탭으로 돌려보낸 응답입니다. ${opts.shared === true ? "금고 앱에도 넘겼으니 홈 화면의 금고 앱으로 돌아가 마무리하세요. " : opts.shared === false ? "금고 앱으로 넘기지 못했습니다. " : ""}이 탭에서 바로 마무리해도 됩니다. 먼저 마무리한 쪽만 보내고, 같은 요청을 두 번 보내지 않습니다.`
-        : "Phantom이 이 앱으로 돌려보낸 응답입니다.";
+        ? t("phx.ret.whereTab", { shared: opts.shared === true ? t("phx.ret.sharedYes") : opts.shared === false ? t("phx.ret.sharedNo") : "" })
+        : t("phx.ret.whereApp");
     // 주문이면 지문을 대기 전에 무엇을 보내는지 보여 준다(#123 리뷰: 이 화면의 지문이 주문의 유일한 금고 인증이다).
     // 값은 기다리는 요청에 저장한 승인 요청(params)에서 금고가 직접 만든다(서버 문자열을 쓰지 않는다)
     const orderSummary = isOrder && pending.purpose.kind === "phoenix-order"
       ? orderLines(reviewOrder(pending.purpose.approval, await loadPhoenixDelegateKey().catch(() => null), table, await loadPhoenixLedger().catch(() => []), now()))
       : [];
     body.replaceChildren(
-      h("p", {}, `${what} 응답을 마무리합니다.`),
+      h("p", {}, t("phx.ret.finishing", { what })),
       ...orderSummary,
       h("p", { class: "muted small", id: "phantom-return-where" }, where),
-      h("p", { class: "muted small" }, "금고가 만든 트랜잭션과 바이트까지 같은지(명령·계정·수수료 지불자), 지갑 서명이 맞는지 확인한 뒤에만 보냅니다."),
-      h("p", { class: "muted small" }, "받은 응답이 이 요청과 맞지 않으면 그 응답만 버리고 요청은 남겨 둡니다(진짜 응답을 계속 받을 수 있습니다)."),
+      h("p", { class: "muted small" }, t("phx.ret.checks")),
+      h("p", { class: "muted small" }, t("phx.ret.mismatchKept")),
       wait,
       finishButton,
       ...(isOrder
-        ? [h("p", { class: "muted small", id: "phantom-order-expiry" }, `주문 요청은 ${new Date(pending.expires_at).toLocaleTimeString()}까지 기다립니다. 그때까지 마무리하지 않거나 이 요청을 버리면 예약했던 하루 사용량을 돌려줍니다.`)]
+        ? [h("p", { class: "muted small", id: "phantom-order-expiry" }, t("phx.ret.orderExpiry", { time: fmtTime(pending.expires_at) }))]
         : []),
       discardButton,
     );
   }
-  mount(root, h("header", { class: "top" }, h("h1", {}, "Phantom 응답")), h("section", { class: "card" }, body), out);
+  mount(root, h("header", { class: "top" }, h("h1", {}, t("phx.ret.title"))), h("section", { class: "card" }, body), out);
   if (!pending) return;
   // 바로 돌아온 응답이 있으면 곧바로 마무리를 안내하고, 아니면 자동 확인을 시작한다(앞서 받아 둔 쓸 만한 후보가 있으면 첫 확인에서 "도착")
   if (incoming) showArrived();

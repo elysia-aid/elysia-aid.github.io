@@ -41,6 +41,7 @@ import {
   type ConnectedAiClient, } from "@elysia-aid/shared";
 import { b64u, randomBytes } from "./b64.js";
 import type { DeviceLink } from "./store.js";
+import { fmtDateTime, t } from "./i18n/index.js";
 
 /** 가상거래소 테스트 키 등록 선택값 */
 export interface MockAccountOptions {
@@ -107,7 +108,7 @@ function serverError(out: unknown, fallback: string): Error | null {
 /** 키 추가(add_key)를 했는데 이 사용자의 가상 계정이 아직 없음(서버 409 + MOCK_NO_ACCOUNT) */
 export class NoMockAccountError extends Error {
   constructor() {
-    super("가상 계정이 아직 없습니다.");
+    super(t("home.api.noMockAccount"));
     this.name = "NoMockAccountError";
   }
 }
@@ -115,7 +116,7 @@ export class NoMockAccountError extends Error {
 export class UnpairedError extends Error {
   /** replaced: 같은 계정이 다른 곳에서 로그인해 이 기기가 끊김 */
   constructor(
-    message = "이 기기는 서버에 연결되어 있지 않습니다.",
+    message = t("home.api.unpaired"),
     readonly replaced = false,
   ) {
     super(message);
@@ -128,14 +129,12 @@ export class UnpairedError extends Error {
  */
 export function unpairedFrom(body: unknown): UnpairedError {
   const r = DeviceReplacedError.safeParse(body);
-  if (!r.success) return new UnpairedError("서버 연결이 해제되었습니다(다른 기기가 연결됐거나 토큰이 폐기됨). 다시 연결하세요.");
-  const when = new Date(r.data.replaced_at).toLocaleString();
-  const where = r.data.new_device ? `다른 곳(${r.data.new_device.name ?? "이름 없는 기기"})` : "다른 곳";
+  if (!r.success) return new UnpairedError(t("home.api.unpairedRevoked"));
+  const when = fmtDateTime(r.data.replaced_at);
+  // 기기 이름은 서버가 준 값(그대로 넣는다)
+  const where = r.data.new_device ? t("home.api.elsewhereNamed", { name: r.data.new_device.name ?? t("home.link.unnamedDevice") }) : t("home.api.elsewhere");
   // 무엇을 누르면 되는지는 끊김 카드(ui/guide.ts replacedCard)가 이어서 안내한다
-  return new UnpairedError(
-    `${when}에 ${where}에서 같은 계정으로 로그인했습니다. 한 계정에는 금고 앱 하나만 연결되므로 이 폰의 연결이 끊겼고, 지금은 알림과 승인 요청을 받지 못합니다.`,
-    true,
-  );
+  return new UnpairedError(t("home.api.replaced", { when, where }), true);
 }
 
 export class HttpVaultApi implements VaultApi {
@@ -147,19 +146,19 @@ export class HttpVaultApi implements VaultApi {
   ) {}
 
   private async call(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown, accept: number[] = []): Promise<unknown> {
-    const t = this.token();
-    if (!t) throw new UnpairedError();
+    const token = this.token();
+    if (!token) throw new UnpairedError();
     const res = await fetch(this.origin + path, {
       method,
-      headers: { Authorization: `Bearer ${t}`, ...(body ? { "Content-Type": "application/json" } : {}) },
+      headers: { Authorization: `Bearer ${token}`, ...(body ? { "Content-Type": "application/json" } : {}) },
       body: body ? JSON.stringify(body) : undefined,
       credentials: "omit",
       cache: "no-store",
       redirect: "error",
     });
     if (res.status === 401) throw unpairedFrom(await res.json().catch(() => null));
-    if (res.status === 429) throw new Error("요청이 너무 잦습니다. 잠시 후 다시 시도하세요.");
-    if (!res.ok && !accept.includes(res.status)) throw new Error(`서버 오류 ${res.status}`);
+    if (res.status === 429) throw new Error(t("home.api.tooMany"));
+    if (!res.ok && !accept.includes(res.status)) throw new Error(t("home.api.serverError", { status: res.status }));
     return res.status === 204 ? null : res.json();
   }
 
@@ -215,7 +214,7 @@ export class HttpVaultApi implements VaultApi {
     if (out === null) return;
     const reason = typeof out === "object" && "error" in out ? (out as { error: unknown }).error : undefined;
     if (reason === MOCK_NO_ACCOUNT) throw new NoMockAccountError();
-    throw new Error("서버 오류 409");
+    throw new Error(t("home.api.serverError", { status: 409 }));
   }
   async removeMockKey(accessKey: string) {
     await this.call("POST", VAULT_API.mockKeyRemove, MockKeyRemoveBody.parse({ access_key: accessKey }));
@@ -238,14 +237,14 @@ export class HttpVaultApi implements VaultApi {
   async aiClientRevokeOptions(clientId: string) {
     // 404(이미 끊김)·400은 서버 문구를 그대로 보여 준다
     const out = await this.call("POST", VAULT_API.aiClientRevokeOptions, AiClientRevokeOptionsRequest.parse({ client_id: clientId }), [400, 404]);
-    const err = serverError(out, "연결 끊기를 시작하지 못했습니다.");
+    const err = serverError(out, t("home.api.revokeStartFailed"));
     if (err) throw err;
     return AiClientRevokeOptionsResponse.parse(out);
   }
   async aiClientRevokeVerify(body: AiClientRevokeVerifyRequest) {
     // 400(패스키 확인 실패·flow 만료), 403(다른 계정의 패스키)은 서버 문구를 그대로 보여 준다
     const out = await this.call("POST", VAULT_API.aiClientRevokeVerify, AiClientRevokeVerifyRequest.parse(body), [400, 403]);
-    const err = serverError(out, "연결을 끊지 못했습니다.");
+    const err = serverError(out, t("home.api.revokeFailed"));
     if (err) throw err;
     return AiClientRevokeVerifyResponse.parse(out);
   }
@@ -261,8 +260,8 @@ export async function pairDevice(origin: string, code: string, deviceName: strin
     cache: "no-store",
     redirect: "error",
   });
-  if (res.status === 429) throw new Error("시도가 너무 많습니다. 잠시 후 다시 해 주세요.");
-  if (!res.ok) throw new Error("연결 코드가 올바르지 않거나 만료되었습니다. 서버 계정 화면에서 새 코드를 만드세요.");
+  if (res.status === 429) throw new Error(t("home.api.pairTooMany"));
+  if (!res.ok) throw new Error(t("home.api.pairBad"));
   const r = PairResponse.parse(await res.json());
   return { serverOrigin: origin, token: r.device_token, userHint: r.user_hint, pairedAt: new Date().toISOString() };
 }
@@ -349,7 +348,7 @@ export class DemoVaultApi implements VaultApi {
       exchange: "upbit",
       kind: "withdraw",
       params: { ...i, transaction_type: "default" },
-      display: { fee: "(데모) 수수료 미계산", first_time_address: false },
+      display: { fee: t("home.api.demoFee"), first_time_address: false },
       intent_text: intent,
     });
     this.items.push(a);
@@ -377,7 +376,7 @@ export class DemoVaultApi implements VaultApi {
       ...b,
       kind: "withdraw",
       params: { ...i, withdrawOrderId: clientOrderId(b.approval_id) },
-      display: { fee: "(데모) 수수료 미계산", first_time_address: false },
+      display: { fee: t("home.api.demoFee"), first_time_address: false },
       intent_text: intent,
     });
     this.items.push(a);
@@ -410,7 +409,7 @@ export class DemoVaultApi implements VaultApi {
     const a = this.items.find((x) => x.approval_id === s.approval_id);
     let response: SubmitResponse;
     if (!a) {
-      response = { approval_id: s.approval_id, status: "rejected_by_server", detail: "없는 요청" };
+      response = { approval_id: s.approval_id, status: "rejected_by_server", detail: t("home.api.demoMissing") };
     } else {
       // 서버 재검증 흉내: 거래소별 재검증 함수를 그대로 쓴다(형식이 승인의 거래소와 다르면 거부)
       const r =
@@ -422,8 +421,8 @@ export class DemoVaultApi implements VaultApi {
             ? parseAndCompare(s.query, a, { now: Date.now() })
             : { ok: false as const, reason: "submission_format" };
       response = r.ok
-        ? { approval_id: s.approval_id, status: "sent", detail: "데모: 서버 재검증 통과. 거래소로 보내지 않았습니다." }
-        : { approval_id: s.approval_id, status: "rejected_by_server", detail: `서버 재검증 실패: ${r.reason}${"key" in r && r.key ? ` (${r.key})` : ""}` };
+        ? { approval_id: s.approval_id, status: "sent", detail: t("home.api.demoPassed") }
+        : { approval_id: s.approval_id, status: "rejected_by_server", detail: t("home.api.demoFailed", { reason: `${r.reason}${"key" in r && r.key ? ` (${r.key})` : ""}` }) };
       this.items = this.items.filter((x) => x.approval_id !== s.approval_id);
       this.save();
     }
@@ -458,7 +457,7 @@ export class DemoVaultApi implements VaultApi {
     /* 데모: 서버 없음 */
   }
   async renameAccount(): Promise<AccountNameResponse> {
-    throw new Error("데모 모드에는 서버 계정이 없습니다.");
+    throw new Error(t("home.api.demoNoAccount"));
   }
   async onboardingStatus() {
     return null;
@@ -470,7 +469,7 @@ export class DemoVaultApi implements VaultApi {
     /* 데모: 서버 없음 */
   }
   async keyProbe(): Promise<KeyProbeResponse> {
-    throw new Error("데모 모드에는 거래소가 없어 키 권한을 확인할 수 없습니다.");
+    throw new Error(t("home.api.demoNoProbe"));
   }
   async limitRequests(): Promise<LimitRequest[]> {
     return [];
@@ -485,10 +484,10 @@ export class DemoVaultApi implements VaultApi {
     return [];
   }
   async aiClientRevokeOptions(): Promise<AiClientRevokeOptionsResponse> {
-    throw new Error("데모 모드에는 연결된 AI가 없습니다.");
+    throw new Error(t("home.api.demoNoAi"));
   }
   async aiClientRevokeVerify(): Promise<AiClientRevokeVerifyResponse> {
-    throw new Error("데모 모드에는 연결된 AI가 없습니다.");
+    throw new Error(t("home.api.demoNoAi"));
   }
 }
 

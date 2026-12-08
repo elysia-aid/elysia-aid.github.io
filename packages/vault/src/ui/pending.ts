@@ -1,6 +1,7 @@
 import type { ExchangeApprovalRequest, LimitRequest, PhoenixOrderApproval } from "@elysia-aid/shared";
 import { h, mount } from "../dom.js";
 import { approvalSummary } from "../upbit-format.js";
+import { fmtTime, t } from "../i18n/index.js";
 
 /**
  * 알림을 누르면 여는 경로 #/pending(#123). 푸시는 페이로드가 없으므로(무엇이 왔는지 모른다) 금고가 서버의 대기 목록을 받아 갈 곳을 정한다.
@@ -43,13 +44,13 @@ export async function collectPending(src: PendingSources): Promise<{ items: Pend
   if (p.status === "fulfilled") {
     for (const x of p.value) {
       if (!APPROVAL_ID.test(x.approval_id)) continue;
-      items.push({ kind: "phoenix", route: `#/phoenix/${x.approval_id}`, label: `Phoenix ${x.params.market}-PERP ${x.params.side === "buy" ? "매수" : "매도"} ${x.params.size} (메인넷)`, expires_at: x.expires_at });
+      items.push({ kind: "phoenix", route: `#/phoenix/${x.approval_id}`, label: t("home.pending.phoenixLabel", { market: x.params.market, side: x.params.side === "buy" ? t("home.pending.buy") : t("home.pending.sell"), size: x.params.size }), expires_at: x.expires_at });
     }
   }
   if (l.status === "fulfilled") {
     for (const x of l.value) {
       if (!LIMIT_ID.test(x.id)) continue;
-      items.push({ kind: "limits", route: `#/limits/${x.id}`, label: "AI가 금고 한도를 보려고 합니다", expires_at: x.expires_at });
+      items.push({ kind: "limits", route: `#/limits/${x.id}`, label: t("home.pending.limitsLabel"), expires_at: x.expires_at });
     }
   }
   return { items, failed: a.status === "rejected" && l.status === "rejected" && p.status === "rejected" };
@@ -66,12 +67,12 @@ export function pendingTarget(items: readonly PendingItem[]): string | null {
 export function renderPendingList(root: HTMLElement, items: readonly PendingItem[], go: (r: string) => void): void {
   mount(
     root,
-    h("header", { class: "top" }, h("h1", {}, "기다리는 승인"), h("button", { class: "link", onclick: () => go("#/") }, "홈")),
+    h("header", { class: "top" }, h("h1", {}, t("home.pending.title")), h("button", { class: "link", onclick: () => go("#/") }, t("common.home"))),
     h("section", { class: "card", id: "pending-list" },
-      h("p", { class: "muted small" }, `승인을 기다리는 요청이 ${items.length}건 있습니다. 확인할 요청을 고르세요.`),
+      h("p", { class: "muted small" }, t("home.pending.count", { n: items.length })),
       ...items.map((it) =>
         h("button", { class: "list-item", "data-route": it.route, onclick: () => go(it.route) },
           h("div", {}, it.label),
-          h("div", { class: "muted small" }, `${new Date(it.expires_at).toLocaleTimeString()}까지`)))),
+          h("div", { class: "muted small" }, t("home.pending.until", { time: fmtTime(it.expires_at) }))))),
   );
 }

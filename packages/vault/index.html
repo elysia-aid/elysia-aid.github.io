@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -8,25 +8,25 @@
 <meta name="theme-color" content="#0c0c0e" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="AID 금고">
+<meta name="apple-mobile-web-app-title" content="AID Vault">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icons/icon-192.png">
 <link rel="apple-touch-icon" href="/icons/icon-180.png">
-<title>AID 금고</title>
+<title>AID Vault</title>
 </head>
 <body>
-<header class="space" aria-label="지금 있는 곳: 내 폰 금고">
-<div class="brand">Elysia AID</div>
+<header class="space" aria-label="You are in: my phone vault" data-i18n-aria="app.spaceAria">
+<div class="brand" data-i18n="app.brand">Elysia AID</div>
 <div class="space-strip">
 <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
-<span class="space-name">내 폰 금고</span>
-<span class="space-note">거래·출금 키는 이 폰에만 있습니다</span>
+<span class="space-name" data-i18n="app.spaceName">My phone vault</span>
+<span class="space-note" data-i18n="app.spaceNote">Trading and withdrawal keys stay on this phone</span>
 </div>
 </header>
 <main id="app"></main>
 <footer class="trust">
 <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-<span>AI는 내 키를 갖지 않습니다</span>
+<span data-i18n="app.trust">The AI never holds your keys</span>
 </footer>
 <script type="module" src="/src/main.ts"></script>
 </body>

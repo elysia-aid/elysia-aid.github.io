@@ -1,4 +1,5 @@
 import { ServerInfo, ServerModeInfo, VAULT_API, venueDisplayName, type ExchangeKind, type ExchangeVenue } from "@elysia-aid/shared";
+import { localExchangeName } from "./i18n/exchange-name.js";
 import { SERVER_MODE } from "./api.js";
 
 /**
@@ -102,8 +103,9 @@ export function venueName(venue: ExchangeVenue): string {
 
 /** venueName의 판단(테스트용으로 분리). serverMode=false는 데모, serverExchange=null은 서버 정보를 못 받은 경우 */
 export function venueNameFor(venue: ExchangeVenue, serverMode: boolean, serverExchange: ExchangeKind | null): string {
-  if (!serverMode) return venueDisplayName(venue, venue === "upbit" ? "mock-upbit" : "mexc");
-  return venueDisplayName(venue, serverExchange ?? undefined);
+  // 어떤 이름인지는 shared가 정하고, 글자만 화면 언어로 바꾼다(#134)
+  if (!serverMode) return localExchangeName(venueDisplayName(venue, venue === "upbit" ? "mock-upbit" : "mexc"));
+  return localExchangeName(venueDisplayName(venue, serverExchange ?? undefined));
 }
 
 /** 거래소를 고르지 않고 들어온 등록(이전 링크 #/onboarding, 재등록): 업비트를 쓸 수 있으면 업비트 */

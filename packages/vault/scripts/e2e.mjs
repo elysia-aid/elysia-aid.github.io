@@ -16,6 +16,8 @@ const server = await preview({ root, preview: { host: "localhost", port: 8788, s
 const browser = await chromium.launch();
 try {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  // 이 스모크 테스트는 한국어 문구로 화면을 찾는다(#134: 금고 기본 언어는 영어이므로 한국어를 고른 기기로 연다)
+  await ctx.addInitScript(() => localStorage.setItem("aid.lang", "ko"));
   const page = await ctx.newPage();
   const errors = [];
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
@@ -154,6 +156,7 @@ try {
 
   // ── 가상 업비트: 새 저장소(새 컨텍스트)에서 처음부터 ──────────────────
   const uctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  await uctx.addInitScript(() => localStorage.setItem("aid.lang", "ko"));
   const up = await uctx.newPage();
   const uerr = [];
   up.on("console", (m) => m.type() === "error" && uerr.push(m.text()));

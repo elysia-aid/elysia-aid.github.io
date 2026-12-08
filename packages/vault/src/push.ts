@@ -5,6 +5,7 @@
 import type { PushSubscriptionBody } from "@elysia-aid/shared";
 import type { VaultApi } from "./api.js";
 import { unb64u } from "./b64.js";
+import { t } from "./i18n/index.js";
 
 export async function registerServiceWorker(): Promise<ServiceWorkerRegistration | null> {
   if (!("serviceWorker" in navigator)) return null;
@@ -75,24 +76,46 @@ export async function resyncPush(api: VaultApi): Promise<boolean> {
   }
 }
 
-export async function pushSubscriptionState(): Promise<"있음" | "없음" | "지원 안 함"> {
-  if (!pushSupported()) return "지원 안 함";
+export type PushSubscriptionCode = "yes" | "no" | "unsupported";
+
+/** 이 기기의 푸시 구독 상태(코드). 화면 판단은 이 값으로 한다 */
+export async function pushSubscriptionCode(): Promise<PushSubscriptionCode> {
+  if (!pushSupported()) return "unsupported";
   const reg = await navigator.serviceWorker.getRegistration();
-  return (await reg?.pushManager.getSubscription()) ? "있음" : "없음";
+  return (await reg?.pushManager.getSubscription()) ? "yes" : "no";
 }
 
-export const pushSetupText: Record<PushSetup, string> = {
-  subscribed: "알림을 켰습니다. 새 승인 요청이 오면 이 기기에 알림이 옵니다.",
-  denied: "알림 권한이 거부되었습니다. 브라우저(앱) 설정에서 알림을 허용한 뒤 다시 누르세요.",
-  unsupported: "이 브라우저는 웹 푸시를 지원하지 않습니다. 금고 앱을 직접 열어 확인하세요.",
-  demo: "데모 모드: 서버가 없어 푸시를 구독하지 않습니다. 테스트 알림으로 확인하세요.",
+/** 표시용 글자(지금 언어). 판단에는 pushSubscriptionCode()를 쓴다 */
+export function pushSubscriptionLabel(code: PushSubscriptionCode): string {
+  return code === "yes" ? t("home.push.subYes") : code === "no" ? t("home.push.subNo") : t("home.push.subUnsupported");
+}
+
+/** 표시용 글자(지금 언어: 한국어면 "있음"/"없음"/"지원 안 함"). 예전 호출자 호환용 */
+export async function pushSubscriptionState(): Promise<string> {
+  return pushSubscriptionLabel(await pushSubscriptionCode());
+}
+
+/** 알림 켜기 결과 문구. 화면을 그릴 때 지금 언어로 읽는다(키마다 getter) */
+export const pushSetupText: Readonly<Record<PushSetup, string>> = {
+  get subscribed() {
+    return t("home.push.subscribed");
+  },
+  get denied() {
+    return t("home.push.denied");
+  },
+  get unsupported() {
+    return t("home.push.unsupported");
+  },
+  get demo() {
+    return t("home.push.demo");
+  },
 };
 
 /** 데모: 서버 푸시 대신 service worker로 같은 알림을 띄운다. */
 export async function showTestNotification(): Promise<void> {
   const reg = await navigator.serviceWorker.ready;
-  await reg.showNotification("AID 금고", {
-    body: "새 승인 요청이 있습니다. 열어서 내용을 확인하세요. (테스트)",
+  await reg.showNotification(t("home.title"), {
+    body: t("home.push.testBody"),
     tag: "aid-approval",
     icon: "/icons/icon-192.png",
   });

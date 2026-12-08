@@ -5,7 +5,6 @@ import {
   checkApproval,
   DEFAULT_RECV_WINDOW,
   exchangeParams,
-  POLICY_FAILURE_TEXT,
   SignedSubmission,
   UpbitApprovalRequest,
   upbitBody,
@@ -16,6 +15,7 @@ import {
 } from "@elysia-aid/shared";
 import type { Opened, OpenedKey } from "./session.js";
 import { batchApprovalAllowed, selectKey } from "./key-select.js";
+import { t, type MsgKey } from "./i18n/index.js";
 
 /**
  * 승인 요청 → 서명 (design-v1 "서명 (금고)", CLAUDE.md 규칙 3).
@@ -74,20 +74,43 @@ export async function signApproval(
   throw new Error("unreachable: exchange checked above");
 }
 
-const KIND_TEXT = { spot_order: "주문(거래 키)", withdraw: "출금(출금 키)" } as const;
+const KIND_TEXT: Record<ExchangeApprovalRequest["kind"], MsgKey> = { spot_order: "apv.key.kindOrder", withdraw: "apv.key.kindWithdraw" };
+
+/** 거절 사유에 붙는 요청 종류 이름(화면 언어로). 모르는 종류는 코드 그대로 */
+function kindText(kind: ExchangeApprovalRequest["kind"]): string {
+  const k = KIND_TEXT[kind] as MsgKey | undefined;
+  return k ? t(k) : kind;
+}
 
 function checkKey(kind: ExchangeApprovalRequest["kind"], opened: Opened, auth: "passkey" | "session"): SignFailure["reasons"][number] | null {
   const keys: readonly OpenedKey[] = opened.keys;
   const key = selectKey(kind, keys);
-  if (!key) return { code: "no_key_for_kind", detail: `${KIND_TEXT[kind] ?? kind}: 해당 용도의 키도 합친 키도 없습니다` };
+  if (!key) return { code: "no_key_for_kind", detail: t("apv.key.noKey", { kind: kindText(kind) }) };
   if (auth === "session" && !batchApprovalAllowed(key)) {
-    return { code: "session_not_allowed", detail: `${KIND_TEXT[kind] ?? kind}: 출금 권한이 있거나 확인되지 않은 키(D38)` };
+    return { code: "session_not_allowed", detail: t("apv.key.sessionDetail", { kind: kindText(kind) }) };
   }
   return null;
 }
 
-export const POLICY_TEXT: Record<string, string> = {
-  ...POLICY_FAILURE_TEXT,
-  no_key_for_kind: "이 요청에 쓸 키가 금고에 없어 서명하지 않았습니다(주문은 거래 키, 출금은 출금 키, 없으면 합친 키)",
-  session_not_allowed: "출금 권한이 있거나 확인되지 않은 키라 승인 세션으로는 서명하지 않습니다. 생체 인증으로 승인하세요",
-};
+/**
+ * 거절 사유 코드 → 사전 키. 금고 화면은 고른 언어로 보여 준다.
+ * 한국어 문구는 shared POLICY_FAILURE_TEXT(서버가 AI에 주는 안내)와 같다(test/i18n-approvals.test.ts가 확인).
+ */
+const POLICY_KEYS = {
+  expired: "apv.policy.expired",
+  address_not_in_book: "apv.policy.address_not_in_book",
+  no_limit_for_asset: "apv.policy.no_limit_for_asset",
+  over_limit: "apv.policy.over_limit",
+  over_daily_limit: "apv.policy.over_daily_limit",
+  symbol_not_allowed: "apv.policy.symbol_not_allowed",
+  wallet_not_unique: "apv.policy.wallet_not_unique",
+  exchange_mismatch: "apv.policy.exchange_mismatch",
+  no_key_for_kind: "apv.policy.no_key_for_kind",
+  session_not_allowed: "apv.policy.session_not_allowed",
+} as const satisfies Record<PolicyFailure | KeyFailure, MsgKey>;
+
+/** 거절 사유의 사람 말. 읽을 때마다 지금 언어로 만든다(이름과 모양은 예전 그대로: POLICY_TEXT[code]) */
+export const POLICY_TEXT: Record<string, string> = Object.defineProperties(
+  {},
+  Object.fromEntries(Object.entries(POLICY_KEYS).map(([code, key]) => [code, { get: () => t(key), enumerable: true }])),
+);

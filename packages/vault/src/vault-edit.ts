@@ -16,10 +16,11 @@ import {
   type VaultPayload,
   type VaultRecord,
 } from "./envelope.js";
-import { checkPrimaryKey, NO_EXCHANGE_KEY } from "./session.js";
+import { checkPrimaryKey, noExchangeKeyText } from "./session.js";
 import { unb64u } from "./b64.js";
 import { loadRecord, saveRecord, saveRecordAndDeleteExtraKey, saveRecordAndExtraKey, saveRecordAndKey, saveRecordReplaceExtraKey } from "./store.js";
 import { newSigningKey } from "./signing-key.js";
+import { t } from "./i18n/index.js";
 
 /**
  * 금고 수정(A-4). 승인과 같은 원칙: 생체 인증(PRF)으로 열고 → 바꾸고 → 같은 패스키·salt로 다시 봉인한다.
@@ -30,7 +31,7 @@ async function openV2(record: VaultRecord, prf: BufferSource, dbName?: string): 
   await checkPrimaryKey(record, prf, dbName);
   const current = (await loadRecord(dbName)) ?? record;
   const payload = await openVault(current, prf);
-  if ("secret_key" in payload) throw new Error("금고 이전에 실패했습니다. 다시 시도해 주세요.");
+  if ("secret_key" in payload) throw new Error(t("set.err.migrateFailed"));
   return { record: current, payload };
 }
 
@@ -41,7 +42,7 @@ function resealInput(r: VaultRecord, meta: VaultRecord["meta"]) {
 /** 키를 다루는 수정은 거래소 키가 있는 금고에서만 한다(#128). 없으면 먼저 addExchangeKey */
 async function openKeyed(record: VaultRecord, prf: BufferSource, dbName?: string): Promise<{ record: VaultRecord; payload: KeyedVaultPayload }> {
   const { record: r, payload } = await openV2(record, prf, dbName);
-  if (!hasExchangeKey(payload)) throw new Error(NO_EXCHANGE_KEY);
+  if (!hasExchangeKey(payload)) throw new Error(noExchangeKeyText());
   return { record: r, payload };
 }
 
@@ -52,7 +53,7 @@ async function openKeyed(record: VaultRecord, prf: BufferSource, dbName?: string
  * 업비트 금고는 대상이 아니다: 실제 업비트 어댑터가 없어 그 금고의 키는 어느 것이든 가상 업비트에서만 쓰인다(데모의 키 추가가 그대로 동작해야 한다).
  */
 function assertNoRealKeyInVirtual(payload: VaultPayload, accessKey: string): void {
-  if (payload.exchange === "mexc" && hasVirtualKeys(payload) && !accessKey.trim().startsWith("mock-")) throw new Error("예전 가상거래소 금고에는 실제 거래소 키를 넣지 않습니다. 금고를 새로 만드세요(재등록).");
+  if (payload.exchange === "mexc" && hasVirtualKeys(payload) && !accessKey.trim().startsWith("mock-")) throw new Error(t("set.err.noRealKeyInVirtual"));
 }
 
 /**
@@ -81,11 +82,11 @@ export async function readAddressBookForEdit(record: VaultRecord, prf: BufferSou
  */
 export async function updateAddressBook(record: VaultRecord, prf: BufferSource, entries: AddressBookEntry[], dbName?: string): Promise<VaultRecord> {
   const parsed = entries.map((e) => AddressBookEntry.parse(e));
-  if (parsed.some((e) => e.exchange !== undefined && e.exchange !== "mexc")) throw new Error("이 금고에는 MEXC형 출금 지갑만 넣을 수 있습니다.");
-  if (parsed.some((e) => e.secondary_address !== undefined)) throw new Error("메모·태그가 있는 지갑은 MEXC 출금에 쓸 수 없습니다.");
-  if (new Set(parsed.map((e) => e.label)).size !== parsed.length) throw new Error("같은 라벨이 둘 있습니다.");
+  if (parsed.some((e) => e.exchange !== undefined && e.exchange !== "mexc")) throw new Error(t("set.err.mexcWalletOnly"));
+  if (parsed.some((e) => e.secondary_address !== undefined)) throw new Error(t("set.err.memoWallet"));
+  if (new Set(parsed.map((e) => e.label)).size !== parsed.length) throw new Error(t("set.err.dupLabel"));
   const { record: r, payload } = await openV2(record, prf, dbName);
-  if (hasVirtualKeys(payload)) throw new Error("예전 가상거래소 금고의 주소록은 바꾸지 않습니다. 실제 거래소를 쓰려면 금고를 새로 만드세요(재등록).");
+  if (hasVirtualKeys(payload)) throw new Error(t("set.err.virtualAddressBook"));
   const next = await sealVault({ ...payload, address_book: parsed }, prf, resealInput(r, r.meta));
   await saveRecord(next, dbName);
   return next;
@@ -101,11 +102,11 @@ export async function updateAddressBook(record: VaultRecord, prf: BufferSource, 
  */
 export async function addExchangeKey(record: VaultRecord, prf: BufferSource, key: { accessKey: string; secret: string; hint: string }, policy: VaultPolicy, dbName?: string, now = new Date()): Promise<VaultRecord> {
   const accessKey = key.accessKey.trim();
-  if (!accessKey || !key.secret.trim()) throw new Error("Access Key와 Secret Key를 모두 입력하세요.");
-  if (accessKey.startsWith("mock-")) throw new Error("연습용 키는 넣을 수 없습니다.");
+  if (!accessKey || !key.secret.trim()) throw new Error(t("set.err.bothKeys"));
+  if (accessKey.startsWith("mock-")) throw new Error(t("set.err.mockKey"));
   const checked = VaultPolicy.parse(policy);
   const { record: r, payload } = await openV2(record, prf, dbName);
-  if (hasExchangeKey(payload)) throw new Error("이 금고에는 이미 거래소 키가 있습니다. 키 관리에서 교체하거나 추가하세요.");
+  if (hasExchangeKey(payload)) throw new Error(t("set.err.hasExchangeKey"));
   const sk = await newSigningKey(key.secret.trim(), now, "mexc");
   const meta = { ...r.meta, exchange: "mexc" as const, access_key_hint: key.hint };
   const next = await sealVault({ ...payload, policy: checked, exchange: "mexc", access_key: accessKey, signing_key_id: sk.id }, prf, resealInput(r, meta));
@@ -178,10 +179,10 @@ export async function addVaultKey(record: VaultRecord, prf: BufferSource, key: N
 }
 
 function assertCanAdd(keys: VaultKey[], key: { purpose: KeyPurpose; accessKey: string }): void {
-  if (keys.some((k) => k.purpose === key.purpose)) throw new Error("같은 용도의 키가 이미 있습니다. 바꾸려면 그 키의 \"교체\"를 써 주세요.");
-  if (keys.some((k) => k.access_key === key.accessKey)) throw new Error("이미 등록된 키입니다.");
+  if (keys.some((k) => k.purpose === key.purpose)) throw new Error(t("set.err.samePurposeReplace"));
+  if (keys.some((k) => k.access_key === key.accessKey)) throw new Error(t("set.err.alreadyAdded"));
   // 용도가 3가지라 위 검사에 먼저 걸리지만, 용도가 늘어날 때를 위한 방어 코드
-  if (keys.length >= MAX_VAULT_KEYS) throw new Error(`키는 ${MAX_VAULT_KEYS}개까지 둘 수 있습니다.`);
+  if (keys.length >= MAX_VAULT_KEYS) throw new Error(t("set.err.maxKeys", { max: MAX_VAULT_KEYS }));
 }
 
 /**
@@ -277,8 +278,8 @@ export async function replaceVaultKey(
   assertNoRealKeyInVirtual(payload, key.accessKey);
   const keys = vaultKeys(payload, r.meta);
   const old = keys.find((k) => k.signing_key_id === signingKeyId);
-  if (!old) throw new Error("이 금고에 없는 키입니다.");
-  if (keys.some((k) => k.access_key === key.accessKey)) throw new Error("이미 등록된 키입니다. 거래소에서 새로 만든 키를 넣어 주세요.");
+  if (!old) throw new Error(t("set.err.noSuchKey"));
+  if (keys.some((k) => k.access_key === key.accessKey)) throw new Error(t("set.err.alreadyAddedNew"));
   const sk = await newSigningKey(key.secret, now, payload.exchange);
   const probed = await probeNewKey(payload.exchange, sk.key, key.accessKey, send, now);
   const entry: VaultKey = { purpose: old.purpose, access_key: key.accessKey, signing_key_id: sk.id, hint: key.hint, ...(probed.check ? { check: probed.check } : {}) };
@@ -359,8 +360,8 @@ export async function setVaultKeyPurpose(
   const { record: r, payload } = await openKeyed(record, prf, dbName);
   const keys = vaultKeys(payload, r.meta);
   const target = keys.find((k) => k.signing_key_id === signingKeyId);
-  if (!target) throw new Error("이 금고에 없는 키입니다.");
-  if (keys.some((k) => k.purpose === purpose && k.signing_key_id !== signingKeyId)) throw new Error("같은 용도의 키가 이미 있습니다.");
+  if (!target) throw new Error(t("set.err.noSuchKey"));
+  if (keys.some((k) => k.purpose === purpose && k.signing_key_id !== signingKeyId)) throw new Error(t("set.err.samePurpose"));
   const fit = checkFit({ ...target, purpose });
   const next = keys.map((k) => (k.signing_key_id === signingKeyId ? { ...k, purpose } : k));
   const sealed = await sealVault({ ...payload, keys: next }, prf, resealInput(r, r.meta));
@@ -375,9 +376,9 @@ export async function setVaultKeyPurpose(
  */
 export async function removeVaultKey(record: VaultRecord, prf: BufferSource, signingKeyId: string, dbName?: string): Promise<VaultRecord> {
   const { record: r, payload } = await openKeyed(record, prf, dbName);
-  if (signingKeyId === payload.signing_key_id) throw new Error("주 키는 지울 수 없습니다. 키 교체를 써 주세요.");
+  if (signingKeyId === payload.signing_key_id) throw new Error(t("set.err.primaryNoDelete"));
   const keys = vaultKeys(payload, r.meta);
-  if (!keys.some((k) => k.signing_key_id === signingKeyId)) throw new Error("이 금고에 없는 키입니다.");
+  if (!keys.some((k) => k.signing_key_id === signingKeyId)) throw new Error(t("set.err.noSuchKey"));
   const next = await sealVault({ ...payload, keys: keys.filter((k) => k.signing_key_id !== signingKeyId) }, prf, resealInput(r, r.meta));
   await saveRecordAndDeleteExtraKey(next, signingKeyId, dbName);
   return next;

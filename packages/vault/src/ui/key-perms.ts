@@ -8,10 +8,11 @@ import { addKeyChecked, listVaultKeys, probeVaultKeys, purposeCheckPermissions, 
 import { lockSession } from "../approval-session.js";
 import { isMockExchange } from "../server-env.js";
 import { hint, newMockKey } from "../format.js";
-import { COMBINED_KEY_NOTICE, nextStageHint, revokeSteps, STAGE_TITLE, TRADE_KEY_AS_COMBINED } from "../key-guide.js";
+import { combinedKeyNotice, lazyText, nextStageHint, revokeSteps, STAGE_TITLE, tradeKeyAsCombined } from "../key-guide.js";
 import { mockPermissionPicker } from "./mock-perms.js";
 import type { SendProbe } from "../key-probe.js";
 import type { VaultExchange } from "../signing-key.js";
+import { fmtDateTime, t } from "../i18n/index.js";
 
 /**
  * 키 관리 화면(#44 키 권한 확인 + #45 키 추가·교체·삭제, 설계 v2 D31·D33·D38·D39).
@@ -22,20 +23,24 @@ import type { VaultExchange } from "../signing-key.js";
  * 키 값(시크릿)은 이 폰 밖으로 보내지 않는다. 가상거래소의 연습용 키만 가상 계정 등록에 쓴다(mock- 키).
  */
 
-export const PURPOSE_LABEL: Record<KeyPurpose, string> = { trade: "거래 키", withdraw: "출금 키", combined: "합친 키(거래+출금)" };
-const STATE_LABEL: Record<PermissionState, string> = { yes: "있음", no: "없음", unknown: "확인 안 됨(있는 것으로 봄)" };
+/** 용도 표시 이름. 읽을 때 지금 언어(#134) */
+export const PURPOSE_LABEL: Readonly<Record<KeyPurpose, string>> = lazyText({ trade: "onb.keys.purpose.trade", withdraw: "onb.keys.purpose.withdraw", combined: "onb.keys.purpose.combined" });
+const STATE_LABEL: Readonly<Record<PermissionState, string>> = lazyText({ yes: "onb.keys.state.yes", no: "onb.keys.state.no", unknown: "onb.keys.state.unknown" });
 
-/** 권한 판정 한 건의 안내(할 수 있는 일 / 없는 일 / 참고). 서버를 거친 결과라는 점을 함께 적는다 */
+/**
+ * 권한 판정 한 건의 안내(할 수 있는 일 / 없는 일 / 참고). 서버를 거친 결과라는 점을 함께 적는다.
+ * 할 수 있는 일·없는 일·참고 문장(describeKeyUsage)은 shared 패키지의 한국어 문구를 그대로 쓴다(#134 범위 밖).
+ */
 export function permissionSummary(p: KeyPermissions, checkedAt: string | null, viaServer: boolean): HTMLElement {
   const d = describeKeyUsage(keyUsage(p));
   return h("div", { class: "key-perms" },
-    h("p", { class: "small" }, `조회 ${STATE_LABEL[p.read]} · 거래 ${STATE_LABEL[p.trade]} · 출금 ${STATE_LABEL[p.withdraw]}`),
-    d.can.length ? h("p", { class: "small" }, h("strong", {}, "할 수 있는 일: "), d.can.join(", ")) : "",
-    d.cannot.length ? h("p", { class: "small" }, h("strong", {}, "할 수 없는 일: "), d.cannot.join(", ")) : "",
+    h("p", { class: "small" }, t("onb.keys.permLine", { read: STATE_LABEL[p.read], trade: STATE_LABEL[p.trade], withdraw: STATE_LABEL[p.withdraw] })),
+    d.can.length ? h("p", { class: "small" }, h("strong", {}, t("onb.keys.can")), d.can.join(", ")) : "",
+    d.cannot.length ? h("p", { class: "small" }, h("strong", {}, t("onb.keys.cannot")), d.cannot.join(", ")) : "",
     ...d.notes.map((n) => h("p", { class: "muted small" }, n)),
     viaServer
-      ? h("p", { class: "muted small" }, `서버를 거쳐 확인한 결과입니다${checkedAt ? `(${new Date(checkedAt).toLocaleString()})` : ""}. 화면 안내용이며, 자동 주문(위임)·PC 서명기 허용은 이 결과만으로 정하지 않습니다.`)
-      : h("p", { class: "muted small" }, "아직 권한을 확인하지 않은 키입니다. 모든 권한이 있는 것으로 봅니다."),
+      ? h("p", { class: "muted small" }, t("onb.keys.viaServer", { at: checkedAt ? `(${fmtDateTime(checkedAt)})` : "" }))
+      : h("p", { class: "muted small" }, t("onb.keys.unchecked")),
   );
 }
 
@@ -68,55 +73,56 @@ export function keyItemView(k: VaultKey, primary: boolean, env: KeyEnv, actions?
   const fit = purposeFit(k.purpose, purposeCheckPermissions(k));
   const out = h("p", { class: "small", role: "status" });
 
-  const select = h("select", { "aria-label": "키 용도" }, ...KeyPurpose.options.map((p) => h("option", { value: p, selected: p === k.purpose }, PURPOSE_LABEL[p])));
-  const purposeBtn = h("button", { class: "secondary" }, "용도 바꾸기 (생체 인증)");
+  const select = h("select", { "aria-label": t("onb.keys.purposeAria") }, ...KeyPurpose.options.map((p) => h("option", { value: p, selected: p === k.purpose }, PURPOSE_LABEL[p])));
+  const purposeBtn = h("button", { class: "secondary" }, t("onb.keys.changePurpose"));
   purposeBtn.addEventListener("click", busy(purposeBtn, async () => actions?.purpose(k, select.value as KeyPurpose, out)));
 
   // 교체: 연습용 키는 새 테스트 키를 만들고, 실제 키는 거래소에서 새로 만든 키를 붙여 넣는다
   let replaceBox: HTMLElement;
   if (env.mock) {
-    const b = h("button", { class: "secondary" }, "새 테스트 키로 교체 (생체 인증)");
+    const b = h("button", { class: "secondary" }, t("onb.keys.replaceTest"));
     b.addEventListener("click", busy(b, async () => actions?.replace(k, null, out)));
     replaceBox = b;
   } else {
-    const ak = h("input", { "aria-label": "새 Access Key", autocomplete: "off", autocapitalize: "off", spellcheck: "false", maxlength: "128" });
-    const sk = h("input", { "aria-label": "새 Secret Key", type: "password", autocomplete: "off", autocapitalize: "off", spellcheck: "false", maxlength: "256" });
-    const b = h("button", { class: "secondary" }, "새 키로 교체 (생체 인증)");
+    const ak = h("input", { "aria-label": t("onb.keys.newAccessKey"), autocomplete: "off", autocapitalize: "off", spellcheck: "false", maxlength: "128" });
+    const sk = h("input", { "aria-label": t("onb.keys.newSecretKey"), type: "password", autocomplete: "off", autocapitalize: "off", spellcheck: "false", maxlength: "256" });
+    const b = h("button", { class: "secondary" }, t("onb.keys.replaceNew"));
     b.addEventListener("click", busy(b, async () => {
       const accessKey = ak.value.trim(), secret = sk.value.trim();
       // 시크릿은 화면에 남기지 않는다
       sk.value = "";
-      if (!accessKey || !secret) return void ((out.className = "bad small"), (out.textContent = "두 값을 모두 입력하세요."));
+      if (!accessKey || !secret) return void ((out.className = "bad small"), (out.textContent = t("onb.key.bothRequired")));
       await actions?.replace(k, { accessKey, secret }, out);
       ak.value = "";
     }));
     replaceBox = h("details", { class: "other" },
-      h("summary", {}, "이 키 교체"),
-      h("p", { class: "muted small" }, "거래소에서 같은 권한의 새 키를 만든 뒤 붙여 넣습니다. 새 Secret은 이 폰에서 바로 꺼낼 수 없는 키로 바뀝니다. 교체가 끝나면 거래소에서 이전 키를 지우세요."),
-      h("label", {}, "새 Access Key"), ak, h("label", {}, "새 Secret Key"), sk, b);
+      h("summary", {}, t("onb.keys.replaceSummary")),
+      h("p", { class: "muted small" }, t("onb.keys.replaceHelp")),
+      h("label", {}, t("onb.keys.newAccessKey")), ak, h("label", {}, t("onb.keys.newSecretKey")), sk, b);
   }
 
   let removeBox: HTMLElement;
   if (primary) {
-    removeBox = h("p", { class: "muted small" }, "처음 등록한 키(주 키)는 지울 수 없습니다. 바꾸려면 교체를 쓰세요.");
+    removeBox = h("p", { class: "muted small" }, t("onb.keys.primaryNoDelete"));
   } else {
-    const b = h("button", { class: "danger" }, "금고에서 지우기 (생체 인증)");
+    const b = h("button", { class: "danger" }, t("onb.keys.deleteBtn"));
     b.addEventListener("click", busy(b, async () => {
-      if (!confirm(`${PURPOSE_LABEL[k.purpose]}(${k.hint})를 금고에서 지울까요? 거래소에서도 지워야 완전히 끊깁니다.`)) return;
+      if (!confirm(t("onb.keys.deleteConfirm", { purpose: PURPOSE_LABEL[k.purpose], hint: k.hint }))) return;
       await actions?.remove(k, out);
     }));
     removeBox = b;
   }
 
   return h("div", { class: "key-item" },
-    h("h3", {}, `${PURPOSE_LABEL[k.purpose]} · ${k.hint}`, primary ? h("span", { class: "badge" }, " 주 키") : ""),
-    k.purpose === "combined" ? h("p", { class: "muted small" }, COMBINED_KEY_NOTICE) : "",
+    h("h3", {}, `${PURPOSE_LABEL[k.purpose]} · ${k.hint}`, primary ? h("span", { class: "badge" }, t("onb.keys.primaryBadge")) : ""),
+    k.purpose === "combined" ? h("p", { class: "muted small" }, combinedKeyNotice()) : "",
     permissionSummary(rep.permissions, k.check?.checked_at ?? null, rep.source !== null),
+    // 용도 검사 문장(purposeFit)은 shared 패키지의 한국어 문구 그대로다(#134 범위 밖)
     fit.level !== "ok" ? h("p", { class: fit.level === "block" ? "bad small" : "warn small" }, ...fit.messages.map((m) => h("span", {}, m, " "))) : "",
-    h("label", {}, "용도"), select, purposeBtn,
+    h("label", {}, t("onb.keys.purposeLabel")), select, purposeBtn,
     replaceBox,
     removeBox,
-    h("details", { class: "other" }, h("summary", {}, "거래소에서 이 키 폐기하는 방법"), h("ol", { class: "steps small" }, ...revokeSteps(env.venue, env.mock).map((s) => h("li", {}, s)))),
+    h("details", { class: "other" }, h("summary", {}, t("onb.keys.revokeSummary")), h("ol", { class: "steps small" }, ...revokeSteps(env.venue, env.mock).map((s) => h("li", {}, s)))),
     out,
   );
 }
@@ -135,11 +141,11 @@ export type AddRole = "trade" | "withdraw";
  */
 export function addKeyView(env: KeyEnv, onAdd?: (role: AddRole, input: { accessKey: string; secret: string } | { mockPermissions: MockKeyPermission[] }, out: HTMLElement) => Promise<void>): HTMLElement {
   const out = h("p", { class: "small", role: "status" });
-  const notice = h("p", { class: "warn small", hidden: true }, COMBINED_KEY_NOTICE);
+  const notice = h("p", { class: "warn small", hidden: true }, combinedKeyNotice());
   let role: AddRole = "withdraw";
-  const roleSel = h("select", { "aria-label": "추가할 키" },
-    h("option", { value: "withdraw", selected: true }, "출금 키 (3단계)"),
-    h("option", { value: "trade" }, "거래 키 (2단계, 합친 키로 저장)"));
+  const roleSel = h("select", { "aria-label": t("onb.keys.addWhich") },
+    h("option", { value: "withdraw", selected: true }, t("onb.keys.optWithdraw")),
+    h("option", { value: "trade" }, t("onb.keys.optTrade")));
   const help = h("p", { class: "muted small" });
   const defaults: Record<AddRole, MockKeyPermission[]> = { withdraw: ["read", "withdraw"], trade: ["read", "trade"] };
   const body = h("div", {});
@@ -149,17 +155,17 @@ export function addKeyView(env: KeyEnv, onAdd?: (role: AddRole, input: { accessK
   const draw = () => {
     help.textContent =
       role === "withdraw"
-        ? "출금 권한만 켠 키를 권장합니다. 출금은 언제나 폰 승인을 받고, 금고 주소록의 주소로만 보냅니다."
-        : `거래 권한만 켠 키를 권장합니다. ${TRADE_KEY_AS_COMBINED}`;
+        ? t("onb.keys.helpWithdraw")
+        : t("onb.keys.helpTrade", { notice: tradeKeyAsCombined() });
     notice.hidden = true;
     if (env.mock) {
-      const picker = mockPermissionPicker({ defaults: defaults[role], summary: "테스트 키 권한 고르기", onChange: (p) => (notice.hidden = !(role === "trade" && p.includes("withdraw"))) });
+      const picker = mockPermissionPicker({ defaults: defaults[role], summary: t("onb.keys.pickTestPerms"), onChange: (p) => (notice.hidden = !(role === "trade" && p.includes("withdraw"))) });
       body.replaceChildren(picker.el);
       read = () => {
         const p = picker.read();
-        return p ? { mockPermissions: p } : "권한을 하나 이상 고르세요.";
+        return p ? { mockPermissions: p } : t("onb.keys.pickOne");
       };
-      btn.textContent = "테스트 키 만들어 추가 (생체 인증)";
+      btn.textContent = t("onb.keys.addTest");
     } else {
       const ak = h("input", { "aria-label": "Access Key", autocomplete: "off", autocapitalize: "off", spellcheck: "false", maxlength: "128" });
       const sk = h("input", { "aria-label": "Secret Key", type: "password", autocomplete: "off", autocapitalize: "off", spellcheck: "false", maxlength: "256" });
@@ -167,19 +173,19 @@ export function addKeyView(env: KeyEnv, onAdd?: (role: AddRole, input: { accessK
       both.addEventListener("change", () => (notice.hidden = !both.checked));
       body.replaceChildren(
         h("ol", { class: "steps small" },
-          h("li", {}, "MEXC → 프로필 → API 관리에서 새 키를 만듭니다."),
-          h("li", {}, role === "withdraw" ? "권한은 \"출금\"만 켭니다." : "권한은 \"현물 거래\"만 켭니다."),
-          h("li", {}, "허용 IP(IP 바인딩)에 AID 서버 주소를 넣습니다."),
-          h("li", {}, "발급된 Access Key와 Secret Key를 붙여 넣습니다. Secret은 이 폰에서 바로 꺼낼 수 없는 키로 바뀝니다.")),
+          h("li", {}, t("onb.keys.mexcStep1")),
+          h("li", {}, role === "withdraw" ? t("onb.keys.mexcStep2Withdraw") : t("onb.keys.mexcStep2Trade")),
+          h("li", {}, t("onb.keys.mexcStep3")),
+          h("li", {}, t("onb.keys.mexcStep4"))),
         h("label", {}, "Access Key"), ak, h("label", {}, "Secret Key"), sk,
-        role === "trade" ? h("label", { class: "check" }, both, " 이 키에 출금 권한도 켰습니다(키 하나로 거래·출금)") : "",
+        role === "trade" ? h("label", { class: "check" }, both, t("onb.key.hasWithdraw")) : "",
       );
       read = () => {
         const accessKey = ak.value.trim(), secret = sk.value.trim();
         sk.value = "";
-        return accessKey && secret ? { accessKey, secret } : "두 값을 모두 입력하세요.";
+        return accessKey && secret ? { accessKey, secret } : t("onb.key.bothRequired");
       };
-      btn.textContent = "키 추가 (생체 인증)";
+      btn.textContent = t("onb.keys.addBtn");
     }
   };
   roleSel.addEventListener("change", () => {
@@ -192,7 +198,7 @@ export function addKeyView(env: KeyEnv, onAdd?: (role: AddRole, input: { accessK
     await onAdd?.(role, v, out);
   }));
   draw();
-  return h("div", { class: "key-add" }, h("h3", {}, "키 추가"), h("label", {}, "추가할 키"), roleSel, help, body, notice, btn, out);
+  return h("div", { class: "key-add" }, h("h3", {}, t("onb.keys.addTitle")), h("label", {}, t("onb.keys.addWhich")), roleSel, help, body, notice, btn, out);
 }
 
 export type AddInput = { accessKey: string; secret: string } | { mockPermissions: MockKeyPermission[] };
@@ -237,7 +243,8 @@ export interface KeyChangeResult {
  */
 export function keyChanges(d: KeyChangeDeps) {
   const resultText = (o: KeyChangeOutcome, done: string) =>
-    [done, o.fit.level === "warn" ? `확인하세요: ${o.fit.messages.join(" ")}` : "", o.probeError ? `권한은 확인하지 못했습니다(${o.probeError}).` : ""].filter(Boolean).join(" ");
+    // probeError는 서버를 거친 오류 문장일 수 있다(번역하지 않고 그대로 넣는다)
+    [done, o.fit.level === "warn" ? t("onb.keys.checkThis", { messages: o.fit.messages.join(" ") }) : "", o.probeError ? t("onb.keys.probeFailed", { error: o.probeError }) : ""].filter(Boolean).join(" ");
   const level = (o: KeyChangeOutcome): "ok" | "warn" => (o.fit.level === "warn" ? "warn" : "ok");
   const mockKey = async (permissions?: MockKeyPermission[]) => {
     const k = newMockKey();
@@ -250,7 +257,7 @@ export function keyChanges(d: KeyChangeDeps) {
       await d.api.removeMockKey(accessKey);
       return "";
     } catch (e) {
-      return ` 가상거래소에서 이전 키는 지우지 못했습니다(${errorText(e)}).`;
+      return t("onb.keys.retireFailed", { error: errorText(e) });
     }
   };
   const undoMockKey = async (key: { accessKey: string } | null) => {
@@ -262,22 +269,22 @@ export function keyChanges(d: KeyChangeDeps) {
       const keys = d.keys();
       // 조회만 되는 키는 금고에 넣지 않는다(실행 키가 아니다. 조회 키는 1단계에서 서버에만 등록한다)
       if ("mockPermissions" in input && !input.mockPermissions.some((p) => p === "trade" || p === "withdraw")) {
-        throw new Error("조회만 되는 키는 금고에 넣지 않습니다. 거래나 출금 권한을 골라 주세요.");
+        throw new Error(t("onb.keys.errReadOnly"));
       }
       // 거래에 쓰는 키는 합친 키로 둔다. 이미 합친 키가 있으면 거래 키를 더 넣지 않는다
       // ("거래 키" 용도는 출금 권한 없음을 검증할 수 있을 때까지 용도 검사가 늘 막으므로, 가상 계정에 붙이기 전에 멈춘다)
       if (role === "trade" && keys.some((k) => k.purpose === "combined")) {
-        throw new Error("거래에 쓰는 합친 키가 이미 있습니다. 다른 키로 바꾸려면 그 키의 \"교체\"를 써 주세요.");
+        throw new Error(t("onb.keys.errCombinedExists"));
       }
       const purpose: KeyPurpose = role === "withdraw" ? "withdraw" : "combined";
       // 같은 용도의 키가 있으면 가상 계정에 붙이기 전에 멈춘다(금고 검사와 같은 문장)
-      if (keys.some((k) => k.purpose === purpose)) throw new Error("같은 용도의 키가 이미 있습니다. 바꾸려면 그 키의 \"교체\"를 써 주세요.");
+      if (keys.some((k) => k.purpose === purpose)) throw new Error(t("onb.keys.errSamePurpose"));
       let made: { accessKey: string } | null = null;
       try {
         const key = "mockPermissions" in input ? (made = await mockKey(input.mockPermissions)) : input;
         const r = d.getRecord();
         const o = await addKeyChecked(r, await d.prf(r), { purpose, accessKey: key.accessKey, secret: key.secret, hint: hint(key.accessKey) }, d.send, d.dbName);
-        return { list: o, text: resultText(o, `${PURPOSE_LABEL[purpose]}를 추가했습니다(${hint(key.accessKey)}).`), level: level(o) };
+        return { list: o, text: resultText(o, t("onb.keys.added", { purpose: PURPOSE_LABEL[purpose], hint: hint(key.accessKey) })), level: level(o) };
       } catch (e) {
         // 용도 검사·생체 인증 취소 등으로 금고에 넣지 못했으면 방금 가상 계정에 붙인 키를 되돌린다
         await undoMockKey(made);
@@ -298,7 +305,7 @@ export function keyChanges(d: KeyChangeDeps) {
         throw e;
       }
       const note = d.mock ? await retireMockKey(k.access_key) : "";
-      const done = d.mock ? `교체했습니다(${hint(key.accessKey)}).${note}` : `교체했습니다(${hint(key.accessKey)}). 거래소에서 이전 키(${k.hint})를 지우세요.`;
+      const done = d.mock ? t("onb.keys.replacedMock", { hint: hint(key.accessKey), note }) : t("onb.keys.replaced", { hint: hint(key.accessKey), old: k.hint });
       return { list: o, text: resultText(o, done), level: level(o) };
     },
 
@@ -307,7 +314,7 @@ export function keyChanges(d: KeyChangeDeps) {
       const record = await removeVaultKey(r, await d.prf(r), k.signing_key_id, d.dbName);
       const keys = d.keys().filter((x) => x.signing_key_id !== k.signing_key_id);
       const note = d.mock ? await retireMockKey(k.access_key) : "";
-      return { list: { record, keys, primaryId }, text: d.mock ? `지웠습니다(${k.hint}).${note}` : `금고에서 지웠습니다(${k.hint}). 거래소에서도 이 키를 지워야 완전히 끊깁니다.`, level: "ok" };
+      return { list: { record, keys, primaryId }, text: d.mock ? t("onb.keys.removedMock", { hint: k.hint, note }) : t("onb.keys.removed", { hint: k.hint }), level: "ok" };
     },
   };
 }
@@ -320,8 +327,8 @@ export function keyManageCard(getRecord: () => VaultRecord, setRecord: (r: Vault
   const mock = venue === "upbit" || isMockExchange();
   // 서버 모드의 예전 가상거래소 키(#128, 사용자 결정 2026-12-08 2번): 그 키는 화면에서 숨긴다. 데모(서버 없음)는 연습 키가 본래 쓰임이라 그대로 둔다
   const hideVirtual = api.mode === "server";
-  const virtualNote = () => h("p", { class: "muted small", id: "virtual-keys-hidden" }, "예전 가상거래소(테스트) 키라 화면에서 숨겼습니다. 이 금고에서는 키를 추가·교체하지 않습니다. 실제 거래소를 쓰려면 금고를 새로 만드세요(재등록).");
-  if (hideVirtual && venue === "upbit") return h("section", { class: "card" }, h("h2", {}, "키 관리"), virtualNote());
+  const virtualNote = () => h("p", { class: "muted small", id: "virtual-keys-hidden" }, t("onb.keys.virtualHidden"));
+  if (hideVirtual && venue === "upbit") return h("section", { class: "card" }, h("h2", {}, t("onb.keys.title")), virtualNote());
   const env: KeyEnv = { venue, mock };
   const server = api.mode === "server";
   // 가상거래소(서버 모드)에서만 탐침한다. 실제 거래소 탐침 경로는 아직 열지 않았다(#44)
@@ -357,10 +364,10 @@ export function keyManageCard(getRecord: () => VaultRecord, setRecord: (r: Vault
     async purpose(k, purpose, out) {
       try {
         const r = await setVaultKeyPurpose(getRecord(), await prfOf(getRecord()), k.signing_key_id, purpose);
-        changed(r, r.fit.level === "warn" ? `바꿨습니다. 확인하세요: ${r.fit.messages.join(" ")}` : "바꿨습니다.", r.fit.level === "warn" ? "warn small" : "ok small");
+        changed(r, r.fit.level === "warn" ? t("onb.keys.changedCheck", { messages: r.fit.messages.join(" ") }) : t("onb.keys.changed"), r.fit.level === "warn" ? "warn small" : "ok small");
       } catch (e) {
         // block(권한과 맞지 않는 용도)이면 저장하지 않고 이유를 보여 준다
-        fail(out, "바꾸지 않았습니다", e);
+        fail(out, t("onb.keys.failPurpose"), e);
       }
     },
     async replace(k, input, out) {
@@ -368,7 +375,7 @@ export function keyManageCard(getRecord: () => VaultRecord, setRecord: (r: Vault
         const r = await ops.replace(k, input);
         changed(r.list, r.text, cls(r));
       } catch (e) {
-        fail(out, "교체하지 않았습니다", e);
+        fail(out, t("onb.keys.failReplace"), e);
       }
     },
     async remove(k, out) {
@@ -376,7 +383,7 @@ export function keyManageCard(getRecord: () => VaultRecord, setRecord: (r: Vault
         const r = await ops.remove(k, state!.primaryId);
         changed(r.list, r.text, cls(r));
       } catch (e) {
-        fail(out, "지우지 않았습니다", e);
+        fail(out, t("onb.keys.failRemove"), e);
       }
     },
   };
@@ -386,40 +393,39 @@ export function keyManageCard(getRecord: () => VaultRecord, setRecord: (r: Vault
       const r = await ops.add(role, input);
       changed(r.list, r.text, cls(r));
     } catch (e) {
-      fail(out, "추가하지 않았습니다", e);
+      fail(out, t("onb.keys.failAdd"), e);
     }
   };
 
-  const open = h("button", {}, "키 목록 보기 (생체 인증)");
+  const open = h("button", {}, t("onb.keys.open"));
   open.addEventListener("click", busy(open, async () => {
     try {
       show(await listVaultKeys(getRecord(), await prfOf(getRecord())));
       msg.textContent = "";
     } catch (e) {
-      fail(msg, "열지 못했습니다", e);
+      fail(msg, t("onb.keys.failOpen"), e);
     }
   }));
 
   // 권한 다시 확인(#44): 모든 키를 탐침해 판정을 저장한다. 가상거래소에서만
-  const probe = h("button", { class: "secondary" }, "권한 다시 확인 (생체 인증)");
+  const probe = h("button", { class: "secondary" }, t("onb.keys.recheck"));
   probe.addEventListener("click", busy(probe, async () => {
     msg.className = "small";
-    msg.textContent = "확인하는 중…";
+    msg.textContent = t("onb.keys.checking");
     try {
       const o = await probeVaultKeys(getRecord(), await prfOf(getRecord()), (b) => api.keyProbe(b));
-      changed(o, o.failures.length ? `${o.failures.length}개 키를 확인하지 못했습니다: ${o.failures.map((f) => f.error).join(" / ")}` : "확인했습니다.", o.failures.length ? "bad small" : "ok small");
+      // 실패 이유(f.error)는 서버를 거친 오류 문장일 수 있다(번역하지 않는다)
+      changed(o, o.failures.length ? t("onb.keys.probeSomeFailed", { n: o.failures.length, errors: o.failures.map((f) => f.error).join(" / ") }) : t("onb.keys.checked"), o.failures.length ? "bad small" : "ok small");
     } catch (e) {
-      fail(msg, "확인 실패", e);
+      fail(msg, t("onb.keys.failProbe"), e);
     }
   }));
 
   return h("section", { class: "card" },
-    h("h2", {}, "키 관리"),
+    h("h2", {}, t("onb.keys.title")),
     h("ol", { class: "steps small" }, h("li", {}, STAGE_TITLE[1]), h("li", {}, STAGE_TITLE[2]), h("li", {}, STAGE_TITLE[3])),
-    h("p", { class: "muted small" }, "조회 키는 서버에만 둡니다(설정 → 잔고 보기 전용 키). 거래·출금 키는 이 폰 금고에만 있고, 키 값은 폰 밖으로 나가지 않습니다."),
-    h("p", { class: "muted small" }, send
-      ? "키마다 할 수 있는 일과 없는 일을 보여 줍니다. 권한은 이 금고가 서명한 확인 요청(돈이 움직이지 않는 요청)을 서버가 거래소에 보내 확인합니다. 확인하지 못한 권한은 있는 것으로 봅니다."
-      : "권한 확인은 지금 가상거래소(테스트)에서만 됩니다. 실제 거래소는 안전 확인을 마친 뒤 엽니다. 확인하지 않은 키는 모든 권한이 있는 것으로 봅니다."),
+    h("p", { class: "muted small" }, t("onb.keys.where")),
+    h("p", { class: "muted small" }, send ? t("onb.keys.probeHelp") : t("onb.keys.probeMockOnly")),
     open,
     send ? probe : "",
     msg,

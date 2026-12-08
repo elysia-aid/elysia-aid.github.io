@@ -1,6 +1,7 @@
 import { signSolanaMessage, verifySolanaSignature } from "@elysia-aid/shared";
 import { b64u, randomBytes, unb64u } from "../b64.js";
 import type { VaultRecord } from "../envelope.js";
+import { t } from "../i18n/index.js";
 
 /**
  * Phoenix 위임 키를 금고 패스키 봉투 안에 둔다(#100, 운영 결정 2026-12-07: 메인넷 키는 봉투 밖에 두지 않는다).
@@ -84,17 +85,18 @@ export async function openPhoenixPrivateKey(
   b: PhoenixKeyBinding,
   subtle: SubtleCrypto = globalThis.crypto.subtle,
 ): Promise<CryptoKey> {
-  if (stored.sealed.v !== 1 || stored.sealed.credential_id !== b.credential_id) throw new Error("위임 키가 이 금고의 패스키로 봉인되지 않았습니다. 위임 키를 다시 만드세요.");
+  if (stored.sealed.v !== 1 || stored.sealed.credential_id !== b.credential_id) throw new Error(t("phx.sealed.notThisVault"));
   const kek = await deriveKek(prf, b, subtle);
   let key: CryptoKey;
   try {
     key = await subtle.unwrapKey("pkcs8", unb64u(stored.sealed.ct), kek, { name: "AES-GCM", iv: unb64u(stored.sealed.iv), additionalData: aad(b, stored) }, ED25519, false, ["sign"]);
   } catch {
-    throw new Error("위임 키를 풀지 못했습니다(패스키가 다르거나 기록이 바뀌었습니다). 서명하지 않습니다.");
+    throw new Error(t("phx.sealed.unwrapFailed"));
   }
-  if (key.extractable) throw new Error("위임 키가 추출 불가로 풀리지 않았습니다.");
+  if (key.extractable) throw new Error(t("phx.sealed.extractable"));
+  // 서명하는 고정 문구다(화면 문구가 아니다). 번역하지 않는다
   const check = enc.encode(`elysia-aid phoenix delegate key check ${stored.id}`);
   const sig = await signSolanaMessage(key, check, subtle);
-  if (!(await verifySolanaSignature(stored.publicKey, check, sig, subtle))) throw new Error("풀린 위임 키가 저장된 공개키와 다릅니다. 서명하지 않습니다.");
+  if (!(await verifySolanaSignature(stored.publicKey, check, sig, subtle))) throw new Error(t("phx.sealed.pubMismatch"));
   return key;
 }

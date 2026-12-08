@@ -2,7 +2,7 @@ import { AddressBookEntry, type VaultPolicy } from "@elysia-aid/shared";
 import { h, mount, errorText } from "../dom.js";
 import { b64u, randomBytes } from "../b64.js";
 import { newPrfSalt, sealVault, type VaultPayload } from "../envelope.js";
-import { COMBINED_KEY_NOTICE, nextStageHint, TRADE_KEY_AS_COMBINED } from "../key-guide.js";
+import { combinedKeyNotice, nextStageHint, tradeKeyAsCombined } from "../key-guide.js";
 import { isStandalone, PrfUnsupportedError, registerPasskey, type Registration } from "../passkey.js";
 import { requestPersist, saveNewKeylessVault, saveNewVault } from "../store.js";
 import { newSigningKey, type VaultExchange } from "../signing-key.js";
@@ -18,6 +18,7 @@ import { chip, type Place } from "./space.js";
 import { venueName } from "../server-env.js";
 import { hint, newMockKey } from "../format.js";
 import { deviceKind, installGuide, limitsDiagram } from "./guide.js";
+import { t } from "../i18n/index.js";
 
 /**
  * 금고 등록.
@@ -30,6 +31,7 @@ import { deviceKind, installGuide, limitsDiagram } from "./guide.js";
  * 데모 모드(서버 없음): 홈 화면 → 패스키 → 주소록 → 거래 키 → 한도 → 저장. 이 기기 안에서만 서명 흐름을 보여 준다.
  *
  * PRF를 가장 먼저 확인해, 지원하지 않는 기기에서는 다음 단계로 가지 않는다. 입력값은 저장 전까지 이 화면의 메모리에만 있다.
+ * 화면 문구는 그릴 때 지금 언어로 읽는다(#134). 서버가 준 오류 문장(errorText)·알림 결과(push.ts pushSetupText)는 그대로 보인다.
  */
 
 /**
@@ -47,7 +49,7 @@ interface StepDef {
 /** 단계 번호(1부터) */
 export const stepNo = (defs: StepDef[], id: StepId): number => defs.findIndex((d) => d.id === id) + 1;
 
-const HOME_STEP: StepDef = { id: "home", name: "홈 화면 앱", does: "금고를 홈 화면에 추가한 아이콘으로 엽니다.", why: "브라우저 탭에 둔 금고는 지워지거나, iPhone에서는 홈 화면 아이콘에서 보이지 않을 수 있습니다.", places: [] };
+const homeStep = (): StepDef => ({ id: "home", name: t("onb.step.home.name"), does: t("onb.step.home.does"), why: t("onb.step.home.why"), places: [] });
 
 /**
  * 서버 모드(server=true)는 가입 단계(#128): 홈 화면 → 계정 + 금고 패스키 → 금고 만들기 → 알림. mock·venue는 보지 않는다.
@@ -57,46 +59,46 @@ const HOME_STEP: StepDef = { id: "home", name: "홈 화면 앱", does: "금고�
 export const stepDefs = (server: boolean, mock: boolean, venue: VaultExchange, upbitName = venueName("upbit")): StepDef[] =>
   server
     ? [
-        HOME_STEP,
+        homeStep(),
         {
           id: "account",
-          name: "계정 + 금고 패스키",
-          does: "초대 코드로 계정을 만들고, 지문·얼굴 인증 패스키를 만듭니다.",
-          why: "AI 요청을 이 폰으로 받고, 승인할 때마다 지문으로 확인하기 위해서입니다.",
-          places: [["cloud", "계정"], ["phone", "금고 열쇠"]],
+          name: t("onb.step.account.server.name"),
+          does: t("onb.step.account.server.does"),
+          why: t("onb.step.account.server.why"),
+          places: [["cloud", t("onb.place.account")], ["phone", t("onb.place.vaultKey")]],
         },
         {
           id: "vault",
-          name: "금고 만들기",
-          does: "거래소 키 없이 금고를 만들고 1회 한도 추천값을 넣습니다.",
-          why: "AI 요청을 이 폰에서 확인하고 지문으로 승인하기 위해서입니다. 출금 주소록과 거래소 키는 설정에서 나중에 더합니다.",
-          places: [["phone", "금고"]],
+          name: t("onb.step.vault.name"),
+          does: t("onb.step.vault.does"),
+          why: t("onb.step.vault.why"),
+          places: [["phone", t("onb.place.vault")]],
         },
-        { id: "push", name: "알림", does: "승인 요청 알림을 켭니다.", why: "AI가 승인 요청을 보내면 바로 알 수 있습니다. 알림에는 금액·주소가 없습니다.", places: [["cloud", "알림 구독"]] },
+        { id: "push", name: t("onb.step.push.name"), does: t("onb.step.push.does"), why: t("onb.step.push.why"), places: [["cloud", t("onb.place.pushSub")]] },
       ]
     : [
-        HOME_STEP,
-        { id: "account", name: "금고 패스키", does: "지문·얼굴로 금고를 잠급니다.", why: "승인할 때마다 지문으로 확인해야 키가 풀리게 하기 위해서입니다.", places: [["phone", "금고 열쇠"]] },
+        homeStep(),
+        { id: "account", name: t("onb.step.account.demo.name"), does: t("onb.step.account.demo.does"), why: t("onb.step.account.demo.why"), places: [["phone", t("onb.place.vaultKey")]] },
         {
           id: "address",
-          name: "출금 주소록",
-          does: venue === "upbit" ? "출금을 받을 본인 지갑 1개를 등록합니다(거래소당 1개)." : "출금을 받을 본인 지갑 주소를 등록합니다.",
-          why: "AI는 주소 대신 라벨로만 출금을 요청할 수 있습니다.",
-          places: [["phone", "원본"]],
+          name: t("onb.step.address.name"),
+          does: venue === "upbit" ? t("onb.step.address.doesUpbit") : t("onb.step.address.does"),
+          why: t("onb.step.address.why"),
+          places: [["phone", t("onb.place.original")]],
         },
         venue === "upbit"
-          ? { id: "key", name: `거래 키 (${upbitName})`, does: `${upbitName}용 연습 거래 키를 이 폰에서 자동으로 만듭니다. 거래소에서 발급할 필요가 없습니다.`, why: "실제 키 없이 \"요청 → 폰에서 확인 → 지문 승인\" 흐름을 그대로 써 보기 위해서입니다.", places: [["phone", "연습용 거래 키"]] }
+          ? { id: "key", name: t("onb.step.key.upbit.name", { venue: upbitName }), does: t("onb.step.key.upbit.does", { venue: upbitName }), why: t("onb.step.key.upbit.why"), places: [["phone", t("onb.place.practiceKey")]] }
           : mock
-          ? { id: "key", name: "거래 키 (모의)", does: "모의 거래소용 연습 거래 키를 이 폰에서 만듭니다.", why: "실제 MEXC 키 없이 승인 흐름을 그대로 써 보기 위해서입니다.", places: [["phone", "연습용 거래 키"]] }
-          : { id: "key", name: "MEXC 거래 키", does: "주문에 쓸 키를 금고에 넣습니다. 거래 권한만 켠 키를 권장합니다.", why: "승인한 주문에만 이 폰에서 서명하기 위해서입니다. 서버·AI는 이 키를 받지 않습니다.", places: [["phone", "거래 키"]] },
+          ? { id: "key", name: t("onb.step.key.mock.name"), does: t("onb.step.key.mock.does"), why: t("onb.step.key.mock.why"), places: [["phone", t("onb.place.practiceKey")]] }
+          : { id: "key", name: t("onb.step.key.mexc.name"), does: t("onb.step.key.mexc.does"), why: t("onb.step.key.mexc.why"), places: [["phone", t("onb.place.tradeKey")]] },
         {
           id: "policy",
-          name: "1회 한도",
-          does: venue === "upbit" ? "자산별 1회 최대 수량과 거래할 마켓을 정합니다." : "자산별 1회 최대 수량과 거래할 심볼을 정합니다.",
-          why: "서버나 AI가 무엇을 보내든, 한도를 넘는 요청에는 서명하지 않습니다.",
-          places: [["phone", "한도"]],
+          name: t("onb.step.policy.name"),
+          does: venue === "upbit" ? t("onb.step.policy.doesUpbit") : t("onb.step.policy.does"),
+          why: t("onb.step.policy.why"),
+          places: [["phone", t("onb.place.limits")]],
         },
-        { id: "save", name: "저장", does: "금고를 암호화해 이 폰에 저장합니다.", why: "다음부터는 지문으로만 열 수 있습니다.", places: [["phone", "금고"]] },
+        { id: "save", name: t("onb.step.save.name"), does: t("onb.step.save.does"), why: t("onb.step.save.why"), places: [["phone", t("onb.place.vault")]] },
       ];
 
 /**
@@ -107,7 +109,7 @@ export const stepDefs = (server: boolean, mock: boolean, venue: VaultExchange, u
 export function stepper(defs: StepDef[], step: number): HTMLElement {
   return h(
     "ol",
-    { class: "stepper", "aria-label": "등록 단계" },
+    { class: "stepper", "aria-label": t("onb.stepper.aria") },
     h("li", { class: "step-bar", "aria-hidden": "true" }, ...defs.map((_, i) => h("span", { class: i + 1 < step ? "done" : i + 1 === step ? "now" : "" }))),
     ...defs.map((d, i) => {
       const k = i + 1;
@@ -124,9 +126,9 @@ export function stepper(defs: StepDef[], step: number): HTMLElement {
             h(
               "div",
               { class: "detail" },
-              h("p", {}, h("strong", {}, "하는 일 "), d.does),
-              h("p", {}, h("strong", {}, "왜 "), d.why),
-              d.places.length > 0 && h("div", { class: "chips" }, ...d.places.map(([p, t]) => chip(p, t))),
+              h("p", {}, h("strong", {}, t("onb.stepper.does")), d.does),
+              h("p", {}, h("strong", {}, t("onb.stepper.why")), d.why),
+              d.places.length > 0 && h("div", { class: "chips" }, ...d.places.map(([p, text]) => chip(p, text))),
             ),
         ),
       );
@@ -134,34 +136,31 @@ export function stepper(defs: StepDef[], step: number): HTMLElement {
   );
 }
 
+/** 단계 표시 배지("1/4", 영어는 "Step 1 of 4") */
+const stepBadge = (step: number, total: number) => h("span", { class: "badge" }, t("onb.badge.step", { n: step, total }));
+
 /** 마지막: 어디에 무엇이 저장됐나. 서버 모드는 거래소 키 없는 금고(#128) */
 export function storedSummary(server: boolean, venue: VaultExchange, upbitName = venueName("upbit")): HTMLElement {
   const col = (place: Place, title: string, items: string[]) =>
-    h("div", { class: `where ${place}` }, h("div", { class: "where-title" }, chip(place, title)), h("ul", {}, ...items.map((t) => h("li", {}, t))));
+    h("div", { class: `where ${place}` }, h("div", { class: "where-title" }, chip(place, title)), h("ul", {}, ...items.map((x) => h("li", {}, x))));
   return h(
     "section",
     { class: "card stored" },
-    h("h2", {}, "어디에 무엇이 저장됐나"),
+    h("h2", {}, t("onb.stored.title")),
     h(
       "div",
       { class: "where-grid" },
       server
-        ? col("phone", "이 폰에만", ["금고 (거래소 키 없음)", "1회 한도 (추천값)", "금고 열쇠 (지문·얼굴 인증으로만 열림)"])
-        : col("phone", "이 폰에만", [
-            venue === "upbit" ? `${upbitName} 연습용 거래 키 (밖으로 꺼낼 수 없음)` : "MEXC 거래 키 (암호화)",
-            venue === "upbit" ? "1회 한도·허용 마켓" : "1회 한도·허용 심볼",
-            "출금 주소록 원본",
-            "금고 열쇠 (지문·얼굴 인증으로만 열림)",
+        ? col("phone", t("onb.stored.phoneOnly"), [t("onb.stored.keylessVault"), t("onb.stored.recommendedLimits"), t("onb.stored.vaultKey")])
+        : col("phone", t("onb.stored.phoneOnly"), [
+            venue === "upbit" ? t("onb.stored.upbitKey", { venue: upbitName }) : t("onb.stored.mexcKey"),
+            venue === "upbit" ? t("onb.stored.limitsMarkets") : t("onb.stored.limitsSymbols"),
+            t("onb.stored.addressBook"),
+            t("onb.stored.vaultKey"),
           ]),
-      server && col("cloud", "AID 서버", ["계정 (패스키 공개 정보)", "알림 구독", "승인 기록"]),
+      server && col("cloud", t("onb.stored.server"), [t("onb.stored.account"), t("onb.place.pushSub"), t("onb.stored.approvals")]),
     ),
-    h(
-      "p",
-      { class: "muted small" },
-      server
-        ? "서버에는 돈을 움직일 수 있는 키가 없습니다. 출금 주소록과 거래소 키는 설정 → 한도·키 수정에서 필요할 때 더합니다."
-        : "데모 모드: 서버 없이 이 폰에서만 동작합니다.",
-    ),
+    h("p", { class: "muted small" }, server ? t("onb.stored.serverNote") : t("onb.stored.demoNote")),
   );
 }
 
@@ -187,13 +186,16 @@ function newMeta(reg: Registration, exchange: "mexc" | "upbit" | "none", accessK
 
 const newUserId = () => `usr_local_${b64u(randomBytes(9))}`;
 
+/** 기기 비밀번호 관리자에 보일 패스키 이름(데모·전용 패스키) */
+const passkeyLabel = () => t("onb.passkey.label", { date: new Date().toISOString().slice(0, 10) });
+
 /** PRF를 지원하지 않는 기기: 금고를 만들 수 없다 */
 const prfUnsupportedBody = (done: () => void) => [
-  h("p", { class: "bad" }, "이 기기의 패스키가 금고를 잠그는 기능을 지원하지 않아 금고를 만들 수 없습니다."),
-  h("p", {}, "되는 환경: Android Chrome(Google 비밀번호 관리자), Mac·Windows Chrome 최신 버전. iPhone은 iOS 18 이상 Safari·홈 화면 앱(확인 중)."),
-  h("p", { class: "muted small" }, "기술 정보: 패스키 PRF 확장 미지원. 운영자에게 알릴 때 이 문장을 함께 보내 주세요."),
-  h("p", { class: "muted" }, "만든 패스키는 기기 설정의 비밀번호 관리자에서 지워도 됩니다."),
-  h("button", { class: "secondary", onclick: done }, "처음으로"),
+  h("p", { class: "bad" }, t("onb.prf.bad")),
+  h("p", {}, t("onb.prf.works")),
+  h("p", { class: "muted small" }, t("onb.prf.tech")),
+  h("p", { class: "muted" }, t("onb.prf.cleanup")),
+  h("button", { class: "secondary", onclick: done }, t("onb.restart")),
 ];
 
 /** 홈 화면 단계 본문 */
@@ -201,9 +203,9 @@ const homeBody = (next: () => void) => {
   const ok = isStandalone();
   return [
     ok
-      ? h("p", { class: "ok" }, "홈 화면 앱으로 실행 중입니다.")
-      : h("div", {}, h("p", {}, "금고는 홈 화면에 추가한 아이콘에서 등록해야 오래 보관되고 알림이 옵니다."), installGuide(deviceKind(), false) || ""),
-    h("button", { class: ok ? undefined : "secondary", onclick: next }, ok ? "다음" : "그래도 이 화면에서 계속"),
+      ? h("p", { class: "ok" }, t("onb.home.ok"))
+      : h("div", {}, h("p", {}, t("onb.home.need")), installGuide(deviceKind(), false) || ""),
+    h("button", { class: ok ? undefined : "secondary", onclick: next }, ok ? t("onb.next") : t("onb.home.continueAnyway")),
   ];
 };
 
@@ -219,7 +221,7 @@ export function onboardingRoute(kind: "onboarding" | "reregister/start", hasReco
 export function startOnboarding(root: HTMLElement, done: () => void, mode: "new" | "reregister" = "new", octx?: OnboardingCtx, venue: VaultExchange = "mexc"): void {
   if (SERVER_MODE()) {
     // 서버 모드는 계정 연결이 있어야 가입할 수 있다(main이 늘 넘긴다)
-    if (!octx) return mount(root, h("section", { class: "card" }, h("p", { class: "bad" }, "서버 연결 정보가 없어 금고를 만들 수 없습니다."), h("button", { class: "secondary", onclick: done }, "처음으로")));
+    if (!octx) return mount(root, h("section", { class: "card" }, h("p", { class: "bad" }, t("onb.noServer")), h("button", { class: "secondary", onclick: done }, t("onb.restart"))));
     return startSignup(root, done, mode, octx);
   }
   startDemoOnboarding(root, done, mode, venue);
@@ -233,40 +235,41 @@ function startSignup(root: HTMLElement, done: () => void, mode: "new" | "reregis
   const defs = stepDefs(true, false, "mexc");
   let reg: Registration | undefined;
   let prfSalt: Uint8Array<ArrayBuffer> | undefined;
+  const title = () => (mode === "new" ? t("onb.signup.title") : t("onb.reregister.title"));
 
-  const frame = (id: StepId, title: string, ...body: (Node | string | false)[]) => {
+  const frame = (id: StepId, heading: string, ...body: (Node | string | false)[]) => {
     const step = stepNo(defs, id);
     return mount(
       root,
-      h("header", { class: "top" }, h("h1", {}, mode === "new" ? "가입" : "금고 재등록"), h("span", { class: "badge" }, `${step}/${defs.length}`)),
+      h("header", { class: "top" }, h("h1", {}, title()), stepBadge(step, defs.length)),
       stepper(defs, step),
-      h("section", { class: "card" }, h("h2", {}, title), ...body),
+      h("section", { class: "card" }, h("h2", {}, heading), ...body),
       // 금고를 만든 뒤(알림 단계)에는 그만둬도 금고가 남으므로 "나중에 하기"로 끝낸다
       id === "push"
-        ? h("button", { class: "link", onclick: done }, "나중에 하기 (홈으로)")
-        : h("button", { class: "link", onclick: () => { if (confirm("가입을 그만둘까요? 금고는 아직 만들지 않았습니다.")) done(); } }, "그만두기"),
+        ? h("button", { class: "link", onclick: done }, t("onb.signup.later"))
+        : h("button", { class: "link", onclick: () => { if (confirm(t("onb.signup.quitConfirm"))) done(); } }, t("onb.quit")),
     );
   };
 
-  const prfUnsupported = () => frame("account", "이 기기에서는 금고를 만들 수 없습니다", ...prfUnsupportedBody(done));
+  const prfUnsupported = () => frame("account", t("onb.prf.titleSignup"), ...prfUnsupportedBody(done));
 
   const withVault = (r: Registration | null, salt: Uint8Array<ArrayBuffer> | null) => {
-    if (!r || !salt) throw new Error("금고 패스키를 받지 못했습니다.");
+    if (!r || !salt) throw new Error(t("onb.signup.noVaultPasskey"));
     reg = r;
     prfSalt = salt;
     stepVault();
   };
 
   // 1. 홈 화면
-  const stepHome = () => frame("home", "홈 화면에서 실행", ...homeBody(stepAccount));
+  const stepHome = () => frame("home", t("onb.home.title"), ...homeBody(stepAccount));
 
   // 2. 계정 + 금고 패스키. 계정 패스키 하나로 서버 인증과 금고 PRF를 같이 받는다.
   const stepAccount = () => {
     if (octx.hasDevice()) return stepRelock();
     frame(
       "account",
-      "계정 + 금고 패스키",
-      h("p", { class: "muted small" }, "패스키는 하나만 만듭니다. 금고를 푸는 열쇠는 이 폰 안에서만 계산되고 서버로 가지 않습니다."),
+      t("onb.step.account.server.name"),
+      h("p", { class: "muted small" }, t("onb.account.oneKey")),
       accountCard({
         newPrfSalt,
         onDone: (r, salt) => {
@@ -288,11 +291,11 @@ function startSignup(root: HTMLElement, done: () => void, mode: "new" | "reregis
     const ask = h("div", {});
     // 이 저장소 토큰이 아직 유효하면 "연결된 기기"는 바로 이 기기다 → 묻지 않고 진행. 끊긴 토큰이면 다른 앱이 연결된 것이므로 묻는다.
     const confirmReplace = confirmUnlessSameStorage(ask, () => (out.textContent = ""));
-    const btn = h("button", { id: "relock" }, "계정 패스키로 금고 잠그기");
+    const btn = h("button", { id: "relock" }, t("onb.relock.btn"));
     btn.addEventListener("click", async () => {
       btn.disabled = true;
       out.className = "muted small";
-      out.textContent = "기기의 지문·얼굴 인증 화면을 따라 주세요.";
+      out.textContent = t("onb.relock.follow");
       try {
         const salt = newPrfSalt();
         const r = await loginInVault(__SERVER_ORIGIN__, salt, confirmReplace);
@@ -303,30 +306,31 @@ function startSignup(root: HTMLElement, done: () => void, mode: "new" | "reregis
         btn.disabled = false;
         if (e instanceof PrfUnsupportedError) return prfUnsupported();
         out.className = e instanceof LoginCancelledError ? "muted small" : "bad small";
+        // 서버가 준 오류 문장이면 번역하지 않고 그대로 보인다(account.ts post)
         out.textContent = errorText(e);
       }
     });
     frame(
       "account",
-      "금고 패스키",
-      h("p", {}, "이 기기는 이미 AID 계정에 연결돼 있습니다. 계정 패스키로 한 번 인증하면 새 금고를 잠급니다."),
+      t("onb.step.account.demo.name"),
+      h("p", {}, t("onb.relock.body")),
       btn,
       ask,
       out,
-      h("details", { class: "other" }, h("summary", {}, "다른 방법: 이 기기 전용 패스키 만들기"), h("p", { class: "muted small" }, "계정 패스키가 이 폰에 없을 때(PC에서 만든 경우) 쓰세요."), h("button", { class: "secondary", onclick: stepPasskey }, "전용 패스키로 진행")),
+      h("details", { class: "other" }, h("summary", {}, t("onb.relock.other")), h("p", { class: "muted small" }, t("onb.relock.otherNote")), h("button", { class: "secondary", onclick: stepPasskey }, t("onb.relock.otherBtn"))),
     );
   };
 
   // 2''. 이 기기 전용 패스키(연결 코드로 계정에 붙은 경우 등)
   const stepPasskey = () => {
     const out = h("div", {});
-    const btn = h("button", {}, "패스키 만들기");
+    const btn = h("button", {}, t("onb.passkey.create"));
     btn.addEventListener("click", async () => {
       btn.disabled = true;
-      out.replaceChildren(h("p", { class: "muted" }, "기기의 생체 인증 화면을 따라 주세요."));
+      out.replaceChildren(h("p", { class: "muted" }, t("onb.passkey.follow")));
       try {
         const salt = newPrfSalt();
-        withVault(await registerPasskey(`AID 금고 ${new Date().toISOString().slice(0, 10)}`, salt), salt);
+        withVault(await registerPasskey(passkeyLabel(), salt), salt);
       } catch (e) {
         btn.disabled = false;
         if (e instanceof PrfUnsupportedError) return prfUnsupported();
@@ -335,9 +339,9 @@ function startSignup(root: HTMLElement, done: () => void, mode: "new" | "reregis
     });
     frame(
       "account",
-      "패스키 만들기",
-      h("p", {}, "이 기기의 지문·얼굴 인증으로 금고를 잠급니다."),
-      h("p", { class: "muted" }, "패스키가 Google·iCloud 비밀번호 관리자에 저장돼도 금고 암호문은 이 기기에만 있습니다."),
+      t("onb.passkey.create"),
+      h("p", {}, t("onb.passkey.body")),
+      h("p", { class: "muted" }, t("onb.passkey.syncNote")),
       btn,
       out,
     );
@@ -347,10 +351,10 @@ function startSignup(root: HTMLElement, done: () => void, mode: "new" | "reregis
   const stepVault = () => {
     const policy = recommendedPolicy();
     const out = h("div", {});
-    const btn = h("button", { id: "create-vault" }, "금고 만들기");
+    const btn = h("button", { id: "create-vault" }, t("onb.step.vault.name"));
     btn.addEventListener("click", async () => {
       btn.disabled = true;
-      out.replaceChildren(h("p", { class: "muted" }, "암호화해 저장하는 중…"));
+      out.replaceChildren(h("p", { class: "muted" }, t("onb.saving")));
       try {
         const payload: VaultPayload = { address_book: [], policy };
         const record = await sealVault(payload, reg!.prfOutput, { user_id: newUserId(), credential_id: reg!.credentialId, prf_salt: prfSalt!, meta: newMeta(reg!, "none", "") });
@@ -360,17 +364,17 @@ function startSignup(root: HTMLElement, done: () => void, mode: "new" | "reregis
         stepPush(await requestPersist());
       } catch (e) {
         btn.disabled = false;
-        out.replaceChildren(h("p", { class: "bad" }, `저장 실패: ${errorText(e)}`));
+        out.replaceChildren(h("p", { class: "bad" }, t("onb.saveFailed", { error: errorText(e) })));
       }
     });
     frame(
       "vault",
-      "금고 만들기",
-      h("p", {}, "이 기기에 금고를 만듭니다. 방금 만든 패스키(지문·얼굴 인증)로만 열립니다."),
-      h("h3", {}, "1회 한도 (추천값)"),
+      t("onb.step.vault.name"),
+      h("p", {}, t("onb.vault.body")),
+      h("h3", {}, t("onb.stored.recommendedLimits")),
       policySummary(policy),
-      h("p", { class: "muted small" }, "금고는 이 한도를 넘는 요청에 서명하지 않습니다. 설정 → 한도·키 수정에서 언제든 바꿉니다."),
-      h("p", { class: "small" }, "출금 주소록과 거래소 키는 지금 넣지 않습니다. 필요할 때 설정에서 더합니다. 거래소 키가 없는 동안 이 금고는 거래소 출금·주문에 서명하지 않습니다."),
+      h("p", { class: "muted small" }, t("onb.vault.limitsNote")),
+      h("p", { class: "small" }, t("onb.vault.noKeys")),
       btn,
       out,
     );
@@ -380,24 +384,24 @@ function startSignup(root: HTMLElement, done: () => void, mode: "new" | "reregis
   const stepPush = (persisted: boolean | null) =>
     frame(
       "push",
-      "알림 켜기",
-      h("p", { class: "ok" }, "금고를 만들었습니다."),
-      persisted === false ? h("p", { class: "muted small" }, "참고: 이 브라우저는 저장 공간이 부족하면 금고를 지울 수 있습니다. 지워지면 \"재등록\"으로 다시 만들면 됩니다.") : "",
+      t("onb.push.title"),
+      h("p", { class: "ok" }, t("onb.push.created")),
+      persisted === false ? h("p", { class: "muted small" }, t("onb.persistNote")) : "",
       pushBox(octx.api),
-      h("button", { id: "signup-finish", onclick: finish }, "다음"),
+      h("button", { id: "signup-finish", onclick: finish }, t("onb.next")),
     );
 
   // 끝: 무엇이 어디에 있는지 보여 주고 홈으로
   const finish = () =>
     mount(
       root,
-      h("header", { class: "top" }, h("h1", {}, mode === "new" ? "가입" : "금고 재등록"), h("span", { class: "badge" }, "완료")),
+      h("header", { class: "top" }, h("h1", {}, title()), h("span", { class: "badge" }, t("onb.badge.done"))),
       stepper(defs, defs.length + 1),
       h("section", { class: "card" },
-        h("h2", {}, "가입을 마쳤습니다"),
-        h("p", { class: "small" }, h("strong", {}, "다음: AI 앱 연결."), " Claude 같은 AI 앱에 플러그인(elysia AID)을 추가해야 AI가 요청을 보낼 수 있습니다. PC에서 합니다."),
-        h("button", { onclick: () => (location.hash = "#/connect-ai") }, "AI 연결 방법 보기"),
-        h("button", { class: "secondary", id: "signup-home", onclick: done }, "홈으로")),
+        h("h2", {}, t("onb.done.title")),
+        h("p", { class: "small" }, h("strong", {}, t("onb.done.nextStrong")), t("onb.done.next")),
+        h("button", { onclick: () => (location.hash = "#/connect-ai") }, t("onb.done.howTo")),
+        h("button", { class: "secondary", id: "signup-home", onclick: done }, t("common.goHome"))),
       storedSummary(true, "mexc"),
     );
 
@@ -407,8 +411,8 @@ function startSignup(root: HTMLElement, done: () => void, mode: "new" | "reregis
 /** 한도 요약(1회 한도·허용 심볼) */
 function policySummary(p: VaultPolicy): HTMLElement {
   return h("dl", { class: "kv", id: "recommended-policy" },
-    ...Object.entries(p.limits).flatMap(([asset, max]) => [h("dt", {}, `${asset} 1회 최대`), h("dd", {}, `${max} ${asset}`)]),
-    h("dt", {}, "거래 허용 심볼"), h("dd", {}, p.symbols.map((s) => s.symbol).join(", ") || "없음"));
+    ...Object.entries(p.limits).flatMap(([asset, max]) => [h("dt", {}, t("onb.policy.perTx", { asset })), h("dd", {}, `${max} ${asset}`)]),
+    h("dt", {}, t("onb.policy.symbols")), h("dd", {}, p.symbols.map((s) => s.symbol).join(", ") || t("onb.policy.none")));
 }
 
 interface DemoDraft {
@@ -431,44 +435,44 @@ function startDemoOnboarding(root: HTMLElement, done: () => void, mode: "new" | 
   const defs = stepDefs(false, mock, venue);
   const U = venueName("upbit");
 
-  const frame = (id: StepId, title: string, ...body: (Node | string | false)[]) => {
+  const frame = (id: StepId, heading: string, ...body: (Node | string | false)[]) => {
     const step = stepNo(defs, id);
     return mount(
       root,
       h("header", { class: "top" },
-        h("h1", {}, mode === "new" ? "금고 등록" : "금고 재등록"),
-        h("span", {}, h("span", { class: "badge" }, venueName(venue)), " ", h("span", { class: "badge" }, `${step}/${defs.length}`))),
+        h("h1", {}, mode === "new" ? t("onb.demo.title") : t("onb.reregister.title")),
+        h("span", {}, h("span", { class: "badge" }, venueName(venue)), " ", stepBadge(step, defs.length))),
       stepper(defs, step),
-      h("section", { class: "card" }, h("h2", {}, title), ...body),
-      h("button", { class: "link", onclick: () => { if (confirm("등록을 그만둘까요? 입력한 내용은 저장되지 않습니다.")) done(); } }, "그만두기"),
+      h("section", { class: "card" }, h("h2", {}, heading), ...body),
+      h("button", { class: "link", onclick: () => { if (confirm(t("onb.demo.quitConfirm"))) done(); } }, t("onb.quit")),
     );
   };
 
   // 1. 홈 화면
-  const step1 = () => frame("home", "홈 화면에서 실행", ...homeBody(step2));
+  const step1 = () => frame("home", t("onb.home.title"), ...homeBody(step2));
 
   // 2. 패스키
   const step2 = () => {
     const out = h("div", {});
-    const btn = h("button", {}, "패스키 만들기");
+    const btn = h("button", {}, t("onb.passkey.create"));
     btn.addEventListener("click", async () => {
       btn.disabled = true;
-      out.replaceChildren(h("p", { class: "muted" }, "기기의 생체 인증 화면을 따라 주세요."));
+      out.replaceChildren(h("p", { class: "muted" }, t("onb.passkey.follow")));
       try {
         d.prfSalt = newPrfSalt();
-        d.reg = await registerPasskey(`AID 금고 ${new Date().toISOString().slice(0, 10)}`, d.prfSalt);
+        d.reg = await registerPasskey(passkeyLabel(), d.prfSalt);
         step3();
       } catch (e) {
         btn.disabled = false;
-        if (e instanceof PrfUnsupportedError) return frame("account", "이 기기에서는 등록할 수 없습니다", ...prfUnsupportedBody(done));
+        if (e instanceof PrfUnsupportedError) return frame("account", t("onb.prf.titleDemo"), ...prfUnsupportedBody(done));
         out.replaceChildren(h("p", { class: "bad" }, errorText(e)));
       }
     });
     frame(
       "account",
-      "패스키 만들기",
-      h("p", {}, "이 기기의 지문·얼굴 인증으로 금고를 잠급니다. 거래소 키는 이 패스키로만 풀 수 있습니다."),
-      h("p", { class: "muted" }, "패스키가 Google·iCloud 비밀번호 관리자에 저장돼도 금고 암호문은 이 기기에만 있습니다."),
+      t("onb.passkey.create"),
+      h("p", {}, t("onb.passkey.bodyDemo")),
+      h("p", { class: "muted" }, t("onb.passkey.syncNote")),
       btn,
       out,
     );
@@ -484,26 +488,26 @@ function startDemoOnboarding(root: HTMLElement, done: () => void, mode: "new" | 
       if (test.ok) d.addressBook.push(test.entry);
     }
     const box = h("div", {});
-    const next = h("button", { onclick: step4 }, "다음");
+    const next = h("button", { onclick: step4 }, t("onb.next"));
     const redraw = () => {
       next.disabled = d.addressBook.length !== 1;
       const e = d.addressBook[0];
       if (e) {
         box.replaceChildren(
           h("div", { class: "card" },
-            h("strong", {}, e.label), " ", h("span", { class: "badge" }, `${e.netWork} 네트워크`),
+            h("strong", {}, e.label), " ", h("span", { class: "badge" }, t("onb.addr.network", { net: e.netWork })),
             h("div", { class: "mono" }, e.address),
-            e.secondary_address && h("div", { class: "small" }, "메모·태그 ", h("span", { class: "mono" }, e.secondary_address)),
-            h("button", { class: "link", onclick: () => { d.addressBook = []; redraw(); } }, "삭제하고 다른 지갑 입력")),
-          h("p", { class: "muted small" }, `${U}는 거래소당 출금 지갑 1개만 등록합니다. 둘 이상이면 금고가 ${U} 출금에 서명하지 않습니다.`),
+            e.secondary_address && h("div", { class: "small" }, t("onb.addr.memoTag"), h("span", { class: "mono" }, e.secondary_address)),
+            h("button", { class: "link", onclick: () => { d.addressBook = []; redraw(); } }, t("onb.addr.replace"))),
+          h("p", { class: "muted small" }, t("onb.addr.upbitOne", { venue: U })),
         );
         return;
       }
-      const label = h("input", { placeholder: "예: 내 메타마스크", maxlength: "64" });
+      const label = h("input", { placeholder: t("onb.addr.labelPlaceholder"), maxlength: "64" });
       const net = h("input", { value: "ETH", maxlength: "32", autocapitalize: "characters", list: "upbit-networks" });
       const networks = h("datalist", { id: "upbit-networks" }, ...UPBIT_NET_TYPES.map((n) => h("option", { value: n })));
       const addr = h("input", { placeholder: "0x…", maxlength: "128", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
-      const memo = h("input", { placeholder: "없으면 비워 두세요", maxlength: "128", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
+      const memo = h("input", { placeholder: t("onb.addr.memoPlaceholder"), maxlength: "128", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
       const err = h("p", { class: "bad" });
       const add = () => {
         const r = parseUpbitWallet({ label: label.value, netWork: net.value, address: addr.value, memo: memo.value });
@@ -512,20 +516,20 @@ function startDemoOnboarding(root: HTMLElement, done: () => void, mode: "new" | 
         redraw();
       };
       box.replaceChildren(
-        h("label", {}, "라벨"), label,
-        h("label", {}, `네트워크 (${U} net_type)`), net, networks,
-        h("p", { class: "muted small" }, `${U} 출금 화면의 네트워크 코드와 같아야 합니다(예: ETH, BTC, TRX).`),
-        h("label", {}, "주소"), addr,
-        h("label", {}, "메모·태그 (XRP 등 필요한 경우만)"), memo,
+        h("label", {}, t("onb.addr.label")), label,
+        h("label", {}, t("onb.addr.upbitNetwork", { venue: U })), net, networks,
+        h("p", { class: "muted small" }, t("onb.addr.upbitNetworkNote", { venue: U })),
+        h("label", {}, t("onb.addr.address")), addr,
+        h("label", {}, t("onb.addr.memoLabel")), memo,
         err,
-        h("button", { class: "secondary", onclick: add }, "지갑 등록"),
+        h("button", { class: "secondary", onclick: add }, t("onb.addr.registerWallet")),
       );
     };
     frame(
       "address",
-      "출금 주소록",
-      h("p", {}, "출금은 여기 등록한 본인 지갑으로만 할 수 있습니다. AI는 라벨로만 요청합니다."),
-      h("p", { class: "muted small" }, `${U}라 실제 지갑이 필요 없습니다. 테스트 지갑 주소를 넣어 두었습니다.`),
+      t("onb.step.address.name"),
+      h("p", {}, t("onb.addr.body")),
+      h("p", { class: "muted small" }, t("onb.addr.upbitTest", { venue: U })),
       box,
       next,
     );
@@ -538,12 +542,12 @@ function startDemoOnboarding(root: HTMLElement, done: () => void, mode: "new" | 
       list.replaceChildren(...d.addressBook.map((e, i) => addressRow(e, () => { d.addressBook.splice(i, 1); editor.redraw(); })));
       next.disabled = d.addressBook.length === 0;
     }, { label: DEMO_DEFAULT.to_label, address: DEMO_DEFAULT.address });
-    const next = h("button", { onclick: step4 }, "다음");
+    const next = h("button", { onclick: step4 }, t("onb.next"));
     frame(
       "address",
-      "출금 주소록",
-      h("p", {}, "출금은 여기 등록한 본인 지갑으로만 할 수 있습니다. AI는 라벨로만 요청합니다."),
-      h("p", { class: "badge" }, "데모 모드: 더미 주소가 채워져 있습니다. 그대로 추가하세요."),
+      t("onb.step.address.name"),
+      h("p", {}, t("onb.addr.body")),
+      h("p", { class: "badge" }, t("onb.addr.demoBadge")),
       list,
       ...editor.fields,
       next,
@@ -553,7 +557,7 @@ function startDemoOnboarding(root: HTMLElement, done: () => void, mode: "new" | 
 
   // 4(업비트). 가상 업비트 테스트 키: 이 폰에서 만든다(시크릿은 HMAC-SHA512 추출 불가 키로만 남는다). 직접 입력 칸은 두지 않는다.
   const step4Upbit = () => {
-    const use = h("button", { id: "mock-key" }, `${U} 테스트 거래 키 사용`);
+    const use = h("button", { id: "mock-key" }, t("onb.key.useTest", { venue: U }));
     use.addEventListener("click", () => {
       const k = newMockKey();
       d.accessKey = k.accessKey;
@@ -562,10 +566,10 @@ function startDemoOnboarding(root: HTMLElement, done: () => void, mode: "new" | 
     });
     frame(
       "key",
-      `거래 키 (${U})`,
-      h("p", {}, "거래소에서 키를 발급할 필요가 없습니다. 버튼을 누르면 이 폰이 연습용 거래 키를 만듭니다."),
-      h("p", { class: "muted small" }, "데모 모드: 서버 없이 이 폰에서만 서명을 확인합니다."),
-      h("p", { class: "muted small" }, TRADE_KEY_AS_COMBINED),
+      t("onb.step.key.upbit.name", { venue: U }),
+      h("p", {}, t("onb.key.upbitBody")),
+      h("p", { class: "muted small" }, t("onb.key.demoNote")),
+      h("p", { class: "muted small" }, tradeKeyAsCombined()),
       use,
     );
   };
@@ -576,27 +580,27 @@ function startDemoOnboarding(root: HTMLElement, done: () => void, mode: "new" | 
     const ak = h("input", { autocomplete: "off", autocapitalize: "off", spellcheck: "false", maxlength: "128" });
     const sk = h("input", { type: "password", autocomplete: "off", autocapitalize: "off", spellcheck: "false", maxlength: "256" });
     const err = h("p", { class: "bad" });
-    const notice = h("p", { class: "warn small", hidden: true, id: "combined-notice" }, COMBINED_KEY_NOTICE);
+    const notice = h("p", { class: "warn small", hidden: true, id: "combined-notice" }, combinedKeyNotice());
     const both = h("input", { type: "checkbox", id: "key-has-withdraw" });
     both.addEventListener("change", () => (notice.hidden = !both.checked));
     const nextBtn = h("button", {
       onclick: () => {
         const a = ak.value.trim(), s = sk.value.trim();
-        if (!a || !s) return void (err.textContent = "두 값을 모두 입력하세요.");
+        if (!a || !s) return void (err.textContent = t("onb.key.bothRequired"));
         d.accessKey = a;
         d.secretKey = s;
         sk.value = "";
         step5();
       },
-    }, "다음");
+    }, t("onb.next"));
     frame(
       "key",
-      "MEXC 거래 키",
-      h("p", { class: "muted" }, "이 키는 이 기기 금고에만 암호화돼 저장되고 서버·PC·AI로 보내지 않습니다."),
-      h("p", { class: "muted small" }, TRADE_KEY_AS_COMBINED),
+      t("onb.step.key.mexc.name"),
+      h("p", { class: "muted" }, t("onb.key.mexcBody")),
+      h("p", { class: "muted small" }, tradeKeyAsCombined()),
       h("label", {}, "Access Key"), ak,
       h("label", {}, "Secret Key"), sk,
-      h("label", { class: "check" }, both, " 이 키에 출금 권한도 켰습니다(키 하나로 거래·출금)"),
+      h("label", { class: "check" }, both, t("onb.key.hasWithdraw")),
       notice,
       err,
       nextBtn,
@@ -609,13 +613,13 @@ function startDemoOnboarding(root: HTMLElement, done: () => void, mode: "new" | 
     const err = h("p", { class: "bad" });
     frame(
       "policy",
-      "금고 한도",
-      h("p", {}, "서버나 AI가 무엇을 보내든, 금고는 이 한도를 넘는 요청에 서명하지 않습니다. 1회 기준 수량입니다."),
+      t("onb.limits.title"),
+      h("p", {}, t("onb.limits.body")),
       limitsDiagram(null, venue),
       venue === "upbit"
-        ? h("p", { class: "muted small" }, "비운 자산은 요청이 와도 서명하지 않습니다.")
-        : h("p", { class: "muted small" }, "매수는 결제 자산(USDT), 매도·출금은 그 자산(EL 등)의 한도가 있어야 합니다. 비운 자산은 요청이 와도 서명하지 않습니다."),
-      mock && h("p", { class: "muted small" }, "연습용 기본값을 채워 두었습니다. 그대로 진행해도 됩니다."),
+        ? h("p", { class: "muted small" }, t("onb.limits.emptyUpbit"))
+        : h("p", { class: "muted small" }, t("onb.limits.emptyMexc")),
+      mock && h("p", { class: "muted small" }, t("onb.limits.mockDefaults")),
       ...form.fields,
       err,
       h("button", {
@@ -625,14 +629,14 @@ function startDemoOnboarding(root: HTMLElement, done: () => void, mode: "new" | 
           d.policy = policy;
           void step6();
         },
-      }, "다음"),
+      }, t("onb.next")),
     );
   };
 
   // 6. 저장
   const step6 = async () => {
-    const out = h("div", {}, h("p", { class: "muted" }, "암호화해 저장하는 중…"));
-    frame("save", "저장", out);
+    const out = h("div", {}, h("p", { class: "muted" }, t("onb.saving")));
+    frame("save", t("onb.step.save.name"), out);
     try {
       // #2: 시크릿은 여기서 추출 불가 키로 바꾸고 바로 버린다. payload에는 키 id만 봉인한다.
       const sk = await newSigningKey(d.secretKey!, new Date(), venue);
@@ -644,19 +648,19 @@ function startDemoOnboarding(root: HTMLElement, done: () => void, mode: "new" | 
       d.reg = undefined;
       const persisted = await requestPersist();
       out.replaceChildren(
-        h("p", { class: "ok" }, "금고를 저장했습니다."),
-        h("p", { class: "muted small" }, TRADE_KEY_AS_COMBINED),
+        h("p", { class: "ok" }, t("onb.saved")),
+        h("p", { class: "muted small" }, tradeKeyAsCombined()),
         h("p", { class: "small next-hint" }, nextStageHint(["combined"]) ?? ""),
         persisted === false
-          ? h("p", { class: "muted small" }, "참고: 이 브라우저는 저장 공간이 부족하면 금고를 지울 수 있습니다. 지워지면 \"재등록\"으로 다시 만들면 됩니다.")
+          ? h("p", { class: "muted small" }, t("onb.persistNote"))
           : "",
-        h("button", { onclick: done }, "완료"),
+        h("button", { onclick: done }, t("onb.finish")),
       );
       root.querySelector("ol.stepper")?.replaceWith(stepper(defs, defs.length + 1));
       root.querySelector("section.card")?.after(storedSummary(false, venue));
       root.querySelector(":scope > button.link")?.remove();
     } catch (e) {
-      out.replaceChildren(h("p", { class: "bad" }, `저장 실패: ${errorText(e)}`), h("button", { class: "secondary", onclick: done }, "처음으로"));
+      out.replaceChildren(h("p", { class: "bad" }, t("onb.saveFailed", { error: errorText(e) })), h("button", { class: "secondary", onclick: done }, t("onb.restart")));
     }
   };
 
@@ -668,7 +672,7 @@ export function addressRow(e: AddressBookEntry, onRemove: () => void): HTMLEleme
   return h("div", { class: "card" },
     h("strong", {}, e.label), " ", h("span", { class: "badge" }, e.netWork),
     h("div", { class: "mono" }, e.address),
-    h("button", { class: "link", onclick: onRemove }, "삭제"));
+    h("button", { class: "link", onclick: onRemove }, t("onb.addr.delete")));
 }
 
 /**
@@ -677,7 +681,7 @@ export function addressRow(e: AddressBookEntry, onRemove: () => void): HTMLEleme
  * (가상거래소가 없어 테스트 주소로 할 일이 없다).
  */
 export function addressEditor(list: AddressBookEntry[], changed: () => void, initial: { label?: string; address?: string } = {}): { fields: HTMLElement[]; redraw: () => void } {
-  const label = h("input", { placeholder: "예: 내 메타마스크", maxlength: "64", value: initial.label });
+  const label = h("input", { placeholder: t("onb.addr.labelPlaceholder"), maxlength: "64", value: initial.label });
   const net = h("input", { value: "ETH", maxlength: "32", autocapitalize: "characters", list: "networks" });
   const networks = h("datalist", { id: "networks" }, ...["ETH", "BTC", "TRX", "BSC", "SOL"].map((n) => h("option", { value: n })));
   const addr = h("input", { placeholder: "0x…", maxlength: "128", autocomplete: "off", autocapitalize: "off", spellcheck: "false", value: initial.address });
@@ -686,20 +690,20 @@ export function addressEditor(list: AddressBookEntry[], changed: () => void, ini
     err.textContent = "";
     const entry = { label: label.value.trim(), netWork: net.value.trim().toUpperCase(), address: addr.value.trim() };
     const parsed = AddressBookEntry.safeParse(entry);
-    if (!parsed.success) return void (err.textContent = "라벨·네트워크·주소를 모두 입력하세요.");
-    if (/^0x/i.test(entry.address) && !/^0x[0-9a-fA-F]{40}$/.test(entry.address)) return void (err.textContent = "EVM 주소는 0x + 16진수 40자리입니다.");
-    if (list.some((e) => e.label === entry.label)) return void (err.textContent = "같은 라벨이 이미 있습니다.");
+    if (!parsed.success) return void (err.textContent = t("onb.addr.errAll"));
+    if (/^0x/i.test(entry.address) && !/^0x[0-9a-fA-F]{40}$/.test(entry.address)) return void (err.textContent = t("onb.addr.errEvm"));
+    if (list.some((e) => e.label === entry.label)) return void (err.textContent = t("onb.addr.errDupLabel"));
     list.push(parsed.data);
     label.value = addr.value = "";
     changed();
   };
   return {
     fields: [
-      h("label", {}, "라벨"), label,
-      h("label", {}, "네트워크 (MEXC 표기)"), net, networks,
-      h("label", {}, "주소"), addr,
+      h("label", {}, t("onb.addr.label")), label,
+      h("label", {}, t("onb.addr.mexcNetwork")), net, networks,
+      h("label", {}, t("onb.addr.address")), addr,
       err,
-      h("button", { class: "secondary", id: "address-add", onclick: add }, "주소 추가"),
+      h("button", { class: "secondary", id: "address-add", onclick: add }, t("onb.addr.add")),
     ],
     redraw: changed,
   };
@@ -708,12 +712,13 @@ export function addressEditor(list: AddressBookEntry[], changed: () => void, ini
 /** 새 승인 요청 알림 켜기(권한 요청은 버튼 탭 안에서) */
 function pushBox(api: VaultApi): HTMLElement {
   const out = h("p", { class: "small" });
-  const btn = h("button", { class: "secondary", id: "signup-push" }, "알림 켜기 (권장)");
+  const btn = h("button", { class: "secondary", id: "signup-push" }, t("onb.push.btn"));
   btn.addEventListener("click", async () => {
     btn.disabled = true;
     try {
       const r = await enablePush(api);
       out.className = r === "subscribed" ? "ok small" : "warn small";
+      // 결과 문장은 push.ts(다른 화면 묶음)의 표를 그대로 쓴다
       out.textContent = pushSetupText[r];
       if (r !== "subscribed") btn.disabled = false;
     } catch (e) {
@@ -722,7 +727,7 @@ function pushBox(api: VaultApi): HTMLElement {
       out.textContent = errorText(e);
     }
   });
-  return h("div", {}, h("p", { class: "muted small" }, "AI가 승인 요청을 보내면 폰에 알림이 옵니다. 알림에는 금액·주소가 들어가지 않습니다."), btn, out);
+  return h("div", {}, h("p", { class: "muted small" }, t("onb.push.note")), btn, out);
 }
 
 export { hint };

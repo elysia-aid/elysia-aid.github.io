@@ -1,4 +1,6 @@
 import { PHANTOM_RELAY_API, PhantomRelayTakeResponse, type PhantomRedirectParams } from "@elysia-aid/shared";
+// 이 파일의 지역 변수 t(기기 토큰)와 겹치지 않게 tr로 들여온다
+import { t as tr } from "../i18n/index.js";
 
 /**
  * Phantom 응답 중계 서버 API(이슈 #104). 계약과 이유는 shared/src/phantom-relay-api.ts.
@@ -22,7 +24,8 @@ export class PhantomRelayError extends Error {
 
 async function errorOf(res: Response): Promise<Error> {
   const j = (await res.json().catch(() => null)) as { error?: unknown } | null;
-  return new PhantomRelayError(res.status, j && typeof j.error === "string" ? j.error.slice(0, 200) : `서버 오류 ${res.status}`);
+  // j.error는 서버가 준 문구다(그대로 보인다)
+  return new PhantomRelayError(res.status, j && typeof j.error === "string" ? j.error.slice(0, 200) : tr("phx.err.server", { status: res.status }));
 }
 
 export class HttpPhantomRelayApi implements PhantomRelayApi {
@@ -34,7 +37,7 @@ export class HttpPhantomRelayApi implements PhantomRelayApi {
 
   private async post(path: string, body?: unknown): Promise<Response> {
     const t = this.token();
-    if (!t) throw new Error("서버에 연결된 기기가 아닙니다. 먼저 계정을 연결하세요.");
+    if (!t) throw new Error(tr("phx.err.notDevice"));
     const res = await this.fetchImpl(this.origin + path, {
       method: "POST",
       headers: { Authorization: `Bearer ${t}`, ...(body ? { "Content-Type": "application/json" } : {}) },

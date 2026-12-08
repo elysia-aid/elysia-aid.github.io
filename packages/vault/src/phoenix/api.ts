@@ -15,6 +15,8 @@ import {
   type PhoenixDelegatePrepareRequest,
   type PhoenixRejectRequest,
 } from "@elysia-aid/shared";
+// 이 파일의 지역 변수 t(기기 토큰)와 겹치지 않게 tr로 들여온다
+import { t as tr } from "../i18n/index.js";
 
 /**
  * Phoenix 수동 주문 서버 API(#100). 다른 금고 API와 같이 기기 토큰으로 부른다. 응답은 모두 shared 스키마로 검사한다.
@@ -44,7 +46,7 @@ export class HttpPhoenixApi implements PhoenixApi {
 
   private async call(method: "GET" | "POST", path: string, body?: unknown): Promise<unknown> {
     const t = this.token();
-    if (!t) throw new Error("서버에 연결된 기기가 아닙니다. 먼저 계정을 연결하세요.");
+    if (!t) throw new Error(tr("phx.err.notDevice"));
     const res = await this.fetchImpl(this.origin + path, {
       method,
       headers: { Authorization: `Bearer ${t}`, ...(body ? { "Content-Type": "application/json" } : {}) },
@@ -56,7 +58,8 @@ export class HttpPhoenixApi implements PhoenixApi {
     if (res.status === 204) return null;
     if (!res.ok) {
       const j = (await res.json().catch(() => null)) as { error?: unknown } | null;
-      const msg = j && typeof j.error === "string" ? j.error.slice(0, 200) : `서버 오류 ${res.status}`;
+      // j.error는 서버가 준 문구다(그대로 보인다)
+      const msg = j && typeof j.error === "string" ? j.error.slice(0, 200) : tr("phx.err.server", { status: res.status });
       throw new Error(msg);
     }
     return res.json();
@@ -120,7 +123,8 @@ export class HttpPhoenixHandoffApi implements PhoenixHandoffApi {
     });
     if (!res.ok) {
       const j = (await res.json().catch(() => null)) as { error?: unknown } | null;
-      throw new Error(j && typeof j.error === "string" ? j.error.slice(0, 200) : `서버 오류 ${res.status}`);
+      // j.error는 서버가 준 문구다(그대로 보인다)
+      throw new Error(j && typeof j.error === "string" ? j.error.slice(0, 200) : tr("phx.err.server", { status: res.status }));
     }
     return res.json();
   }

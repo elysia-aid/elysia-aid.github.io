@@ -3,6 +3,8 @@
  * - phone(청록, 자물쇠): 이 폰에만 저장되는 것(실행 키, 금고 한도, 주소록 원본)
  * - cloud(파랑, 구름): AID 서버에 있는 것(계정, 조회 키, 주소록 사본, 승인 기록)
  */
+import { t } from "../i18n/index.js";
+
 const NS = "http://www.w3.org/2000/svg";
 
 const SHAPES: Record<"lock" | "cloud", [string, Record<string, string>][]> = {
@@ -26,10 +28,11 @@ export function icon(kind: "lock" | "cloud"): SVGSVGElement {
 }
 
 export type Place = "phone" | "cloud";
-const DEFAULT_TEXT: Record<Place, string> = { phone: "이 폰에만", cloud: "AID 서버" };
+/** 칩 기본 문구(그릴 때 지금 언어, #134) */
+const defaultText = (place: Place): string => (place === "phone" ? t("onb.stored.phoneOnly") : t("onb.stored.server"));
 
 /** 저장 위치 칩 */
-export function chip(place: Place, text = DEFAULT_TEXT[place]): HTMLSpanElement {
+export function chip(place: Place, text = defaultText(place)): HTMLSpanElement {
   const el = document.createElement("span");
   el.className = `chip ${place}`;
   el.append(icon(place === "phone" ? "lock" : "cloud"), document.createTextNode(text));
@@ -44,10 +47,11 @@ export function accountLine(a: { name: string | null; code: string }): HTMLEleme
   const el = document.createElement("div");
   el.className = "account-line";
   const name = document.createElement("strong");
-  name.textContent = a.name ?? "이름 없는 계정";
+  // 계정 이름(a.name)은 서버가 준 값이라 번역하지 않는다
+  name.textContent = a.name ?? t("onb.space.unnamed");
   const code = document.createElement("span");
   code.className = "account-code";
   code.textContent = a.code;
-  el.append(chip("cloud", "이 금고의 계정"), " ", name, " · 계정 코드 ", code);
+  el.append(chip("cloud", t("onb.space.thisAccount")), " ", name, t("onb.space.code"), code);
   return el;
 }

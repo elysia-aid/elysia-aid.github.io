@@ -2,12 +2,12 @@ import { describe, expect, it } from "vitest";
 import { MexcSigner } from "@elysia-aid/shared";
 import { hasExchangeKey, hasVirtualKeys, newPrfSalt, openVault, sealVault, VaultPayload, vaultKeys, type VaultRecord } from "../src/envelope.js";
 import { base58Encode } from "@elysia-aid/shared";
-import { loadPhoenixDelegateKey, loadRecord, loadSigningKey, savePhoenixDelegateKey, saveNewKeylessVault, saveRecord, saveSigningKey, VAULT_EXISTS } from "../src/store.js";
+import { loadPhoenixDelegateKey, loadRecord, loadSigningKey, savePhoenixDelegateKey, saveNewKeylessVault, saveRecord, saveSigningKey, vaultExistsText } from "../src/store.js";
 import { newPhoenixDelegateKey } from "../src/phoenix/flow.js";
 import { openPhoenixPrivateKey, phoenixKeyBinding } from "../src/phoenix/sealed-key.js";
 import { onboardingRoute } from "../src/ui/onboarding.js";
 import { newSigningKey } from "../src/signing-key.js";
-import { NO_EXCHANGE_KEY, openWithPrf, viewWithPrf } from "../src/session.js";
+import { noExchangeKeyText, openWithPrf, viewWithPrf } from "../src/session.js";
 import { addExchangeKey, addVaultKey, listVaultKeys, readAddressBookForEdit, readPolicyForEdit, replaceExecutionKey, replaceVaultKey, updateAddressBook, updatePolicy } from "../src/vault-edit.js";
 import { recommendedPolicy } from "../src/ui/policy-form.js";
 import { vaultKeyRows } from "../src/ui/home.js";
@@ -70,7 +70,7 @@ describe("keyless vault: open, view and refuse to sign (#128)", () => {
   it("never produces a signer: opening for signing fails closed with a clear message", async () => {
     const name = db();
     const r = await setupKeyless(name);
-    await expect(openWithPrf(r, prf, name)).rejects.toThrow(NO_EXCHANGE_KEY);
+    await expect(openWithPrf(r, prf, name)).rejects.toThrow(noExchangeKeyText());
     expect(await loadSigningKey(name)).toBeNull();
   });
 
@@ -90,7 +90,7 @@ describe("keyless vault: open, view and refuse to sign (#128)", () => {
   it("key management refuses a keyless vault until a key is added", async () => {
     const name = db();
     const r = await setupKeyless(name);
-    await expect(listVaultKeys(r, prf, name)).rejects.toThrow(NO_EXCHANGE_KEY);
+    await expect(listVaultKeys(r, prf, name)).rejects.toThrow(noExchangeKeyText());
   });
 
   it("limits can still be changed on a keyless vault", async () => {
@@ -226,7 +226,7 @@ describe("sign-up never overwrites an existing vault (#128 ops review)", () => {
     const phoenix = await addPhoenixKey(r, name);
     const signing = await loadSigningKey(name);
     const other = await sealVault({ address_book: [], policy: recommendedPolicy() }, prf, { ...seal, user_id: "usr_other", prf_salt: newPrfSalt() });
-    await expect(saveNewKeylessVault(other, name)).rejects.toThrow(VAULT_EXISTS);
+    await expect(saveNewKeylessVault(other, name)).rejects.toThrow(vaultExistsText());
     expect(await loadRecord(name)).toEqual(r);
     expect((await loadSigningKey(name))?.id).toBe(signing!.id);
     expect(await loadPhoenixDelegateKey(name)).toEqual(phoenix);

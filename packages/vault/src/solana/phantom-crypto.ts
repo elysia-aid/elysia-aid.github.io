@@ -1,6 +1,7 @@
 import { x25519 } from "@noble/curves/ed25519";
 import { hsalsa, xsalsa20poly1305 } from "@noble/ciphers/salsa.js";
 import { PHANTOM_DATA_MAX_CHARS, base58Encode } from "@elysia-aid/shared";
+import { t } from "../i18n/index.js";
 
 /**
  * Phantom 딥링크 암호화(이슈 #104). Phantom 문서(docs.phantom.com/phantom-deeplinks/encryption)는 "x25519 키쌍의 Diffie-Hellman으로 만든
@@ -79,14 +80,14 @@ export function dappPublicKey(secretKey: Uint8Array): Uint8Array {
 
 /** TweetNaCl box.before와 같은 공유 키. 상대 공개키가 이상해서 공유 비밀이 0이면 거부한다 */
 export function phantomSharedKey(theirPublicKey: Uint8Array, mySecretKey: Uint8Array): Uint8Array {
-  if (theirPublicKey.length !== 32 || mySecretKey.length !== 32) throw new Error("Phantom 암호 키 길이가 올바르지 않습니다.");
+  if (theirPublicKey.length !== 32 || mySecretKey.length !== 32) throw new Error(t("phx.crypto.keyLen"));
   let shared: Uint8Array;
   try {
     shared = x25519.getSharedSecret(mySecretKey, theirPublicKey);
   } catch {
-    throw new Error("Phantom 공개키가 올바르지 않습니다.");
+    throw new Error(t("phx.dl.badPubKey"));
   }
-  if (shared.every((b) => b === 0)) throw new Error("Phantom 공개키가 올바르지 않습니다.");
+  if (shared.every((b) => b === 0)) throw new Error(t("phx.dl.badPubKey"));
   const out = new Uint32Array(8);
   hsalsa(SIGMA, toWords(shared), new Uint32Array(4), out);
   return fromWords(out);
@@ -94,7 +95,7 @@ export function phantomSharedKey(theirPublicKey: Uint8Array, mySecretKey: Uint8A
 
 /** JSON 값을 공유 키로 암호화한다. 돌려준 nonce·payload는 base58 */
 export function encryptPhantomPayload(value: unknown, sharedKey: Uint8Array, nonce: Uint8Array = crypto.getRandomValues(new Uint8Array(24))): { nonce: string; payload: string } {
-  if (nonce.length !== 24) throw new Error("nonce는 24바이트입니다.");
+  if (nonce.length !== 24) throw new Error(t("phx.crypto.nonce24"));
   const ct = xsalsa20poly1305(sharedKey, nonce).encrypt(enc.encode(JSON.stringify(value)));
   return { nonce: base58Encode(nonce), payload: base58Encode(ct) };
 }
@@ -110,18 +111,18 @@ export function decryptPhantomPayload(data: string, nonce: string, sharedKey: Ui
     n = base58DecodeLong(nonce, 64);
     ct = base58DecodeLong(data);
   } catch {
-    throw new Error("Phantom 응답 형식이 올바르지 않습니다.");
+    throw new Error(t("phx.crypto.format"));
   }
-  if (n.length !== 24) throw new Error("Phantom 응답 nonce 길이가 올바르지 않습니다.");
+  if (n.length !== 24) throw new Error(t("phx.dl.nonceLen"));
   let pt: Uint8Array;
   try {
     pt = xsalsa20poly1305(sharedKey, n).decrypt(ct);
   } catch {
-    throw new Error("Phantom 응답을 풀지 못했습니다(다른 세션의 응답이거나 바뀐 값입니다). 쓰지 않습니다.");
+    throw new Error(t("phx.crypto.decrypt"));
   }
   try {
     return JSON.parse(dec.decode(pt)) as unknown;
   } catch {
-    throw new Error("Phantom 응답 내용이 JSON이 아닙니다.");
+    throw new Error(t("phx.crypto.notJson"));
   }
 }

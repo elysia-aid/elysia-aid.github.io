@@ -2,6 +2,8 @@
  * 아주 작은 DOM 도우미. 문자열은 항상 textContent로 넣는다(innerHTML 금지).
  * 서버가 보낸 값(라벨, intent_text 등)이 마크업으로 해석되지 않게 한다.
  */
+import { t } from "./i18n/index.js";
+
 type Child = Node | string | number | false | null | undefined;
 type Attrs = Record<string, string | boolean | ((e: Event) => void) | undefined>;
 
@@ -32,7 +34,7 @@ export function mount(root: HTMLElement, ...children: Child[]): void {
 }
 
 export function errorText(e: unknown): string {
-  if (e instanceof DOMException && e.name === "NotAllowedError") return "인증이 취소되었거나 시간이 지났습니다.";
+  if (e instanceof DOMException && e.name === "NotAllowedError") return t("common.authCancelled");
   return e instanceof Error ? e.message : String(e);
 }
 
@@ -43,9 +45,9 @@ export function copyButton(text: string, label: string, cls = "secondary"): HTML
   btn.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(text);
-      out.textContent = " 복사했습니다.";
+      out.textContent = t("common.copied");
     } catch {
-      out.textContent = " 복사하지 못했습니다. 직접 적어 두세요.";
+      out.textContent = t("common.copyFailed");
     }
   });
   return h("span", { class: "copy" }, btn, out);

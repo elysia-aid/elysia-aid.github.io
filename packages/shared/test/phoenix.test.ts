@@ -310,3 +310,27 @@ test("phoenix: 읽기 탐침 R1(주인·위임 키)·R2(스왑 차단 비트)", 
   assert.equal(phoenixReadProbe(wrongDisc, exp).r1.ok, false);
   assert.equal(decodePhoenixTraderAccount(traderData({ authority: w, positionAuthority: d, bits: 2, pda: 1 })).positionAuthority, d);
 });
+
+test("phoenix: 탐침·상한 결과는 금고가 화면 언어로 쓸 코드와 숫자를 함께 준다(#134)", () => {
+  const w = fakeKey("wallet"), d = fakeKey("delegate");
+  const exp = { authority: w, delegate: d, traderPdaIndex: 1 };
+  const code = (o: Parameters<typeof traderData>[0]) => phoenixReadProbe(traderData(o), exp);
+  assert.deepEqual([code({ authority: w, positionAuthority: d, bits: 2, pda: 1 }).r1.code, code({ authority: w, positionAuthority: d, bits: 2, pda: 1 }).r2.code], ["ok", "swap_disabled"]);
+  assert.equal(code({ authority: w, positionAuthority: d, bits: 1, pda: 1 }).r2.code, "swap_enabled");
+  assert.equal(code({ authority: w, positionAuthority: w, bits: 2, pda: 1 }).r1.code, "no_delegate");
+  assert.equal(code({ authority: w, positionAuthority: fakeKey("x"), bits: 2, pda: 1 }).r1.code, "other_delegate");
+  assert.equal(code({ authority: fakeKey("x"), positionAuthority: d, bits: 2, pda: 1 }).r1.code, "wrong_authority");
+  assert.equal(code({ authority: w, positionAuthority: d, bits: 2, pda: 2 }).r1.code, "wrong_index");
+  assert.deepEqual([phoenixReadProbe(null, exp).r1.code, phoenixReadProbe(null, exp).r2.code], ["no_account", "no_account"]);
+  const bad = traderData({ authority: w, positionAuthority: d, bits: 2, pda: 1 });
+  bad[0] ^= 1;
+  assert.deepEqual([phoenixReadProbe(bad, exp).r1.code, phoenixReadProbe(bad, exp).r2.code], ["unreadable", "unreadable"]);
+  // ok와 코드가 어긋나지 않는다
+  for (const p of [code({ authority: w, positionAuthority: d, bits: 2, pda: 1 }), code({ authority: w, positionAuthority: w, bits: 1, pda: 1 })]) {
+    assert.equal(p.r1.ok, p.r1.code === "ok");
+    assert.equal(p.r2.ok, p.r2.code === "swap_disabled");
+  }
+  assert.deepEqual(checkPhoenixLimits(100_000_001n, 0n), { reason: "order_cap", detail: checkPhoenixLimits(100_000_001n, 0n)!.detail, limit_usdc: "100", notional_usdc: "100.000001" });
+  const daily = checkPhoenixLimits(60_000_000n, 250_000_000n)!;
+  assert.deepEqual([daily.reason, daily.limit_usdc, daily.used_usdc, daily.notional_usdc], ["daily_cap", "300", "250", "60"]);
+});

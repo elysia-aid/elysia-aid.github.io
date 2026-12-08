@@ -1,5 +1,6 @@
 import type { AuthenticationResponseBody, RegistrationResponseBody } from "@elysia-aid/shared";
 import { b64u, randomBytes, unb64u } from "./b64.js";
+import { t } from "./i18n/index.js";
 
 /**
  * 패스키 + PRF (스파이크 spike/passkey-vault/index.html에서 이식).
@@ -10,7 +11,7 @@ import { b64u, randomBytes, unb64u } from "./b64.js";
 
 export class PrfUnsupportedError extends Error {
   constructor() {
-    super("이 브라우저·기기 조합은 패스키 PRF를 지원하지 않습니다.");
+    super(t("onb.err.prfUnsupported"));
     this.name = "PrfUnsupportedError";
   }
 }
@@ -36,7 +37,8 @@ export async function registerPasskey(userLabel: string, prfSalt: Uint8Array<Arr
   if (!window.PublicKeyCredential) throw new PrfUnsupportedError();
   const cred = (await navigator.credentials.create({
     publicKey: {
-      rp: { name: "elysia AID 금고" },
+      // 기기의 패스키 만들기 창에 보이는 이름(데모·전용 패스키)
+      rp: { name: t("onb.passkey.rpName") },
       user: { id: randomBytes(16), name: userLabel, displayName: userLabel },
       challenge: randomBytes(32),
       pubKeyCredParams: [
@@ -48,7 +50,7 @@ export async function registerPasskey(userLabel: string, prfSalt: Uint8Array<Arr
       extensions: { prf: { eval: { first: prfSalt } } } as AuthenticationExtensionsClientInputs,
     },
   })) as PublicKeyCredential | null;
-  if (!cred) throw new Error("패스키를 만들지 못했습니다.");
+  if (!cred) throw new Error(t("onb.err.passkeyCreate"));
   const credentialId = b64u(cred.rawId);
   const ext = cred.getClientExtensionResults() as PrfExt;
   if (ext.prf?.enabled === false) throw new PrfUnsupportedError();
@@ -165,7 +167,7 @@ export async function createAccountPasskey(
 ): Promise<{ registration: Registration | null; response: RegistrationResponseBody }> {
   if (!window.PublicKeyCredential) throw new PrfUnsupportedError();
   const cred = (await navigator.credentials.create({ publicKey: toCreationOptions(options, prfSalt) })) as PublicKeyCredential | null;
-  if (!cred) throw new Error("패스키를 만들지 못했습니다.");
+  if (!cred) throw new Error(t("onb.err.passkeyCreate"));
   const response = registrationResponseJson(cred);
   if (!prfSalt) return { registration: null, response };
   const ext = cred.getClientExtensionResults() as PrfExt;
@@ -188,7 +190,7 @@ export async function loginAccountPasskey(
 ): Promise<{ registration: Registration | null; response: AuthenticationResponseBody }> {
   if (!window.PublicKeyCredential) throw new PrfUnsupportedError();
   const cred = (await navigator.credentials.get({ publicKey: toRequestOptions(options, prfSalt) })) as PublicKeyCredential | null;
-  if (!cred) throw new Error("인증하지 못했습니다.");
+  if (!cred) throw new Error(t("onb.err.auth"));
   const response = authenticationResponseJson(cred);
   if (!prfSalt) return { registration: null, response };
   const prfOutput = prfFirst(cred);
@@ -208,7 +210,7 @@ export async function evaluatePrf(credentialId: string, prfSalt: Uint8Array<Arra
       extensions: { prf: { eval: { first: prfSalt } } } as AuthenticationExtensionsClientInputs,
     },
   })) as PublicKeyCredential | null;
-  if (!cred) throw new Error("인증하지 못했습니다.");
+  if (!cred) throw new Error(t("onb.err.auth"));
   const out = prfFirst(cred);
   if (!out) throw new PrfUnsupportedError();
   return out;
@@ -221,11 +223,11 @@ export function isStandalone(): boolean {
 export async function prfCapability(): Promise<string> {
   try {
     const getCaps = (PublicKeyCredential as unknown as { getClientCapabilities?: () => Promise<Record<string, boolean>> }).getClientCapabilities;
-    if (!getCaps) return "알 수 없음(API 없음)";
+    if (!getCaps) return t("onb.prfCap.noApi");
     const caps = await getCaps();
-    return String(caps["extension:prf"] ?? "알 수 없음");
+    return String(caps["extension:prf"] ?? t("onb.prfCap.unknown"));
   } catch {
-    return "알 수 없음";
+    return t("onb.prfCap.unknown");
   }
 }
 

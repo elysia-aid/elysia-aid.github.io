@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FRAMED_MESSAGE, isFramed, refuseIfFramed } from "../src/frame-guard.js";
+import { framedMessage, isFramed, refuseIfFramed } from "../src/frame-guard.js";
 
 const top = {} as Window;
 
@@ -27,7 +27,8 @@ describe("frame guard (rule 7: no frame-ancestors on GitHub Pages)", () => {
     const doc = document.implementation.createHTMLDocument("t");
     doc.body.innerHTML = `<main id="app"><input type="password"></main>`;
     expect(refuseIfFramed({ self: {} as Window, top } as unknown as Window, doc)).toBe(true);
-    expect(doc.body.textContent).toBe(FRAMED_MESSAGE);
+    expect(doc.body.textContent).toBe(framedMessage());
+    expect(framedMessage()).toContain("다른 페이지 안에서 열리지 않습니다");
     expect(doc.querySelector("input")).toBeNull();
   });
 
