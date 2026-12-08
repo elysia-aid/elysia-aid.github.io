@@ -139,6 +139,10 @@ export const pacifica = defineDict({
     "pact.ui.done.orderId": "거래소 주문 번호",
     "pact.ui.ret.whatBind": "Pacifica agent 키 등록 서명",
     "pact.ui.ret.whatRevoke": "Pacifica agent 키 해지 서명",
+    "pact.ui.ret.back": "Pacifica 화면으로",
+    "pact.ui.ret.gone": "이 요청은 더 기다리지 않습니다(다른 창에서 마무리했거나, 버렸거나, 만료됐습니다). 결과는 Pacifica 화면에서 확인하세요.",
+    "pact.ui.ret.cannotReuse": "이 요청은 다시 쓸 수 없습니다. Pacifica 화면에서 처음부터 다시 하세요.",
+    "pact.ui.ret.checks": "금고가 만든 등록·해지 메시지와 같은지, 메인 지갑 서명이 맞는지 확인한 뒤에만 보냅니다.",
   },
   en: {
     "pact.sealed.notThisVault": "This Pacifica agent key was not sealed by this vault. Create a new key and register it again.",
@@ -274,5 +278,9 @@ export const pacifica = defineDict({
     "pact.ui.done.orderId": "Exchange order number",
     "pact.ui.ret.whatBind": "Pacifica agent key registration signature",
     "pact.ui.ret.whatRevoke": "Pacifica agent key revocation signature",
+    "pact.ui.ret.back": "To Pacifica screen",
+    "pact.ui.ret.gone": "No longer waiting for this request (it was finished in another window, discarded, or expired). Check the result on the Pacifica screen.",
+    "pact.ui.ret.cannotReuse": "This request can't be used again. Start over from the Pacifica screen.",
+    "pact.ui.ret.checks": "Sends only after checking that it matches the register/revoke message the vault built and that the main wallet signature is valid.",
   },
 });

@@ -220,7 +220,7 @@ export async function renderPhantomReturn(
   const isPacifica = pending?.purpose.kind === "pacifica-agent";
   const backRoute = orderRoute ?? opts.backRoute ?? (isPacifica ? "#/pacifica" : "#/phoenix");
   const backButton = () =>
-    h("button", { id: "phantom-back", onclick: () => go(backRoute) }, orderRoute ? t("ord.ret.backToOrder") : backRoute === "#/signup" ? t("phx.ret.backSignup") : t("phx.ret.back"));
+    h("button", { id: "phantom-back", onclick: () => go(backRoute) }, orderRoute ? t("ord.ret.backToOrder") : backRoute === "#/signup" ? t("phx.ret.backSignup") : backRoute === "#/pacifica" ? t("pact.ui.ret.back") : t("phx.ret.back"));
 
   /** 이 화면이 아직 보이고 끝나지 않았는지(다른 화면으로 가면 root의 내용이 바뀌어 자동 확인이 멈춘다) */
   const alive = () => !finished && root.contains(body);
@@ -240,7 +240,7 @@ export async function renderPhantomReturn(
     finished = true;
     stopPolling();
     body.replaceChildren(
-      h("p", { class: "muted", id: "phantom-gone" }, refunded ? t("phx.ret.goneRefunded") : t("phx.ret.gone")),
+      h("p", { class: "muted", id: "phantom-gone" }, refunded ? t("phx.ret.goneRefunded") : isPacifica ? t("pact.ui.ret.gone") : t("phx.ret.gone")),
       backButton(),
     );
   };
@@ -357,7 +357,7 @@ export async function renderPhantomReturn(
       }
       // 요청을 가져간 뒤(또는 만료로 정리된 뒤) 실패하면 처음부터 다시 한다
       finished = true;
-      body.replaceChildren(h("p", { class: "bad" }, `${errorText(e)}`), h("p", { class: "muted small" }, t("phx.ret.cannotReuse")), backButton());
+      body.replaceChildren(h("p", { class: "bad" }, `${errorText(e)}`), h("p", { class: "muted small" }, isPacifica ? t("pact.ui.ret.cannotReuse") : t("phx.ret.cannotReuse")), backButton());
     }
   };
 
@@ -387,7 +387,7 @@ export async function renderPhantomReturn(
       // Pacifica 등록·해지(#152): Phantom 2단계 중 2단계와 30초 유효 시간 안내
       ...(isPacifica ? [pacificaPhantomStepsView(2)] : []),
       h("p", { class: "muted small", id: "phantom-return-where" }, where),
-      h("p", { class: "muted small" }, t("phx.ret.checks")),
+      h("p", { class: "muted small" }, isPacifica ? t("pact.ui.ret.checks") : t("phx.ret.checks")),
       h("p", { class: "muted small" }, t("phx.ret.mismatchKept")),
       wait,
       finishButton,

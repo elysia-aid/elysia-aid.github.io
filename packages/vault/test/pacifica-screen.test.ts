@@ -238,9 +238,13 @@ describe("Phantom signMessage registers the Pacifica agent key (#152)", () => {
     await renderPhantomReturn(root, (r) => went.push(r), RECORD, {} as PhoenixApi, null, back, { store: c.d.store, now: () => c.clock.t, base: BASE, pollMs: 0, pacifica: f.api, loadPacificaKey: async () => c.key });
     expect(root.querySelector("#pacifica-steps")!.getAttribute("data-step")).toBe("2");
     expect(root.textContent).toContain("Pacifica agent key registration signature");
+    // Pacifica 등록 응답 화면에는 Phoenix 문구가 나오지 않는다(사용자 피드백 2026-12-09)
+    expect(root.textContent).not.toContain("Phoenix");
     root.querySelector<HTMLButtonElement>("#phantom-finish")!.click();
     await until(() => !!root.querySelector("#pacifica-agent-result"));
     expect(root.querySelector("#pacifica-agent-result")!.getAttribute("data-delivery")).toBe("accepted");
+    expect(root.textContent).not.toContain("Phoenix");
+    expect(root.querySelector("#phantom-back")!.textContent).toBe("To Pacifica screen");
     root.querySelector<HTMLButtonElement>("#phantom-back")!.click();
     expect(went).toEqual(["#/pacifica"]);
     root.remove();
