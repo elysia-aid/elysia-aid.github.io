@@ -28,12 +28,29 @@ const AllowedPcr = z
   .regex(/^[0-9a-f]{96}$/, "PCR must be 96 lowercase hex characters (SHA-384)")
   .refine((v) => v !== ZERO_PCR, "debug-mode PCR (all zero) is never allowed");
 
+/**
+ * 개발 인스턴스에서 측정한 **real이 아닌 빌드**의 PCR0(이미지 해시) 거부 목록(이슈 #156, E3 운영 리뷰 조건 1).
+ * `build: "real"`은 사람이 적는 값이라 형식만으로는 시험용 빌드를 막지 못한다. 그래서 측정한 시험용 빌드의 PCR0을 여기에 고정해
+ * 목록 형식에서 거부한다. PCR1(커널)·PCR2(앱)는 빌드끼리 같을 수 있어 PCR0으로만 막는다.
+ * 새 시험용 빌드를 측정하면 여기에 더한다(빼지 않는다). 이 파일은 enclave 이미지에 들어가므로 바꾸면 PCR이 바뀐다.
+ */
+export const KNOWN_NON_REAL_PCR0: readonly { pcr0: string; note: string }[] = Object.freeze([
+  { pcr0: "5023b8bd23b9c989fde3c76afd183e72775f4eb6aab66043def407d3697a38aa9cd89ec3f68d4438244fe48d5749ae11", note: "E1 skeleton build (commit 82993cb, #136 fixture), signing disabled" },
+  { pcr0: "7f2617b56b68bae42a44d03b0aa1c4c916cb7a7b3a5f5af6ecbbab0c9c413bceefcfe7f05c5ce2cf56b7adc4bdfeb996", note: "E1 skeleton build measured in #136 and reproduced in #155" },
+]);
+
+/** 측정한 시험용 빌드의 PCR0인지 */
+export function isKnownNonRealPcr0(pcr0: string): boolean {
+  return KNOWN_NON_REAL_PCR0.some((k) => k.pcr0 === pcr0);
+}
+
 export const EnclaveAllowlistEntry = z.strictObject({
   /** 빌드한 커밋 */
   commit: z.string().regex(/^[0-9a-f]{40}$/),
   /** 빌드 종류. test 빌드(공개 라벨 테스트 오라클)는 목록에 넣을 수 없다 */
   build: z.literal("real", { error: "only real-mode builds may be listed (test builds use a public test oracle)" }),
-  pcr0: AllowedPcr,
+  /** 측정한 시험용 빌드의 PCR0(KNOWN_NON_REAL_PCR0)은 build 값과 상관없이 거부한다 */
+  pcr0: AllowedPcr.refine((v) => !isKnownNonRealPcr0(v), "this PCR0 is a measured non-real (test) build"),
   pcr1: AllowedPcr,
   pcr2: AllowedPcr,
   /** 빌드 원본 `git archive` tar의 SHA-256(scripts/enclave-build.sh의 source.sha256). 같은 커밋으로 다시 만들어 대조한다 */
@@ -139,8 +156,9 @@ export function allowlistChangedSince(list: EnclaveAllowlist, approved: Approved
 
 /**
  * 금고가 봉인 직전에 부를 한 가지 관문: 목록 형식, 재승인(승인한 목록과 같은지), PCR 정확 일치를 모두 통과해야 true.
- * 목록이 바뀌었으면 PCR이 맞아도 false다(규칙 1 예외 1). 증명 문서 서명·인증서 사슬 검증(E4)을 통과한 PCR만 넣는다.
- * 버전이 내려간 목록(되돌리기)은 재승인 화면에서도 거부할지는 E4에서 정한다(docs/enclave-dev.md 3-2절).
+ * 목록이 바뀌었으면 PCR이 맞아도 false다(규칙 1 예외 1). 증명 문서 서명·인증서 사슬 검증(E4 `verifyEnclaveAttestation`)을 통과한 PCR만 넣는다.
+ * 버전이 내려간 목록(되돌리기)은 금고가 승인 단계에서 거부한다(E4 결정: 금고가 승인한 가장 높은 버전보다 낮은 목록은 재승인도 받지 않는다,
+ * packages/vault/src/enclave/allowlist-approval.ts). 그래서 승인 기록은 내려간 버전을 가리킬 수 없다.
  */
 export function canSealTo(list: unknown, approved: ApprovedAllowlist | null, pcrs: EnclavePcrs): boolean {
   const parsed = EnclaveAllowlist.safeParse(list);

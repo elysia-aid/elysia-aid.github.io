@@ -9,10 +9,10 @@ import { base64UrlToBytes } from "./bytes.js";
  *   revoke(철회). E2 요청의 안쪽 값(sealed·oracle·request·revoke)은 enclave 규칙(packages/enclave-rules)이 검사한다.
  *   규칙이 거부하면 code "refused"와 규칙 코드(rule)를 돌려준다.
  * - enclave는 요청자를 믿지 않는다: 누가 보냈든 봉인 묶음 안 위임장의 범위로만 판단한다(호출자 인증은 중계 쪽 보조, enclave-host).
- * - attest는 NSM 증명 문서를 돌려준다. 문서의 public_key는 이번 부팅 봉인 공개키(SEC1 비압축 65바이트),
- *   nonce·user_data는 요청 값 그대로다. 문서의 서명·인증서 사슬 검증은 금고(E4)가 한다.
- * - user_data는 호출자(호스트·BAS)가 정한 값이다. enclave의 주장이 아니므로 키 묶기 근거로 쓰지 않는다
- *   (E4에서 서명 공개키를 증명에 묶을 때는 enclave가 user_data를 스스로 채우도록 바꾼다).
+ * - attest는 NSM 증명 문서를 돌려준다. 문서의 public_key는 이번 부팅 봉인 공개키(SEC1 비압축 65바이트), nonce는 요청 값이다.
+ * - user_data는 enclave가 스스로 채운다(이슈 #156, E4): 부팅 ID·봉인 공개키·서명 공개키의 해시(attestation.ts `enclaveAttestUserData`).
+ *   요청에서는 받지 않는다(user_data 필드가 있는 attest 요청은 bad_request). 그래서 호스트가 원하는 user_data로 증명을 받을 수 없고,
+ *   금고는 이 값으로 서명 공개키(영수증·철회 확인 응답)가 증명에 묶였는지 확인한다. 문서의 서명·인증서 사슬 검증은 금고가 한다.
  */
 
 export const ENCLAVE_WIRE_VERSION = 1 as const;
@@ -23,10 +23,9 @@ export const ENCLAVE_MAX_REQUEST_BYTES = 1024 * 1024;
 /** 응답 프레임 상한(증명 문서 base64 포함) */
 export const ENCLAVE_MAX_RESPONSE_BYTES = 256 * 1024;
 
-/** NSM 한도(user_data·nonce 512바이트) 안에서 더 좁게 잡는다. nonce는 금고가 고르는 새 값이다 */
+/** NSM 한도(nonce 512바이트) 안에서 더 좁게 잡는다. nonce는 금고가 고르는 새 값이다 */
 export const ATTEST_NONCE_MIN_BYTES = 16;
 export const ATTEST_NONCE_MAX_BYTES = 64;
-export const ATTEST_USER_DATA_MAX_BYTES = 512;
 /** 증명 문서 크기 상한(NSM 응답 버퍼 0x3000) */
 export const ATTESTATION_DOCUMENT_MAX_BYTES = 0x3000;
 
@@ -54,11 +53,11 @@ const base = { v: z.literal(ENCLAVE_WIRE_VERSION), id: EnclaveRequestId };
 
 export const EnclavePingRequest = z.strictObject({ ...base, type: z.literal("ping") });
 export const EnclaveBootInfoRequest = z.strictObject({ ...base, type: z.literal("boot_info") });
+/** attest: nonce만 받는다. public_key·user_data는 enclave가 정한다(strict라 다른 필드는 거부) */
 export const EnclaveAttestRequest = z.strictObject({
   ...base,
   type: z.literal("attest"),
   nonce: hexBytes(ATTEST_NONCE_MIN_BYTES, ATTEST_NONCE_MAX_BYTES),
-  user_data: hexBytes(0, ATTEST_USER_DATA_MAX_BYTES).optional(),
 });
 /**
  * 봉인 묶음 열기: sealed = 봉인(금고가 이번 부팅 봉인 공개키에), oracle = 첫 다리 피드의 서명 가격.
@@ -100,7 +99,7 @@ export const EnclaveBootInfo = z.strictObject({
   mode: z.literal("test").optional(),
   /** 봉인 공개키(ECDH P-256). 증명 문서 public_key는 이 키의 SEC1 비압축 값이다 */
   seal_public_key: EnclavePublicJwk,
-  /** 서명 공개키(ECDSA P-256, 사용량 영수증용). E1에서는 증명 문서에 묶지 않는다(E4에서 정한다) */
+  /** 서명 공개키(ECDSA P-256, 사용량 영수증·철회 확인 응답용). 증명 문서 user_data(키 묶음 해시)로 증명에 묶인다(E4) */
   sign_public_key: EnclavePublicJwk,
 });
 export type EnclaveBootInfo = z.infer<typeof EnclaveBootInfo>;
@@ -167,6 +166,11 @@ export type EnclaveResponse = z.infer<typeof EnclaveResponse>;
 
 /** 증명 문서 public_key에 넣는 봉인 공개키 바이트: SEC1 비압축(0x04 || x || y, 65바이트) */
 export function sealKeySec1(jwk: EnclavePublicJwk): Uint8Array {
+  return p256JwkSec1(jwk);
+}
+
+/** P-256 공개키 JWK → SEC1 비압축(0x04 || x || y, 65바이트). 봉인 공개키·서명 공개키 모두 */
+export function p256JwkSec1(jwk: EnclavePublicJwk): Uint8Array {
   const k = EnclavePublicJwk.parse(jwk);
   const x = base64UrlToBytes(k.x);
   const y = base64UrlToBytes(k.y);

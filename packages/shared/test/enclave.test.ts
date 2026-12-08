@@ -151,11 +151,12 @@ test("wire: request schemas accept only E1 requests with bounded fields", () => 
   assert.equal(EnclaveRequest.parse({ v: 1, id: "a", type: "ping" }).type, "ping");
   assert.equal(EnclaveRequest.parse({ v: 1, id: "a", type: "boot_info" }).type, "boot_info");
   assert.ok(EnclaveAttestRequest.safeParse({ v: 1, id: "a", type: "attest", nonce: hex(16, 1) }).success);
-  assert.ok(EnclaveAttestRequest.safeParse({ v: 1, id: "a", type: "attest", nonce: hex(64, 1), user_data: hex(512, 2) }).success);
+  assert.ok(EnclaveAttestRequest.safeParse({ v: 1, id: "a", type: "attest", nonce: hex(64, 1) }).success);
   const bad = [
     { v: 1, id: "a", type: "attest", nonce: hex(15, 1) }, // nonce 너무 짧음
     { v: 1, id: "a", type: "attest", nonce: hex(65, 1) }, // nonce 너무 김
-    { v: 1, id: "a", type: "attest", nonce: hex(16, 1), user_data: hex(513, 1) },
+    { v: 1, id: "a", type: "attest", nonce: hex(16, 1), user_data: hex(16, 1) }, // user_data는 enclave가 채운다(#156)
+    { v: 1, id: "a", type: "attest", nonce: hex(16, 1), user_data: "" },
     { v: 1, id: "a", type: "attest", nonce: hex(16, 0xab).toUpperCase() },
     { v: 1, id: "a", type: "attest", nonce: hex(16, 1), public_key: hex(65, 4) }, // 공개키는 enclave가 정한다
     { v: 2, id: "a", type: "ping" },

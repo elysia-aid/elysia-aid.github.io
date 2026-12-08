@@ -8,6 +8,12 @@ import { buildInfo, displayCommit } from "./scripts/build-info.mjs";
 import { stampServiceWorker } from "./scripts/sw-stamp.mjs";
 
 const sharedSrc = fileURLToPath(new URL("../shared/src/index.ts", import.meta.url));
+/** 정확히 같은 이름만 바꾼다(앞부분 일치로 "@elysia-aid/shared/enclave"가 index.ts/enclave로 바뀌지 않게, #156) */
+const sharedAlias = [
+  { find: /^@elysia-aid\/shared\/enclave$/, replacement: fileURLToPath(new URL("../shared/src/enclave/index.ts", import.meta.url)) },
+  { find: /^@elysia-aid\/shared\/enclave-allowlist\.json$/, replacement: fileURLToPath(new URL("../shared/enclave-allowlist.json", import.meta.url)) },
+  { find: /^@elysia-aid\/shared$/, replacement: sharedSrc },
+];
 
 /**
  * 서버 origin. 비어 있으면 데모 모드(서버 호출 없음). https만 허용(로컬 개발용 localhost·127.0.0.1 제외).
@@ -61,14 +67,16 @@ function swBuildStamp(commit: string): Plugin {
   };
 }
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
+  // MODE=test는 시험용 바꿔 끼우기(허용 목록·믿는 루트)를 받는다(src/enclave). 배포 빌드로 만들지 않는다(#156)
+  if (command === "build" && mode === "test") throw new Error("the vault must not be built with --mode test");
   const env = loadEnv(mode, process.cwd(), "VITE_");
   const origin = serverOrigin(env.VITE_SERVER_ORIGIN);
   // 재현 빌드(B4-1): 번들에는 commit만 넣는다(시각은 넣지 않음 — .git이 없는 Docker 빌드도 같은 번들이 나오게).
   // commit 시각은 release.json에 기록한다.
   const info = buildInfo();
   return {
-    resolve: { alias: { "@elysia-aid/shared": sharedSrc } },
+    resolve: { alias: sharedAlias },
     define: {
       __BUILD_COMMIT__: JSON.stringify(displayCommit(info)),
       __SERVER_ORIGIN__: JSON.stringify(origin),

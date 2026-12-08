@@ -9,8 +9,11 @@
     "noEmit": true,
     "skipLibCheck": true,
     "isolatedModules": true,
+    "resolveJsonModule": true,
     "paths": {
-      "@elysia-aid/shared": ["../shared/src/index.ts"]
+      "@elysia-aid/shared": ["../shared/src/index.ts"],
+      "@elysia-aid/shared/enclave": ["../shared/src/enclave/index.ts"],
+      "@elysia-aid/shared/enclave-allowlist.json": ["../shared/enclave-allowlist.json"]
     }
   },
   "include": ["src", "test", "vite.config.ts", "vitest.config.ts"]

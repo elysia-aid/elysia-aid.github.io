@@ -4,7 +4,12 @@ import { playwright } from "@vitest/browser-playwright";
 
 export default defineConfig({
   resolve: {
-    alias: { "@elysia-aid/shared": fileURLToPath(new URL("../shared/src/index.ts", import.meta.url)) },
+    // 정확히 같은 이름만 바꾼다(앞부분 일치로 "@elysia-aid/shared/enclave"가 index.ts/enclave로 바뀌지 않게)
+    alias: [
+      { find: /^@elysia-aid\/shared\/enclave$/, replacement: fileURLToPath(new URL("../shared/src/enclave/index.ts", import.meta.url)) },
+      { find: /^@elysia-aid\/shared\/enclave-allowlist\.json$/, replacement: fileURLToPath(new URL("../shared/enclave-allowlist.json", import.meta.url)) },
+      { find: /^@elysia-aid\/shared$/, replacement: fileURLToPath(new URL("../shared/src/index.ts", import.meta.url)) },
+    ],
   },
   define: {
     __BUILD_COMMIT__: JSON.stringify("test"),
