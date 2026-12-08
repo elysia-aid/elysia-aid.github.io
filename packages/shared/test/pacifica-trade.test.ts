@@ -72,8 +72,9 @@ test("manual client order id: UUID v8 from the approval id, never parsed as an a
   assert.throws(() => buildPacificaTradeMessage({ ...order("x", "y"), params: { ...order("x", "y").params, client_order_id: arb } }, NOW, TABLE));
 });
 
-test("table: mainnet table is empty (people fill it), fixture has no problems", () => {
-  assert.equal(PACIFICA_MAINNET_TABLE, null);
+test("table: mainnet table (people fill it) and fixture have no problems", () => {
+  assert.ok(PACIFICA_MAINNET_TABLE);
+  assert.deepEqual(pacificaTableProblems(PACIFICA_MAINNET_TABLE), []);
   assert.deepEqual(pacificaTableProblems(TABLE), []);
   assert.ok(pacificaTableProblems({ markets: [{ symbol: "B-T", tick_size: "0", lot_size: "1.0", max_amount: "1", max_price_usdc: "1" }], source: "" }).length >= 3);
 });

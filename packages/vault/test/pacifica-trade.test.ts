@@ -10,6 +10,7 @@ import {
   type PacificaSendResponse,
 } from "@elysia-aid/shared";
 import { b64u } from "../src/b64.js";
+import { memoryCleanupRecords } from "../src/arb-pair/cleanup-record.js";
 import { t } from "../src/i18n/index.js";
 import type { PacificaApi } from "../src/pacifica/api.js";
 import { openPacificaPrivateKey } from "../src/pacifica/sealed-agent-key.js";
@@ -182,6 +183,33 @@ describe("승인 검토·승인(#152)", () => {
     expect(daily.problems.join()).toMatch(/300/);
     // 취소는 이 금고가 서명한 주문만
     expect(reviewPacifica(cancelApproval("apv_cccccccccccccccc", "apv_nope0000000000", k.account, k.publicKey), k, TABLE, [], NOW)!.problems.length).toBe(1);
+  });
+
+  it("아비트리지 정리 주문(#170 운영 리뷰): '정리 수량 = 확인한 체결 수량 (다리 수량 중)'을 보이고, 수량·reduce-only·다리 수량이 맞지 않으면 막는다", async () => {
+    const w = await mainWallet();
+    const k = await newPacificaMainnetKey(w.address, PRF, BINDING);
+    const info = { arb_id: "arb_0000000000000001", pair_kind: "open" as const, leg_size: "0.0008", filled_size: "0.0003" };
+    const ID = "apv_aaaaaaaaaaaaaaaa";
+    const recs = memoryCleanupRecords();
+    recs.put({ approval_id: ID, venue: "pacifica", filled_size: "0.0003", at_ms: NOW });
+    const cleanupOrder = (amount: string, reduce: boolean, i: typeof info | null = info): PacificaApproval => {
+      const a = orderApproval(ID, k.account, k.publicKey, { side: "sell", amount, price: "90000" });
+      return { ...a, ...(i ? { arb_cleanup: i } : {}), params: { ...(a as Extract<PacificaApproval, { kind: "order" }>).params, reduce_only: reduce } } as PacificaApproval;
+    };
+    const rev = (a: PacificaApproval, r = recs) => reviewPacifica(a, k, TABLE, [], NOW, r)!;
+    const ok = rev(cleanupOrder("0.0003", true));
+    expect(ok.problems).toEqual([]);
+    expect(ok.lines.find((l) => l[0] === "아비트리지 정리 수량")![1]).toBe("정리 수량 = 이 금고에 넣은 체결 수량 0.0003 BTC (다리 수량 0.0008 BTC 중)");
+    expect(rev(cleanupOrder("0.0008", true)).problems.join()).toMatch(/주문 수량이 확인한 체결 수량과 다릅니다/);
+    expect(rev(cleanupOrder("0.0003", false)).problems.join()).toMatch(/reduce-only가 아닙니다/);
+    expect(rev(cleanupOrder("0.0003", true, { ...info, leg_size: "0.0001" })).problems.join()).toMatch(/다리 수량보다 많습니다/);
+    // 리뷰 중간: 서버가 정보·주문을 다리 수량 전체로 맞춰도, 정보를 빼도, 이 기기 기록이 없어도 막힌다
+    expect(rev(cleanupOrder("0.0008", true, { ...info, filled_size: "0.0008" })).problems.join()).toMatch(/이 금고에 넣은 수량과 다릅니다/);
+    expect(rev(cleanupOrder("0.0003", true, null)).problems.join()).toMatch(/정리 정보를 빼고/);
+    expect(rev(cleanupOrder("0.0003", true), memoryCleanupRecords()).problems.join()).toMatch(/이 기기에서 요청한 정리가 아닙니다/);
+    // 취소에 정리 정보가 붙어 있으면 막는다(리뷰 낮음: 시험 누락)
+    const cancel = { ...cancelApproval("apv_cccccccccccccccc", "apv_nope0000000000", k.account, k.publicKey), arb_cleanup: info } as PacificaApproval;
+    expect(reviewPacifica(cancel, k, TABLE, [], NOW, memoryCleanupRecords())!.problems.join()).toMatch(/reduce-only가 아닙니다/);
   });
 
   it("승인: 생체 인증 → 서명 → 서버 검증 통과 → 기록. 같은 승인에는 두 번 서명하지 않고, 취소는 서명한 주문에만", async () => {

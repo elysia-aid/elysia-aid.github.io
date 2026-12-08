@@ -33,6 +33,13 @@ export const PHOENIX_VAULT_API = {
   context: (id: string) => `/vault/phoenix/orders/${encodeURIComponent(id)}/context`,
   submit: (id: string) => `/vault/phoenix/orders/${encodeURIComponent(id)}/submit`,
   reject: (id: string) => `/vault/phoenix/orders/${encodeURIComponent(id)}/reject`,
+  /**
+   * 위임 키에 남은 수수료 SOL 돌려받기(#170 낮음 6, 규칙 1 "Phoenix 위임 키의 예외"의 건별 금고 승인 반환).
+   * prepare: 서버가 위임 기록(메인 지갑·위임 키), 위임 키 잔고, blockhash를 준다(blockhash는 서버가 기록). submit: 금고가 위임 키로 서명한 이체.
+   * 받는 쪽은 요청 값이 아니라 위임 기록의 메인 지갑으로 고정이다(규칙 4: 임의 주소를 받지 않는다)
+   */
+  solReturnPrepare: "/vault/phoenix/sol-return/prepare",
+  solReturnSubmit: "/vault/phoenix/sol-return/submit",
 } as const;
 
 const Pubkey = z.string().refine(isSolanaPubkey, "solana public key");
@@ -173,6 +180,36 @@ export const PhoenixSendResponse = z.strictObject({
   detail: z.string().max(500).optional(),
 });
 export type PhoenixSendResponse = z.infer<typeof PhoenixSendResponse>;
+
+/** 반환 흐름 ID(서버가 2분 동안 blockhash·메인 지갑·위임 키·잔고를 기억한다, 한 번만 쓴다) */
+const SolReturnFlowId = z.string().regex(/^psr_[A-Za-z0-9]{1,40}$/);
+const LamportsString = z.string().regex(/^(0|[1-9]\d{0,19})$/);
+
+/**
+ * 반환 준비 응답. returnable_lamports = 잔고 − 이체 수수료(5,000 lamports, 서명 1개). 0이면 돌려받을 것이 없다.
+ * 금고는 authority·delegate를 자기 위임 키 기록과 대조하고, 다르면 서명하지 않는다(서버가 다른 수령처를 끼우지 못하게).
+ * 잔고는 서버가 RPC에서 받은 값이라 꾸밀 수 있다: 꾸며도 수령처는 메인 지갑이고, 실제 잔고보다 많으면 체인에서 실패한다
+ */
+export const PhoenixSolReturnPrepareResponse = z.strictObject({
+  flow_id: SolReturnFlowId,
+  recent_blockhash: Blockhash,
+  authority: Pubkey,
+  delegate: Pubkey,
+  balance_lamports: LamportsString,
+  returnable_lamports: LamportsString,
+});
+export type PhoenixSolReturnPrepareResponse = z.infer<typeof PhoenixSolReturnPrepareResponse>;
+
+/** 반환 제출: 금고가 위임 키로 서명한 이체(위임 키 → 메인 지갑, lamports). 서버는 같은 메시지를 다시 만들어 바이트로 비교한다 */
+export const PhoenixSolReturnSubmitRequest = z.strictObject({
+  flow_id: SolReturnFlowId,
+  lamports: z.string().regex(/^[1-9]\d{0,19}$/),
+  transaction: TxBase64,
+});
+export type PhoenixSolReturnSubmitRequest = z.infer<typeof PhoenixSolReturnSubmitRequest>;
+
+/** 이체 수수료(서명 1개, 우선 수수료 없음). 반환할 수 있는 양 = 잔고 − 이 값 */
+export const PHOENIX_SOL_RETURN_FEE_LAMPORTS = 5_000n;
 
 export const PhoenixPendingResponse = z.strictObject({ approvals: z.array(PhoenixOrderApproval).max(20) });
 export type PhoenixPendingResponse = z.infer<typeof PhoenixPendingResponse>;

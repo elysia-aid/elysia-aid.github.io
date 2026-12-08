@@ -2,6 +2,7 @@ import { z } from "zod";
 import { sha256 } from "@noble/hashes/sha256";
 import { ApprovalId } from "./approval.js";
 import { CanonicalDecimal, decimalToUnits, microToUsdc, usdcToMicro } from "./arb-decimal.js";
+import { ArbCleanupInfo } from "./arb-cleanup.js";
 import { base58Encode, pacificaClientOrderId, parsePacificaClientOrderId, type PacificaCidFields } from "./pacifica.js";
 import {
   base64ToBytes,
@@ -251,6 +252,8 @@ export const PhoenixOrderApproval = z
     /** 수수료 지불자: authority(가) · delegate(나) · 표의 대납 키(다). phoenixFeePayerMode */
     fee_payer: Pubkey,
     params: PhoenixOrderParams,
+    /** 아비트리지 "남은 다리 정리" 주문이면 정리 정보(서명 값 아님, 금고 표시·대조용, 이슈 #170) */
+    arb_cleanup: ArbCleanupInfo.optional(),
   })
   .refine((r) => Date.parse(r.expires_at) > Date.parse(r.created_at), { message: "expires_at must be after created_at", path: ["expires_at"] });
 export type PhoenixOrderApproval = z.infer<typeof PhoenixOrderApproval>;

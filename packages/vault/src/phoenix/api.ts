@@ -13,6 +13,8 @@ import {
   PhoenixPendingResponse,
   PhoenixProbeResponse,
   PhoenixSendResponse,
+  PhoenixSolReturnPrepareResponse,
+  type PhoenixSolReturnSubmitRequest,
   type PhoenixDelegatePrepareRequest,
   type PhoenixRejectRequest,
 } from "@elysia-aid/shared";
@@ -38,6 +40,9 @@ export interface PhoenixApi {
   context(id: string): Promise<PhoenixOrderContextResponse>;
   submit(id: string, transaction: string): Promise<PhoenixSendResponse>;
   reject(id: string, body: PhoenixRejectRequest): Promise<void>;
+  /** 위임 키에 남은 수수료 SOL 돌려받기(#170). 시험용 가짜는 없어도 된다(화면이 칸을 그리지 않는다) */
+  solReturnPrepare?(): Promise<PhoenixSolReturnPrepareResponse>;
+  solReturnSubmit?(body: PhoenixSolReturnSubmitRequest): Promise<PhoenixSendResponse>;
 }
 
 export class HttpPhoenixApi implements PhoenixApi {
@@ -100,6 +105,12 @@ export class HttpPhoenixApi implements PhoenixApi {
   }
   async reject(id: string, body: PhoenixRejectRequest) {
     await this.call("POST", PHOENIX_VAULT_API.reject(id), body);
+  }
+  async solReturnPrepare() {
+    return PhoenixSolReturnPrepareResponse.parse(await this.call("POST", PHOENIX_VAULT_API.solReturnPrepare));
+  }
+  async solReturnSubmit(body: PhoenixSolReturnSubmitRequest) {
+    return PhoenixSendResponse.parse(await this.call("POST", PHOENIX_VAULT_API.solReturnSubmit, body));
   }
 }
 

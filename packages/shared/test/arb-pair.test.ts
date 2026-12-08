@@ -5,9 +5,12 @@ import {
   ArbPairApproval,
   ArbPairRun,
   arbPairCleanupOrder,
+  arbPairCleanupSizeProblem,
+  arbPairLegSize,
   checkArbPair,
   type ArbPairApproval as ArbPairApprovalT,
 } from "../src/arb-pair.js";
+import { ArbCleanupInfo, arbCleanupMismatch } from "../src/arb-cleanup.js";
 import { ArbRunParams } from "../src/arb-params.js";
 import { base58Encode } from "../src/pacifica.js";
 import { pacificaManualClientOrderId, type PacificaMainnetTable } from "../src/pacifica-trade.js";
@@ -124,6 +127,29 @@ test("cleanup order (issue #153 4): reduce-only; opposite side for an entry, sam
   assert.equal(Number(arbPairCleanupOrder(nearCap, "pacifica", TABLES)!.price), 100);
   // 표가 없으면 만들지 않는다
   assert.equal(arbPairCleanupOrder(open, "pacifica", { pacifica: null, phoenix: PHOENIX_MAINNET_TABLE }), null);
+});
+
+test("cleanup size (#170 ops review): the human-confirmed filled size must be > 0, at most the leg size and a lot multiple; the vault-side check matches order size, reduce-only and leg size", () => {
+  const open = ArbPairApproval.parse(pair());
+  assert.equal(arbPairLegSize(open, "pacifica"), "1");
+  assert.equal(arbPairLegSize(open, "phoenix"), "1");
+  for (const venue of ["pacifica", "phoenix"] as const) {
+    assert.equal(arbPairCleanupSizeProblem(open, venue, TABLES, "0.4"), null, venue);
+    assert.equal(arbPairCleanupSizeProblem(open, venue, TABLES, "1"), null, venue);
+    assert.equal(arbPairCleanupSizeProblem(open, venue, TABLES, "0"), "zero", venue);
+    assert.equal(arbPairCleanupSizeProblem(open, venue, TABLES, "1.01"), "over_leg", venue);
+    assert.equal(arbPairCleanupSizeProblem(open, venue, TABLES, "0.405"), "lot", venue);
+    assert.equal(arbPairCleanupSizeProblem(open, venue, TABLES, "not a number"), "table", venue);
+  }
+  assert.equal(arbPairCleanupSizeProblem(open, "pacifica", { pacifica: null, phoenix: PHOENIX_MAINNET_TABLE }, "0.4"), "table");
+
+  const info = ArbCleanupInfo.parse({ arb_id: "arb_0000000000000001", pair_kind: "open", leg_size: "1", filled_size: "0.4" });
+  assert.equal(arbCleanupMismatch(info, { size: "0.4", reduce_only: true }), null);
+  assert.equal(arbCleanupMismatch(info, { size: "1", reduce_only: true }), "size_differs");
+  assert.equal(arbCleanupMismatch(info, { size: "0.4", reduce_only: false }), "not_reduce_only");
+  assert.equal(arbCleanupMismatch({ ...info, filled_size: "0" }, { size: "0", reduce_only: true }), "zero");
+  assert.equal(arbCleanupMismatch({ ...info, filled_size: "1.5" }, { size: "1.5", reduce_only: true }), "over_leg");
+  assert.equal(ArbCleanupInfo.safeParse({ ...info, extra: 1 }).success, false);
 });
 
 test("valid close pair: both reduce-only, long closed by a sell and short by a buy", () => {

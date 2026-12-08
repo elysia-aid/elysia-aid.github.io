@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { CanonicalDecimal, UsdcAmount, decimalToUnits, unitsToDecimal } from "./arb-decimal.js";
 import { ArbRunParams, arbParamsPhase, checkArbParams, type ArbCheckContext, type ArbFailure, type ArbSigningPhase } from "./arb-params.js";
-import { ARB_POLICY, type ArbPolicy } from "./arb-policy.js";
+import { ARB_POLICY, PHOENIX_VENUES, type ArbPolicy } from "./arb-policy.js";
 import { toHex } from "./query.js";
 import { compareDecimal } from "./vault-policy.js";
 
@@ -131,7 +131,15 @@ export interface ArbUsageReceiptLeg {
   baseline_trigger: string | null;
   /** 쓴 명목 예산 누적(USDC). 재봉인 화면의 "옛 위임의 남은 진입 예산" 표시용 */
   spent_notional_usdc: string;
+  /**
+   * 이 실행에서 서명한 수수료 SOL 반환 누적(lamports, 정규 10진수, Phoenix 다리만, 이슈 #170 중간 2).
+   * 반환을 서명한 적 없으면 칸이 없다. 재부팅 뒤 재봉인 때 enclave가 이어받아 "누적 + 이번 ≤ 승인 때 보낸 양"을 처음부터 다시 세지 않게 한다
+   */
+  fee_returned_lamports?: string;
 }
+
+/** 영수증의 반환 누적 칸 모양(u64 정규 10진수) */
+export const isFeeReturnedLamports = (s: unknown): s is string => typeof s === "string" && /^(0|[1-9]\d{0,19})$/.test(s) && BigInt(s) <= (1n << 64n) - 1n;
 
 /**
  * 영수증의 손절 ID 하나(이슈 #81). 같은 ID 손절은 거래소가 "살아 있으면 교체, 끝났으면 거부, 처음이면 새로 걸기"로 다룬다는
@@ -320,6 +328,9 @@ const isReceiptLeg = (l: unknown): l is ArbUsageReceiptLeg => {
     isCanonical(x.stop_reserved_qty) &&
     (x.baseline_trigger === null || (isCanonical(x.baseline_trigger) && /[1-9]/.test(x.baseline_trigger))) &&
     UsdcAmount.safeParse(x.spent_notional_usdc).success &&
+    // 반환 누적은 Phoenix 다리에만 있다(다른 거래소 다리에 있으면 받지 않는다, 리뷰 2회차)
+    (x.fee_returned_lamports === undefined ||
+      (isFeeReturnedLamports(x.fee_returned_lamports) && (PHOENIX_VENUES as readonly string[]).includes(String(x.venue)))) &&
     receiptStopsUsable(x.stop_orders, x.stop_reserved_qty, x.account_scope === "shared" ? x.entry_qty : null)
   );
 };

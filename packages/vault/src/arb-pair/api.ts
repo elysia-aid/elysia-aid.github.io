@@ -11,6 +11,12 @@ import {
 } from "@elysia-aid/shared";
 import { t as tr } from "../i18n/index.js";
 
+/** 정리 요청 값: 거래소에서 확인한 체결 수량(필수)과 두 다리 보낸 쌍의 체결 확인 표시 */
+export interface ArbCleanupOpts {
+  filledSize: string;
+  fillChecked?: boolean;
+}
+
 /**
  * Pacifica ↔ Phoenix 수동 아비트리지 서버 API(#153). 기기 토큰으로 부르고, 응답은 모두 shared 스키마로 검사한다.
  * 서버가 주는 값 중 금고가 서명에 쓰는 것은 Phoenix 체인 값(blockhash·슬롯, 서버가 기록해 재검증 기준이 된다)뿐이다.
@@ -20,7 +26,11 @@ export interface ArbPairApi {
   context(id: string): Promise<PhoenixOrderContextResponse>;
   submit(id: string, body: { pacifica: Record<string, unknown>; phoenix: string }): Promise<ArbPairSendResponse>;
   reject(id: string, body: ArbPairRejectRequest): Promise<void>;
-  cleanup(id: string, venue: ArbPairVenue): Promise<ArbPairCleanupResponse>;
+  /**
+   * filledSize: 사람이 거래소 화면에서 확인한 그 다리의 체결 수량(정리 주문 수량이 된다).
+   * fillChecked: 두 다리를 다 보낸 쌍에서 사람이 거래소 화면으로 한쪽만 체결된 것을 확인했다는 표시(이슈 #170)
+   */
+  cleanup(id: string, venue: ArbPairVenue, opts: ArbCleanupOpts): Promise<ArbPairCleanupResponse>;
   status(id: string): Promise<ArbPairStatusResponse>;
 }
 
@@ -63,8 +73,10 @@ export class HttpArbPairApi implements ArbPairApi {
   async reject(id: string, body: ArbPairRejectRequest) {
     await this.call("POST", ARB_PAIR_VAULT_API.reject(id), body);
   }
-  async cleanup(id: string, venue: ArbPairVenue) {
-    return ArbPairCleanupResponse.parse(await this.call("POST", ARB_PAIR_VAULT_API.cleanup(id), { venue }));
+  async cleanup(id: string, venue: ArbPairVenue, opts: ArbCleanupOpts) {
+    return ArbPairCleanupResponse.parse(
+      await this.call("POST", ARB_PAIR_VAULT_API.cleanup(id), { venue, filled_size: opts.filledSize, ...(opts.fillChecked ? { fill_checked: true } : {}) }),
+    );
   }
   async status(id: string) {
     return ArbPairStatusResponse.parse(await this.call("GET", ARB_PAIR_VAULT_API.status(id)));

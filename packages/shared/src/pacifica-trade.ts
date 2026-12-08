@@ -2,6 +2,7 @@ import { z } from "zod";
 import { sha256 } from "@noble/hashes/sha256";
 import { ApprovalId } from "./approval.js";
 import { CanonicalDecimal, decimalToUnits } from "./arb-decimal.js";
+import { ArbCleanupInfo } from "./arb-cleanup.js";
 import { canonicalJson } from "./arb-mandate.js";
 import {
   PACIFICA_OPERATIONS,
@@ -83,11 +84,34 @@ export interface PacificaMainnetTable {
 }
 
 /**
- * Pacifica 메인넷 마켓 표. **비어 있다(null)**: 개발 에이전트는 메인넷을 부르지 않으므로 사람이 공개 GET /info로 tick·lot을 읽고,
- * 다른 사람이 대조한 뒤 채운다(docs/pacifica-live-checklist.md). 비어 있으면 서버는 주문 요청을 만들지 않고 금고도 서명하지 않는다.
+ * Pacifica 메인넷 마켓 표. 개발 에이전트는 메인넷을 부르지 않으므로 사람이 공개 GET /info로 tick·lot을 읽고,
+ * 다른 사람이 대조한 뒤 채운다(docs/pacifica-live-checklist.md). 비어 있으면(null) 서버는 주문 요청을 만들지 않고 금고도 서명하지 않는다.
  * 금고는 서버를 믿지 않고 이 표로 수량·가격 단위와 상한을 검사하므로, 틀리면 다른 크기의 주문이 승인될 수 있다. 사람이 리뷰한다.
  */
-export const PACIFICA_MAINNET_TABLE: PacificaMainnetTable | null = null;
+export const PACIFICA_MAINNET_TABLE: PacificaMainnetTable | null = {
+  markets: [
+    {
+      symbol: "SOL",
+      tick_size: "0.01",
+      lot_size: "0.01",
+      // 사용자 결정 2026-12-09(SOL ≈ 59 USDC, Phoenix 표와 같은 값): 주문당 1.5 SOL(≈89 USDC), 기준가 상한 100 USDC(매도는 주문당 1.0 SOL까지). 시세가 100에 다가가면 갱신한다
+      max_amount: "1.5",
+      max_price_usdc: "100",
+    },
+    {
+      symbol: "BTC",
+      tick_size: "1",
+      lot_size: "0.00001",
+      // 사용자 결정 2026-12-09(BTC ≈ 46,841 USDC): 주문당 0.0015 BTC(≈70 USDC), 기준가 상한 60,000 USDC(매도 0.0015 BTC = 90 USDC). 시세가 60,000에 다가가면 갱신한다
+      max_amount: "0.0015",
+      max_price_usdc: "60000",
+    },
+  ],
+  source:
+    "Pacifica 공개 GET https://api.pacifica.fi/api/v1/info (키 없음) at 2026-12-08T15:19Z via 운영 세션: " +
+    "SOL tick_size 0.01·lot_size 0.01, BTC tick_size 1·lot_size 0.00001 (둘 다 min_order_size 10 USD). " +
+    "현재가는 GET /info/prices mark(SOL 59.05, BTC 46,841). 상한 값은 사용자 결정 2026-12-09. 대조: 사용자(Pacifica 화면). 이슈 #152",
+};
 
 const MARKET_SYMBOL = /^[A-Za-z0-9]{1,20}$/;
 const PositiveDecimal = CanonicalDecimal.refine((s) => /[1-9]/.test(s), "must be > 0");
@@ -156,6 +180,8 @@ const approvalBase = {
   account: Pubkey,
   /** 금고가 만든 agent 키 공개키(등록된 것) */
   agent_wallet: Pubkey,
+  /** 아비트리지 "남은 다리 정리" 주문이면 정리 정보(서명 값 아님, 금고 표시·대조용, 이슈 #170) */
+  arb_cleanup: ArbCleanupInfo.optional(),
 };
 
 export const PacificaOrderApproval = z.strictObject({ ...approvalBase, kind: z.literal("order"), params: PacificaOrderParams });

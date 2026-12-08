@@ -247,7 +247,8 @@ export const emptySignature = (): Uint8Array => new Uint8Array(64);
 /**
  * System Program Transfer(명령 번호 2, u32 LE + lamports u64 LE). 계정: 보내는 쪽(서명·쓰기), 받는 쪽(쓰기).
  * 형식: https://docs.solana.com/developing/runtime-facilities/programs#system-program (SystemInstruction::Transfer).
- * 쓰는 곳은 Phoenix 실행 키의 수수료 SOL 반환 한 곳뿐이다(phoenix.ts buildPhoenixFeeReturnMessage, 이슈 #157)
+ * 쓰는 곳은 Phoenix 위임 키의 수수료 SOL 반환뿐이다(phoenix.ts buildPhoenixFeeReturnMessage: enclave 실행 키 #157, 금고 수동 반환 #170).
+ * 받는 쪽은 언제나 위임 기록의 메인 지갑이다
  */
 export function systemTransferInstruction(from: string, to: string, lamports: bigint): SolanaInstruction {
   if (lamports <= 0n || lamports > (1n << 64n) - 1n) throw new Error("solana: transfer lamports out of range");

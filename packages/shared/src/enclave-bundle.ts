@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { ArbMandate, MAX_RECEIPT_STOPS, canonicalJson, type ArbMandateInput } from "./arb-mandate.js";
+import { ArbMandate, MAX_RECEIPT_STOPS, canonicalJson, isFeeReturnedLamports, type ArbMandateInput } from "./arb-mandate.js";
 import { CanonicalDecimal, UsdcAmount } from "./arb-decimal.js";
+import { PHOENIX_VENUES } from "./arb-policy.js";
 import { EnclaveRevokeAck } from "./enclave/revoke.js";
 
 /**
@@ -12,15 +13,16 @@ import { EnclaveRevokeAck } from "./enclave/revoke.js";
  * - enclave는 부팅마다 새 ECDH P-256 키쌍(봉인 키)을 메모리에만 만든다. 재부팅하면 개인키가 사라져 예전 봉인을 풀 수 없다.
  * - 금고(sealForEnclave)는 임시 ECDH 키로 공유 비밀을 만들고 HKDF-SHA256 → AES-256-GCM으로 묶음을 암호화한다.
  *   HKDF salt는 부팅 ID, 부팅 ID는 AES-GCM 추가 인증 데이터(AAD)다. 다른 부팅에 맞춘 봉인은 풀리지 않는다.
- * - 형식 이름이 아직 "fake-enclave"다. 바꾸면 enclave PCR이 바뀌므로 사람이 정한다(이슈 #156 댓글 5번, PR "결정 필요").
+ * - 형식 이름은 "enclave"다(이슈 #172 사용자 결정 2026-12-08 2: 예전 "fake-enclave"에서 바꿈. 실제 측정값이 허용 목록에 들어가기 전에
+ *   바꿨다). 이 이름은 enclave 이미지에 들어가므로 바꾸면 PCR이 바뀌고, 예전 이름의 봉인·묶음은 열리지 않는다.
  *
  * 묶음: 위임장 + 다리별 거래 전용 키 + 철회 비밀 + 위임장 검사 입력(금고 쪽 값).
  * 위임장은 서버·BAS가 얻을 수 없는 거래 전용 키와 한 묶음이어야 믿는다(규칙 2). 검사 입력도 이 묶음 안의 값만 쓰고,
  * 서버·BAS가 따로 준 값은 쓰지 않는다(#71 인계서 "enclave 이슈" 조건).
  */
 
-export const SEAL_FORMAT = "elysia-aid.fake-enclave-seal";
-export const BUNDLE_FORMAT = "elysia-aid.fake-enclave-bundle";
+export const SEAL_FORMAT = "elysia-aid.enclave-seal";
+export const BUNDLE_FORMAT = "elysia-aid.enclave-bundle";
 
 const enc = new TextEncoder();
 const utf8 = (s: string): Uint8Array<ArrayBuffer> => enc.encode(s);
@@ -37,7 +39,9 @@ function toHex(buf: ArrayBuffer | Uint8Array): string {
   return s;
 }
 
-const INFO = utf8("elysia-aid fake-enclave seal v1");
+/** HKDF info(봉인 키 도출 문맥). 형식 이름과 함께 바꿨다(이슈 #172) */
+export const SEAL_HKDF_INFO = "elysia-aid enclave seal v1";
+const INFO = utf8(SEAL_HKDF_INFO);
 const B64URL = /^[A-Za-z0-9_-]{43}$/;
 
 export const Sealed = z.strictObject({
@@ -115,7 +119,9 @@ const ReceiptLeg = z.strictObject({
     .optional(),
   baseline_trigger: CanonicalDecimal.nullable(),
   spent_notional_usdc: UsdcAmount,
-});
+  /** 수수료 SOL 반환 누적(lamports, Phoenix 다리, 이슈 #170). 재부팅 뒤 재봉인 때 enclave가 이어받는다 */
+  fee_returned_lamports: z.string().refine(isFeeReturnedLamports, "lamports (u64)").optional(),
+}).refine((l) => l.fee_returned_lamports === undefined || (PHOENIX_VENUES as readonly string[]).includes(l.venue), "fee_returned_lamports on a Phoenix leg only");
 /** 금고가 같은 실행의 탈출 전용 위임장에서 승인한 다리별 탈출 허용(금고 자기 기록, 그 위임장의 일련번호 포함) */
 const ExitGrant = z.strictObject({
   serial: z.number().int().nonnegative(),

@@ -21,6 +21,7 @@ import {
 } from "@elysia-aid/shared";
 import { b64u, randomBytes } from "../b64.js";
 import { t } from "../i18n/index.js";
+import { checkCleanup, cleanupLines, localCleanupRecords, type CleanupRecords } from "../arb-pair/cleanup-record.js";
 import type { PhoenixKeyBinding } from "../phoenix/sealed-key.js";
 import { signMainWalletMessage, type MainWallet } from "../solana/main-wallet.js";
 import type { PhoenixLedgerEntry, StoredPacificaMainnetKey } from "../store.js";
@@ -140,6 +141,8 @@ export function reviewPacifica(
   table: PacificaMainnetTable | null,
   ledger: readonly PhoenixLedgerEntry[],
   now: number,
+  /** 아비트리지 정리에서 사람이 이 기기에 넣은 수량 기록(이슈 #170). 기본은 이 기기의 저장소 */
+  cleanupRecords: CleanupRecords = localCleanupRecords(),
 ): PacificaReview | null {
   const p = PacificaApproval.safeParse(raw);
   if (!p.success) return null;
@@ -166,6 +169,17 @@ export function reviewPacifica(
     const lim = checkPacificaLimits(capMicro, pacificaLedgerUsedToday(ledger, now));
     if (lim) problems.push(t("pact.review.limit", { detail: pacificaLimitText(lim) }));
   }
+  // 아비트리지 남은 다리 정리: 주문 수량이 사람이 이 기기에 넣은 수량과 같고, 서버의 정리 정보와도 맞고, reduce-only이고,
+  // 다리 수량 이하일 때만 서명한다(이슈 #170). 이 기기에서 요청하지 않은 정리 정보는 막고, 취소에 정리 정보·기록이 붙어 있어도 막는다
+  {
+    const why =
+      a.kind === "order"
+        ? checkCleanup(a.approval_id, a.arb_cleanup, { size: a.params.amount, reduce_only: a.params.reduce_only }, cleanupRecords)
+        : a.arb_cleanup || cleanupRecords.get(a.approval_id)
+          ? "not_reduce_only"
+          : null;
+    if (why) problems.push(t("arbp.cleanupLine.mismatch", { reason: t(`arbp.cleanupLine.why.${why}` as const) }));
+  }
   if (a.kind === "cancel" && !ledger.some((e) => e.approval_id === a.params.target_approval_id && e.notional_micro !== "0")) problems.push(t("pact.review.notOurOrder"));
   const lines: [string, string][] = [
     // 늘 실제 모드로 보여 준다(리뷰 3회차: 서버가 준 mode로 표시를 낮추지 않는다. Pacifica 서명은 테스트넷·메인넷을 구분하지 않는다. Phoenix와 같다)
@@ -179,6 +193,7 @@ export function reviewPacifica(
     lines.push(
       [t("pact.review.side"), `${side}${a.params.reduce_only ? t("pact.review.reduceOnly") : ""}`],
       [t("pact.review.amount"), `${a.params.amount} ${a.params.symbol}`],
+      ...cleanupLines(a.approval_id, a.arb_cleanup, a.params.symbol, cleanupRecords),
       [t("pact.review.limitPrice"), a.params.side === "buy" ? t("pact.review.limitBuy", { price: a.params.price }) : t("pact.review.limitSell", { price: a.params.price })],
       [t("pact.review.orderType"), t("pact.review.orderTypeValue")],
       [t("pact.review.notional"), notionalMicro > 0n ? `${microToUsdc(notionalMicro)} USDC` : t("pact.review.na")],

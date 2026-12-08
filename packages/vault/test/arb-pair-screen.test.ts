@@ -20,6 +20,7 @@ import { b64u } from "../src/b64.js";
 import type { VaultRecord } from "../src/envelope.js";
 import { useLangForTest } from "../src/i18n/index.js";
 import type { ArbPairApi } from "../src/arb-pair/api.js";
+import { memoryCleanupRecords } from "../src/arb-pair/cleanup-record.js";
 import { reviewArbPair } from "../src/arb-pair/flow.js";
 import { newPacificaMainnetKey } from "../src/pacifica/trade-flow.js";
 import { newPhoenixDelegateKey } from "../src/phoenix/flow.js";
@@ -125,6 +126,8 @@ function fakeApi(pair: ArbPairApproval, k: { phoenix: StoredPhoenixDelegateKey }
   const ctx = { recent_blockhash: base58Encode(new Uint8Array(32).fill(9)), slot: "300000001" };
   const submitted: { pacificaOk: boolean; phoenixOk: boolean }[] = [];
   const cleanups: ArbPairVenue[] = [];
+  const fillChecks: boolean[] = [];
+  const filledSizes: string[] = [];
   const rejected: string[] = [];
   const api: ArbPairApi = {
     pending: async () => [pair],
@@ -138,13 +141,15 @@ function fakeApi(pair: ArbPairApproval, k: { phoenix: StoredPhoenixDelegateKey }
       return { outcome: "both_sent", pacifica: { status: "sent", order_id: "1000" }, phoenix: { status: "sent", tx_signature: "5".repeat(88) } };
     },
     reject: async (id) => void rejected.push(id),
-    cleanup: async (_id, venue) => {
+    cleanup: async (_id, venue, opts) => {
       cleanups.push(venue);
+      fillChecks.push(opts.fillChecked === true);
+      filledSizes.push(opts.filledSize);
       return { venue, approval_id: "apv_cleanup000000001" };
     },
     status: async () => o.status ?? { arb_id: pair.arb_id, kind: "open", status: "pending" },
   };
-  return { api, submitted, cleanups, rejected };
+  return { api, submitted, cleanups, fillChecks, filledSizes, rejected };
 }
 
 function memLedgers() {
@@ -225,16 +230,41 @@ describe("arb pair vault screen (#153)", () => {
     const m = memLedgers();
     const went: string[] = [];
     const root = document.createElement("div");
-    await renderArbPair(root, (r) => went.push(r), RECORD, f.api, pair.arb_id, { unlock: async () => PRF.slice(), tables: TABLES, now: () => NOW, loadKeys: async () => k, ledgers: m.ledgers });
+    const recs = memoryCleanupRecords();
+    await renderArbPair(root, (r) => went.push(r), RECORD, f.api, pair.arb_id, { unlock: async () => PRF.slice(), tables: TABLES, now: () => NOW, loadKeys: async () => k, ledgers: m.ledgers, cleanupRecords: recs });
     root.querySelector<HTMLButtonElement>(`#arb-approve-${pair.arb_id}`)!.click();
     await until(() => !!root.querySelector("#arb-done"));
     expect(root.querySelector("#arb-done")!.getAttribute("data-outcome")).toBe("one_leg");
     expect(root.querySelector("#arb-cleanup-note")).not.toBeNull();
     expect(root.querySelector("#arb-cleanup-pacifica")).toBeNull();
-    root.querySelector<HTMLButtonElement>("#arb-cleanup-phoenix")!.click();
+    // 정리 수량(거래소에서 확인한 체결 수량)을 넣어야 요청한다(이슈 #170 운영 리뷰 중간). 다리 수량을 안내한다
+    expect(root.querySelector("#arb-filled-help")!.textContent).toMatch(/Pacifica 1, Phoenix 1/);
+    const input = root.querySelector<HTMLInputElement>("#arb-filled-size")!;
+    const btn = root.querySelector<HTMLButtonElement>("#arb-cleanup-phoenix")!;
+    for (const [bad, re] of [
+      ["", /greater than 0/],
+      ["0", /greater than 0/],
+      ["abc", /greater than 0/],
+      ["1.5", /cannot be more than .*\(1\)/],
+    ] as const) {
+      input.value = bad;
+      btn.click();
+      await until(() => /./.test(root.querySelector("#arb-cleanup-result")!.textContent ?? ""));
+      expect(root.querySelector("#arb-cleanup-result")!.textContent).toMatch(re);
+      root.querySelector("#arb-cleanup-result")!.textContent = "";
+    }
+    expect(f.cleanups).toEqual([]);
+    expect(recs.all).toEqual([]);
+    // "0.40" 같은 표기는 정규형으로 바꿔 보낸다(리뷰 낮음)
+    input.value = " 0.40 ";
+    btn.click();
     await until(() => went.length > 0);
     expect(f.cleanups).toEqual(["phoenix"]);
+    expect(f.filledSizes).toEqual(["0.4"]);
+    expect(f.fillChecks).toEqual([false]);
     expect(went).toEqual(["#/phoenix/apv_cleanup000000001"]);
+    // 넣은 수량은 서버가 돌려준 승인 ID로 이 기기에 남는다(승인 검토에서 주문 수량과 대조, 리뷰 중간)
+    expect(recs.all).toEqual([{ approval_id: "apv_cleanup000000001", venue: "phoenix", filled_size: "0.4", at_ms: NOW }]);
   });
 
   it("after reload, a one-leg pair shows its result and the cleanup button again (status lookup)", async () => {
@@ -264,6 +294,57 @@ describe("arb pair vault screen (#153)", () => {
     expect(stalled.querySelector("#arb-done")!.getAttribute("data-outcome")).toBe("unknown");
     expect(stalled.querySelector("#arb-cleanup-phoenix")).not.toBeNull();
     expect(stalled.querySelector("#arb-cleanup-pacifica")).toBeNull();
+  });
+
+  it("both legs sent (#170): 'only one leg filled?' buttons stay off until the fill check is ticked, then ask for cleanup with fill_checked; the server list limits the buttons", async () => {
+    useLangForTest("en");
+    const k = await keys();
+    const pair = pairFor(k);
+    // 방금 보낸 결과(서버 목록 없음): 두 거래소 버튼, 체크 전에는 꺼짐. 한쪽만 체결 칸이 아닌 보통 정리 버튼은 없다
+    const f = fakeApi(pair, k);
+    const went: string[] = [];
+    const root = document.createElement("div");
+    await renderArbPair(root, (r) => went.push(r), RECORD, f.api, pair.arb_id, { unlock: async () => PRF.slice(), tables: TABLES, now: () => NOW, loadKeys: async () => k, ledgers: memLedgers().ledgers });
+    root.querySelector<HTMLButtonElement>(`#arb-approve-${pair.arb_id}`)!.click();
+    await until(() => !!root.querySelector("#arb-done"));
+    expect(root.querySelector("#arb-done")!.getAttribute("data-outcome")).toBe("both_sent");
+    expect(root.querySelector("#arb-cleanup-pacifica")).toBeNull();
+    expect(root.querySelector("#arb-partial-note")!.textContent).toMatch(/own position/);
+    const pac = root.querySelector<HTMLButtonElement>("#arb-partial-pacifica")!;
+    const phx = root.querySelector<HTMLButtonElement>("#arb-partial-phoenix")!;
+    expect(pac.disabled && phx.disabled).toBe(true);
+    pac.click();
+    expect(f.cleanups).toEqual([]);
+    const check = root.querySelector<HTMLInputElement>("#arb-fill-check")!;
+    check.checked = true;
+    check.dispatchEvent(new Event("change"));
+    expect(pac.disabled).toBe(false);
+    // 두 다리 모두 일부 체결이면 한 다리만 정리할 수 있다는 한계를 보인다
+    expect(root.querySelector("#arb-partial-both")!.textContent).toMatch(/one leg only/);
+    // 체결 수량 없이는 요청하지 않는다
+    pac.click();
+    await until(() => /./.test(root.querySelector("#arb-cleanup-result")!.textContent ?? ""));
+    expect(f.cleanups).toEqual([]);
+    root.querySelector<HTMLInputElement>("#arb-filled-size")!.value = "0.3";
+    pac.click();
+    await until(() => went.length > 0);
+    expect(f.cleanups).toEqual(["pacifica"]);
+    expect(f.fillChecks).toEqual([true]);
+    expect(f.filledSizes).toEqual(["0.3"]);
+    expect(went).toEqual(["#/pacifica/apv_cleanup000000001"]);
+    // 다시 열었을 때: 서버 목록에 있는 거래소만(다른 다리 정리 중이면 빈 목록 → 칸 없음)
+    const result: ArbPairSendResponse = { outcome: "both_sent", pacifica: { status: "sent", order_id: "1000" }, phoenix: { status: "sent" } };
+    const g = fakeApi(pair, k, { status: { arb_id: pair.arb_id, kind: "close", status: "both_sent", result, cleanup_venues: ["phoenix"] } });
+    g.api.pending = async () => [];
+    const again = document.createElement("div");
+    await renderArbPair(again, () => {}, RECORD, g.api, pair.arb_id, { tables: TABLES, now: () => NOW, loadKeys: async () => k, ledgers: memLedgers().ledgers });
+    expect(again.querySelector("#arb-partial-pacifica")).toBeNull();
+    expect(again.querySelector("#arb-partial-phoenix")!.textContent).toMatch(/Resend/);
+    const h = fakeApi(pair, k, { status: { arb_id: pair.arb_id, kind: "open", status: "both_sent", result, cleanup_venues: [] } });
+    h.api.pending = async () => [];
+    const none = document.createElement("div");
+    await renderArbPair(none, () => {}, RECORD, h.api, pair.arb_id, { tables: TABLES, now: () => NOW, loadKeys: async () => k, ledgers: memLedgers().ledgers });
+    expect(none.querySelector("#arb-partial")).toBeNull();
   });
 
   it("blocked: Phoenix fee payer is not the delegate key, or a key is missing in this vault (button off, reasons shown, setup button)", async () => {

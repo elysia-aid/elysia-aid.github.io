@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { decimalToUnits, microToUsdc, mulBpsCeil, unitsToDecimal, usdcToMicro } from "./arb-decimal.js";
+import { CanonicalDecimal, decimalToUnits, microToUsdc, mulBpsCeil, unitsToDecimal, usdcToMicro } from "./arb-decimal.js";
 import { ArbLeg, ArbRunParams } from "./arb-params.js";
 import { ARB_POLICY } from "./arb-policy.js";
 import {
@@ -287,7 +287,8 @@ export const ARB_PAIR_PROBLEM_TEXT: Record<ArbPairProblemCode, string> = {
  * "남은 다리 정리"(이슈 #153 할 일 4): 한 거래소 다리의 아비트리지 포지션을 닫는 reduce-only IOC 단일 주문 값.
  * 서버가 이 값으로 그 거래소의 **보통 단일 주문 승인 요청**을 미리 채워 만든다. 사람이 금고에서 승인해야 나간다(자동 정리 없음).
  * - 닫는 방향: open 쌍이면 그 다리의 반대 방향, close 쌍이면 그 다리와 같은 방향(닫기 주문을 다시 낸다)
- * - 수량: 그 다리 수량(거래소가 reduce-only로 실제 포지션까지만 줄인다)
+ * - 수량: 여기서는 그 다리 수량(정리 몫의 상한 계산용 최악값). 실제 정리 주문은 사람이 확인한 체결 수량으로 바꿔 낸다
+ *   (arbPairCleanupSizeProblem으로 검사, 이슈 #170 운영 리뷰 중간: 일부 체결에 다리 수량 전체를 내면 개인 포지션이 더 줄 수 있다)
  * - 지정가: 그 다리 지정가에서 탈출 허용 폭(run.price_tolerance_bps.exit)만큼 불리한 쪽, 틱에 맞춰 불리한 쪽으로 반올림.
  *   매수는 표의 기준가 상한을 넘지 않게 자른다. 표가 없거나 계산할 수 없으면 null
  */
@@ -332,6 +333,46 @@ export function arbPairCleanupOrder(
   }
 }
 
+export type ArbPairCleanupSizeProblem = "table" | "zero" | "over_leg" | "lot";
+
+/** 그 거래소 다리의 원래 수량(기준 자산) */
+export function arbPairLegSize(a: ArbPairApproval, venue: ArbPairVenue): string {
+  return venue === "pacifica" ? a.legs.pacifica.params.amount : a.legs.phoenix.params.size;
+}
+
+/**
+ * 정리 수량(사람이 거래소에서 확인한 체결 수량, 이슈 #170 운영 리뷰 중간) 검사: 0보다 크고, 다리 수량 이하이고,
+ * 그 마켓의 수량 단위(Pacifica lot_size, Phoenix base_lot_size)의 배수여야 한다. 맞으면 null
+ */
+export function arbPairCleanupSizeProblem(a: ArbPairApproval, venue: ArbPairVenue, tables: ArbPairTables, filledSize: string): ArbPairCleanupSizeProblem | null {
+  try {
+    const lotText =
+      venue === "pacifica"
+        ? tables.pacifica
+          ? pacificaMarket(tables.pacifica, a.legs.pacifica.params.symbol)?.lot_size
+          : undefined
+        : tables.phoenix
+          ? phoenixMarket(tables.phoenix, a.legs.phoenix.params.market)?.base_lot_size
+          : undefined;
+    if (!lotText) return "table";
+    const filled = decimalToUnits(filledSize);
+    if (filled <= 0n) return "zero";
+    if (filled > decimalToUnits(arbPairLegSize(a, venue))) return "over_leg";
+    const lot = decimalToUnits(lotText);
+    if (lot <= 0n || filled % lot !== 0n) return "lot";
+    return null;
+  } catch {
+    return "table";
+  }
+}
+
+export const ARB_PAIR_CLEANUP_SIZE_TEXT: Record<ArbPairCleanupSizeProblem, string> = {
+  table: "마켓 표가 없어 정리 수량을 확인할 수 없습니다",
+  zero: "정리 수량은 0보다 커야 합니다",
+  over_leg: "정리 수량이 그 다리 수량보다 많습니다",
+  lot: "정리 수량이 그 마켓의 수량 단위 배수가 아닙니다",
+};
+
 // ── 금고 API ─────────────────────────────────────────────────────────
 
 export const ArbPairPendingResponse = z.strictObject({ pairs: z.array(ArbPairApproval).max(20) });
@@ -374,8 +415,13 @@ export const ArbPairStatusResponse = z.object({
   kind: z.enum(["open", "close"]),
   status: z.enum(["pending", "submitting", "both_sent", "one_leg", "none_sent", "unknown", "rejected", "expired"]),
   result: ArbPairSendResponse.optional(),
-  /** 지금 "남은 다리 정리"를 요청할 수 있는 거래소(서버가 다리 상태와 살아 있는 정리 요청으로 정한다). 금고는 이 목록에만 버튼을 보인다 */
+  /**
+   * 지금 "남은 다리 정리"를 요청할 수 있는 거래소(서버가 다리 상태, 살아 있는 정리·닫기 요청, 전송 중 여부로 정한다). 금고는 이 목록에만 버튼을 보인다.
+   * both_sent면 한쪽만 체결됐을 때 쓰는 목록이고, 금고는 체결 확인 표시를 받은 뒤에만 요청한다
+   */
   cleanup_venues: z.array(z.enum(ARB_PAIR_VENUES)).max(2).optional(),
+  /** 다리별 원래 수량(정리 수량 입력 안내용, 이슈 #170) */
+  leg_sizes: z.strictObject({ pacifica: CanonicalDecimal, phoenix: CanonicalDecimal }).optional(),
 });
 export type ArbPairStatusResponse = z.infer<typeof ArbPairStatusResponse>;
 
@@ -385,8 +431,15 @@ export const ArbPairRejectRequest = z.strictObject({
 });
 export type ArbPairRejectRequest = z.infer<typeof ArbPairRejectRequest>;
 
-/** 남은 다리 정리: 그 다리의 reduce-only IOC 승인 요청을 서버가 미리 채워 만든다(사람이 그 요청을 다시 승인해야 나간다) */
-export const ArbPairCleanupRequest = z.strictObject({ venue: z.enum(ARB_PAIR_VENUES) });
+/**
+ * 남은 다리 정리: 그 다리의 reduce-only IOC 승인 요청을 서버가 미리 채워 만든다(사람이 그 요청을 다시 승인해야 나간다).
+ * fill_checked: 두 다리를 모두 보낸 쌍(both_sent)에서는 사람이 거래소 화면에서 한쪽만 체결된 것을 확인했다는 표시가 있어야 한다(이슈 #170)
+ */
+/**
+ * 정리 요청. filled_size는 사람이 거래소 화면에서 확인한 그 다리의 체결 수량(필수, 이슈 #170 운영 리뷰 중간):
+ * 정리 주문 수량이 이 값이 된다(IOC 일부 체결이면 다리 수량 전체를 내면 같은 마켓의 개인 포지션이 더 줄 수 있다)
+ */
+export const ArbPairCleanupRequest = z.strictObject({ venue: z.enum(ARB_PAIR_VENUES), filled_size: CanonicalDecimal, fill_checked: z.literal(true).optional() });
 export type ArbPairCleanupRequest = z.infer<typeof ArbPairCleanupRequest>;
 export const ArbPairCleanupResponse = z.strictObject({ venue: z.enum(ARB_PAIR_VENUES), approval_id: z.string().max(80) });
 export type ArbPairCleanupResponse = z.infer<typeof ArbPairCleanupResponse>;

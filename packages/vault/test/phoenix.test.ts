@@ -44,6 +44,7 @@ import {
 import type { PhoenixApi, PhoenixHandoffApi } from "../src/phoenix/api.js";
 import { openPhoenixPrivateKey, type PhoenixKeyBinding } from "../src/phoenix/sealed-key.js";
 import { b64u } from "../src/b64.js";
+import { memoryCleanupRecords, normalizeSizeInput } from "../src/arb-pair/cleanup-record.js";
 import { addPhoenixLedgerEntry, loadPhoenixDelegateKey, loadPhoenixLedger, savePhoenixDelegateKey, type StoredPhoenixDelegateKey } from "../src/store.js";
 
 /**
@@ -358,6 +359,42 @@ describe("Phoenix delegate key and order approval (#100)", () => {
     expect(sell.lines.find((l) => l[0] === "상한에 넣는 금액")![1]).toMatch(/기준가 상한/);
     expect(reviewOrder(approvalFor(key, { side: "sell", size: "0.5", limit_price: "0.001" }), key, table, used, NOW)!.problems.join()).toMatch(/하루/);
     expect(reviewOrder({ ...a, params: { ...a.params, time_in_force: "GTC" } }, key, table, [], NOW)).toBeNull();
+  });
+
+  it("arbitrage cleanup order (#170 ops review): shows 'cleanup size = confirmed filled size (of the leg size)' and refuses a size, reduce-only or leg size that does not match", async () => {
+    const table = await fakeTable();
+    const { address } = await fakeTxWallet();
+    const key = await newKey(address, 0);
+    const info = { arb_id: "arb_0000000000000001", pair_kind: "open" as const, leg_size: "0.5", filled_size: "0.2" };
+    // 사람이 이 기기에서 0.2를 넣고 요청한 정리(승인 ID apv_phx1)
+    const recs = memoryCleanupRecords();
+    recs.put({ approval_id: "apv_phx1", venue: "phoenix", filled_size: "0.2", at_ms: NOW });
+    const order = (over: Partial<PhoenixOrderApproval["params"]> = {}) => approvalFor(key, { side: "sell", size: "0.2", limit_price: "100", reduce_only: true, ...over });
+    const ok = reviewOrder({ ...order(), arb_cleanup: info }, key, table, [], NOW, recs)!;
+    expect(ok.problems).toEqual([]);
+    expect(ok.lines.find((l) => l[0] === "아비트리지 정리 수량")![1]).toBe("정리 수량 = 이 금고에 넣은 체결 수량 0.2 SOL (다리 수량 0.5 SOL 중)");
+    const bad = (over: Partial<PhoenixOrderApproval["params"]>, i: typeof info | null = info, r = recs) =>
+      reviewOrder({ ...order(over), ...(i ? { arb_cleanup: i } : {}) }, key, table, [], NOW, r)!.problems.join();
+    // 서버가 다리 수량 전체(0.5)로 만든 주문은 서명하지 않는다
+    expect(bad({ size: "0.5" })).toMatch(/주문 수량이 확인한 체결 수량과 다릅니다/);
+    expect(bad({ reduce_only: false })).toMatch(/reduce-only가 아닙니다/);
+    expect(bad({}, { ...info, leg_size: "0.1" })).toMatch(/다리 수량보다 많습니다/);
+    // 리뷰 중간: 탈취된 서버가 정보·주문을 다리 수량 전체로 맞춰 보내도 이 기기에 넣은 0.2와 달라 막힌다
+    expect(bad({ size: "0.5" }, { ...info, filled_size: "0.5" })).toMatch(/이 금고에 넣은 수량과 다릅니다/);
+    // 정리 정보를 빼고 보내도 기록이 있으므로 막힌다
+    expect(bad({}, null)).toMatch(/정리 정보를 빼고/);
+    // 이 기기에서 요청하지 않은 정리 정보는 막는다
+    expect(bad({}, info, memoryCleanupRecords())).toMatch(/이 기기에서 요청한 정리가 아닙니다/);
+    // 닫기 쌍의 닫기 다리 다시 내기는 문구가 다르다(리뷰 낮음)
+    const close = reviewOrder({ ...order(), arb_cleanup: { ...info, pair_kind: "close" } }, key, table, [], NOW, recs)!;
+    expect(close.lines.find((l) => l[0] === "아비트리지 닫기 다리 다시 내기")![1]).toBe("다시 낼 닫기 수량 = 이 금고에 넣은 남은 수량 0.2 SOL (다리 수량 0.5 SOL 중)");
+    // 정리 정보도 기록도 없는 보통 주문에는 그 줄이 없다
+    const plain = reviewOrder(approvalFor(key, {}, "apv_plain"), key, table, [], NOW, recs)!;
+    expect(plain.problems).toEqual([]);
+    expect(plain.lines.some((l) => l[0] === "아비트리지 정리 수량")).toBe(false);
+    // 입력 정규화(리뷰 낮음): 표기만 다른 값은 받고, 숫자가 아니면 null
+    expect([" 0.20 ", ".5", "1.", "007", "0.000"].map(normalizeSizeInput)).toEqual(["0.2", "0.5", "1", "7", "0"]);
+    expect(["", ".", "abc", "-1", "1e3", "1.2.3"].map(normalizeSizeInput)).toEqual([null, null, null, null, null, null]);
   });
 
   it("approve: passkey first, then chain values, R1, vault-built tx signed by the delegate key and the main wallet → the server re-check passes", async () => {

@@ -40,6 +40,7 @@ import type { PhoenixLedgerEntry, StoredPhoenixDelegateKey } from "../store.js";
 import type { PhoenixApi, PhoenixHandoffApi } from "./api.js";
 import { openPhoenixPrivateKey, sealPhoenixPrivateKey, type PhoenixKeyBinding } from "./sealed-key.js";
 import { t, type MsgKey } from "../i18n/index.js";
+import { checkCleanup, cleanupLines, localCleanupRecords, type CleanupRecords } from "../arb-pair/cleanup-record.js";
 
 /**
  * 읽기 탐침 결과를 화면 언어로(#134). 판정(ok)은 shared가 정하고, 여기서는 코드에 맞는 문구만 고른다.
@@ -292,7 +293,15 @@ export interface OrderReview {
  * 승인 요청 검토: 모양, 이 금고의 키·지갑과 맞는지, 표에 있는 마켓·틱·lot 배수인지, 소액 상한(금고가 센 오늘 사용량).
  * 체인 값(blockhash·슬롯)은 승인 버튼을 누른 뒤 받는다. 여기서는 임시 값으로 계산 가능 여부만 본다.
  */
-export function reviewOrder(raw: unknown, key: StoredPhoenixDelegateKey | null, table: PhoenixMainnetTable | null, ledger: readonly PhoenixLedgerEntry[], now: number): OrderReview | null {
+export function reviewOrder(
+  raw: unknown,
+  key: StoredPhoenixDelegateKey | null,
+  table: PhoenixMainnetTable | null,
+  ledger: readonly PhoenixLedgerEntry[],
+  now: number,
+  /** 아비트리지 정리에서 사람이 이 기기에 넣은 수량 기록(이슈 #170). 기본은 이 기기의 저장소 */
+  cleanupRecords: CleanupRecords = localCleanupRecords(),
+): OrderReview | null {
   const p = PhoenixOrderApproval.safeParse(raw);
   if (!p.success) return null;
   const a = p.data;
@@ -325,6 +334,10 @@ export function reviewOrder(raw: unknown, key: StoredPhoenixDelegateKey | null, 
     const lim = checkPhoenixLimits(notionalMicro, ledgerUsedToday(ledger, now));
     if (lim) problems.push(t("phx.review.limit", { detail: phoenixLimitText(lim) }));
   }
+  // 아비트리지 남은 다리 정리: 주문 수량이 사람이 이 기기에 넣은 수량과 같고, 서버의 정리 정보와도 맞고, reduce-only이고,
+  // 다리 수량 이하일 때만 서명한다(이슈 #170). 이 기기에서 요청하지 않은 정리 정보는 막는다
+  const cleanupProblem = checkCleanup(a.approval_id, a.arb_cleanup, { size: a.params.size, reduce_only: a.params.reduce_only }, cleanupRecords);
+  if (cleanupProblem) problems.push(t("arbp.cleanupLine.mismatch", { reason: t(`arbp.cleanupLine.why.${cleanupProblem}` as const) }));
   const side = a.params.side === "buy" ? t("phx.review.buy") : t("phx.review.sell");
   // 화면 표시용(서명·전송하는 값이 아니다). 금액·수량·심볼은 그대로 넣는다
   const lines: [string, string][] = [
@@ -333,6 +346,7 @@ export function reviewOrder(raw: unknown, key: StoredPhoenixDelegateKey | null, 
     [t("phx.review.market"), `${a.params.market}-PERP`],
     [t("phx.review.side"), `${side}${a.params.reduce_only ? t("phx.review.reduceOnly") : ""}`],
     [t("phx.review.size"), `${a.params.size} ${a.params.market}`],
+    ...cleanupLines(a.approval_id, a.arb_cleanup, a.params.market, cleanupRecords),
     [t("phx.review.limitPrice"), a.params.side === "buy" ? t("phx.review.limitBuy", { price: a.params.limit_price }) : t("phx.review.limitSell", { price: a.params.limit_price })],
     [t("phx.review.orderType"), t("phx.review.orderTypeValue")],
     [t("phx.review.notional"), displayNotional > 0n ? `${microToUsdc(displayNotional)} USDC` : t("phx.review.na")],

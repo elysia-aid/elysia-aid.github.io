@@ -3,6 +3,7 @@ import { h, mount, errorText } from "../dom.js";
 import type { VaultRecord } from "../envelope.js";
 import { discoverWalletStandard, type MainWallet, type MainWalletConnector } from "../solana/wallet-standard.js";
 import { phoenixAccountNote, phoenixProbeText, approveOrder, createDelegateHandoff, handoffUrl, newPhoenixDelegateKey, planDelegate, reviewOrder, runDelegate, runReadProbe, traderPdaIndexProblem, type OrderReview } from "../phoenix/flow.js";
+import { lamportsToSol, runSolReturn, solReturnProblem } from "../phoenix/sol-return.js";
 import { needsVenueView, orderCardView, orderDoneView, orderExpired, startOrderTimer } from "./phoenix-order.js";
 import type { PhoenixApi } from "../phoenix/api.js";
 import {
@@ -28,7 +29,8 @@ import { t, fmtDateTime, fmtTime } from "../i18n/index.js";
 /**
  * 화면 #/phoenix: Phoenix 메인넷 소액 수동 거래(#100). 기능 우선 화면이다.
  * ① 메인 지갑 연결(선택, Wallet Standard) ② 위임 키 만들기·지우기(폰) ③ 위임 설정·해지(PC에서 1회용 주소로 메인 지갑 서명,
- * 또는 이 브라우저에 지갑이 있으면 바로) ④ 읽기 탐침 R1·R2 ⑤ 주문 승인(주문마다 생체 인증 + 위임 키, 수수료 방식이 메인 지갑이면 지갑 서명도).
+ * 또는 이 브라우저에 지갑이 있으면 바로) ④ 읽기 탐침 R1·R2 ⑤ 주문 승인(주문마다 생체 인증 + 위임 키, 수수료 방식이 메인 지갑이면 지갑 서명도)
+ * ⑥ 위임 키에 남은 수수료 SOL을 메인 지갑으로 돌려받기(건마다 생체 인증, #170).
  * 서버·지갑이 준 글자는 textContent로만 넣는다(dom.ts). 키를 만들고·지우고, 위임하고, 주문에 서명하는 동작은 패스키 인증 뒤에만 한다.
  */
 
@@ -567,6 +569,52 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
       }, t("phx.main.probe")),
       probeArea),
     h("section", { class: "card" }, h("h2", {}, t("phx.main.h.orders")), ordersArea),
+    solReturnSection(),
     out,
   );
+
+  /**
+   * ⑥ 위임 키에 남은 수수료 SOL 돌려받기(#170 낮음 6). 위임 기록·위임 키가 있고 서버가 이 경로를 줄 때만 그린다.
+   * "남은 SOL 확인" → 서버 준비(잔고·blockhash) → 금고 기록과 대조한 값 표시 → 생체 인증 뒤 서명·전송. 받는 곳은 위임 키 기록의 메인 지갑뿐이다.
+   */
+  function solReturnSection(): HTMLElement | false {
+    if (!info?.enabled || !info.link || !key || !api.solReturnPrepare) return false;
+    const k = key;
+    const area = h("div", { id: "phx-solret-area" });
+    const check = h("button", {
+      class: "secondary",
+      id: "phx-solret-check",
+      onclick: guarded(async () => {
+        const prep = await api.solReturnPrepare!();
+        const problem = solReturnProblem(prep, k);
+        const result = h("div", { role: "status", id: "phx-solret-result" });
+        const approve = h("button", {
+          class: "order-approve",
+          id: "phx-solret-approve",
+          disabled: !!problem,
+          onclick: guarded(async () => {
+            approve.disabled = true;
+            const r = await runSolReturn(prep, { api, key: k, unlock, binding });
+            // tx_signature·detail은 서버가 준 글자다(textContent로만)
+            result.replaceChildren(
+              h("p", { class: r.status === "sent" ? "ok" : "bad" }, r.status === "sent" ? t("phx.solret.sent") : t("phx.common.sendFailed", { detail: r.detail ?? r.status })),
+              ...keep(r.tx_signature && h("p", { class: "mono small" }, t("phx.common.tx", { sig: r.tx_signature }))),
+            );
+          }),
+        }, t("phx.solret.approve")) as HTMLButtonElement;
+        area.replaceChildren(
+          // 규칙 11: 승인 화면에 실제 모드·메인넷·실제 자금을 보인다(서버 모드와 상관없이 메인넷 이체로 표시)
+          h("p", { class: "warn", id: "phx-solret-real" }, t("phx.realModeBadge")),
+          h("p", { class: "small", id: "phx-solret-balance" }, t("phx.solret.balance", { sol: lamportsToSol(BigInt(prep.balance_lamports)) })),
+          h("p", { class: "small", id: "phx-solret-returnable" }, t("phx.solret.returnable", { sol: lamportsToSol(BigInt(prep.returnable_lamports)) })),
+          // 받는 곳은 금고 기록의 메인 지갑(서버 값과 같을 때만 버튼이 켜진다)
+          h("p", { class: "mono small", id: "phx-solret-recipient" }, t("phx.solret.recipient", { address: k.authority })),
+          ...keep(problem && h("p", { class: "bad small", id: "phx-solret-problem" }, problem)),
+          approve,
+          result,
+        );
+      }),
+    }, t("phx.solret.check"));
+    return h("section", { class: "card", id: "phx-solret" }, h("h2", {}, t("phx.main.h.solReturn")), h("p", { class: "muted small" }, t("phx.solret.note")), check, area);
+  }
 }
