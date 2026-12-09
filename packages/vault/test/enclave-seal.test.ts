@@ -14,6 +14,9 @@ import {
   isVerifiedSealTarget,
   MAX_SEALS_PER_RUN,
   readLedger,
+  BUSY_RETRIES,
+  NO_MANDATE_RETRIES,
+  REVOKE_BUSY_RETRY_MS,
   resolveAllowlist,
   runBlocked,
   TEST_OVERRIDE_MODE,
@@ -349,7 +352,9 @@ describe("revoke (#156, E2 review conditions)", () => {
     const stale = await handleRevokeResponse(start.ledger, a, await ack(r, r.e.signPrivate, RUN, 1, "00".repeat(32)), t, NOW);
     expect(stale.kind).toBe("unconfirmed");
     // 서명 없는 거부·모양 오류는 확인이 아니다
-    expect((await handleRevokeResponse(start.ledger, a, { v: 1, id: "r", ok: false, code: "refused", rule: "no_mandate", detail: "x" }, t, NOW)).kind).toBe("unconfirmed");
+    expect((await handleRevokeResponse(start.ledger, a, { v: 1, id: "r", ok: false, code: "refused", rule: "revoke_unauthenticated", detail: "x" }, t, NOW)).kind).toBe("unconfirmed");
+    // no_mandate는 확인이 아니고, 봉인 열기보다 철회가 먼저 처리됐을 수 있어 다시 보낸다(#164)
+    expect((await handleRevokeResponse(start.ledger, a, { v: 1, id: "r", ok: false, code: "refused", rule: "no_mandate", detail: "x" }, t, NOW)).kind).toBe("retry");
     expect((await handleRevokeResponse(start.ledger, a, { nope: 1 }, t, NOW)).kind).toBe("unconfirmed");
     // 진짜 키로 서명한 이 요청의 응답
     const good = await handleRevokeResponse(start.ledger, a, await ack(r, r.e.signPrivate, RUN, 1, a.nonce), t, NOW);
@@ -382,6 +387,27 @@ describe("revoke (#156, E2 review conditions)", () => {
     // nonce가 이미 쓰였다는 거부에는 같은 일련번호로 새 nonce
     const reused = await handleRevokeResponse(start.ledger, start.attempt, { ...mismatch, rule: "revoke_nonce_reused" }, t, NOW);
     expect(reused.kind === "retry" && reused.attempt.serial === 2 && reused.attempt.nonce !== start.attempt.nonce).toBe(true);
+    // enclave 줄이 가득 찼거나(busy) 시간 상한에 걸린(timeout) 철회도 같은 일련번호·새 nonce로 다시 보낸다(#164)
+    for (const rule of ["busy", "timeout", "no_mandate"]) {
+      const again = await handleRevokeResponse(start.ledger, start.attempt, { ...mismatch, rule }, t, NOW);
+      expect(again.kind === "retry" && again.attempt.serial === 2 && again.attempt.nonce !== start.attempt.nonce && again.delay_ms === REVOKE_BUSY_RETRY_MS, rule).toBe(true);
+    }
+    // no_mandate(봉인 열기보다 철회가 먼저 처리됨)는 두 번까지만 다시 보낸다
+    let a = start.attempt;
+    for (let i = 0; i < NO_MANDATE_RETRIES; i++) {
+      const o = await handleRevokeResponse(start.ledger, a, { ...mismatch, rule: "no_mandate" }, t, NOW);
+      if (o.kind !== "retry") throw new Error("retry expected");
+      a = o.attempt;
+    }
+    expect(await handleRevokeResponse(start.ledger, a, { ...mismatch, rule: "no_mandate" }, t, NOW)).toMatchObject({ kind: "unconfirmed", reason: "no_mandate" });
+    // busy·timeout(서명 없는 거부라 중계가 꾸밀 수 있다)은 BUSY_RETRIES번까지만: 그 뒤 바로 확인 안 됨(리뷰 3회차)
+    let b = start.attempt;
+    for (let i = 0; i < BUSY_RETRIES; i++) {
+      const o = await handleRevokeResponse(start.ledger, b, { ...mismatch, rule: i % 2 ? "busy" : "timeout" }, t, NOW);
+      if (o.kind !== "retry") throw new Error(`retry expected at ${i}`);
+      b = o.attempt;
+    }
+    expect(await handleRevokeResponse(start.ledger, b, { ...mismatch, rule: "busy" }, t, NOW)).toMatchObject({ kind: "unconfirmed", reason: "busy" });
   });
 
   it("a trade key is never sealed to two live runs; revoking a run invalidates any older record sharing its key; a rebooted enclave cannot confirm", async () => {

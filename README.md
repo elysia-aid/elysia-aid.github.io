@@ -9,6 +9,7 @@ Source code of the **elysia AID passkey vault**, a phone PWA that holds your exc
 - Build manifest of the deployed files: https://elysia-aid.github.io/release.json
 - License: [Apache-2.0](LICENSE)
 - Security policy and known limitations: [SECURITY.md](SECURITY.md)
+- Enclave measurements the vault may seal to, with build records and reproduction steps: [enclave/README.md](enclave/README.md)
 
 > **Current public test: virtual exchange, no real money.** The deployed service runs against an Upbit-style *virtual exchange*, shown in the app as "가상거래소(테스트)" (virtual exchange, test). Balances, addresses and transaction IDs are test values. Nothing is sent to a real exchange or blockchain. The approval steps (review on your phone, fingerprint or Face ID, signature) are the same as they will be with a real exchange.
 

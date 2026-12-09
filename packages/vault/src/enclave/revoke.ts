@@ -20,6 +20,17 @@ import { MAX_SEALS_PER_RUN, type RunLedger, type RunSeal, runRecord, withRevokeC
 /** 같은 실행에 보낼 철회 요청 상한: 이번 부팅의 일련번호 후보 전부(봉인 기록 상한) + nonce 재시도 여유 */
 export const MAX_REVOKE_ATTEMPTS = MAX_SEALS_PER_RUN + 8;
 
+/** enclave가 busy·timeout으로 답한 철회를 다시 보내기 전 대기(ms). enclave 요청 시간 상한(5초) 정도로 둬 재시도를 한꺼번에 쓰지 않게 한다(이슈 #164) */
+export const REVOKE_BUSY_RETRY_MS = 5_000;
+/** no_mandate 거부에 다시 보내는 횟수(봉인 열기보다 철회가 먼저 처리된 경우). 다른 재시도와 따로 센다 */
+export const NO_MANDATE_RETRIES = 2;
+/**
+ * busy·timeout 거부에 다시 보내는 횟수(따로 센다). enclave가 받은 철회를 처리하기까지의 최악 대기
+ * (처리 중 1 + 앞선 철회 15 + 끼우는 일반 8) × 5초 ≈ 2분에 맞춘다. 거부 응답은 서명이 없어 중계가 꾸밀 수 있으므로,
+ * 이보다 길게 기다리지 않고 "철회 확인 안 됨"을 보인다(리뷰 3회차)
+ */
+export const BUSY_RETRIES = 24;
+
 export interface RevokeAttempt {
   readonly run_id: string;
   readonly serial: number;
@@ -30,6 +41,15 @@ export interface RevokeAttempt {
   /** 아직 시도하지 않은 작은 일련번호들(내림차순) */
   readonly remaining: readonly number[];
   readonly attempt: number;
+  /** 지금까지 busy·timeout으로 다시 보낸 횟수 */
+  readonly busy_retries: number;
+  /** 지금까지 no_mandate로 다시 보낸 횟수 */
+  readonly no_mandate_retries: number;
+}
+
+interface RetryCounts {
+  busy_retries: number;
+  no_mandate_retries: number;
 }
 
 export type RevokeStart =
@@ -39,7 +59,8 @@ export type RevokeStart =
 
 export type RevokeOutcome =
   | { kind: "confirmed"; ledger: RunLedger; ack: { boot_id: string; serial: number; revoked_at_s: number } }
-  | { kind: "retry"; ledger: RunLedger; attempt: RevokeAttempt }
+  /** delay_ms: 다시 보내기 전에 기다릴 시간(enclave가 busy·timeout이면 REVOKE_BUSY_RETRY_MS, 그 밖은 0) */
+  | { kind: "retry"; ledger: RunLedger; attempt: RevokeAttempt; delay_ms: number }
   | { kind: "unconfirmed"; ledger: RunLedger; reason: string };
 
 const enc = new TextEncoder();
@@ -64,7 +85,14 @@ function candidates(seals: readonly RunSeal[], bootId: string): Map<number, RunS
   return out;
 }
 
-async function makeAttempt(runId: string, seal: RunSeal, bootId: string, remaining: number[], attempt: number): Promise<RevokeAttempt> {
+async function makeAttempt(
+  runId: string,
+  seal: RunSeal,
+  bootId: string,
+  remaining: number[],
+  attempt: number,
+  counts: RetryCounts = { busy_retries: 0, no_mandate_retries: 0 },
+): Promise<RevokeAttempt> {
   const nonce = bytesToHex(randomBytes(32));
   const req: EnclaveRevokeRequest = { run_id: runId, serial: seal.serial, nonce, mac: await mac(seal.revoke_secret, revokeMacMessage(runId, seal.serial, nonce)) };
   return Object.freeze({
@@ -75,6 +103,8 @@ async function makeAttempt(runId: string, seal: RunSeal, bootId: string, remaini
     wire: Object.freeze({ v: 1 as const, id: `revoke-${nonce.slice(0, 16)}`, type: "revoke" as const, revoke: Object.freeze(req) }),
     remaining: Object.freeze([...remaining]),
     attempt,
+    busy_retries: counts.busy_retries,
+    no_mandate_retries: counts.no_mandate_retries,
   });
 }
 
@@ -109,11 +139,24 @@ export async function handleRevokeResponse(ledger: RunLedger, attempt: RevokeAtt
   if (rule === "revoke_serial_mismatch" && attempt.remaining.length > 0) {
     const [serial, ...rest] = attempt.remaining;
     const seal = c.get(serial!);
-    if (seal) return { kind: "retry", ledger, attempt: await makeAttempt(attempt.run_id, seal, target.boot_id, rest, attempt.attempt + 1) };
+    if (seal) return { kind: "retry", ledger, attempt: await makeAttempt(attempt.run_id, seal, target.boot_id, rest, attempt.attempt + 1, attempt), delay_ms: 0 };
   }
-  if (rule === "revoke_nonce_reused") {
+  // enclave 줄이 가득 찼거나(busy) 요청 시간 상한에 걸렸으면(timeout) 같은 일련번호를 새 nonce로 다시 보낸다(이슈 #164). BUSY_RETRIES번까지.
+  // no_mandate: enclave는 철회를 서명 요청·봉인 열기보다 먼저 처리하므로(이슈 #164), 아직 줄에 있는 봉인 열기보다 철회가 먼저 돌 수 있다.
+  // 그래서 NO_MANDATE_RETRIES번까지 잠깐 기다린 뒤 다시 보낸다(정말 열린 적이 없으면 그 뒤 unconfirmed). 두 횟수는 따로 센다
+  const busy = rule === "busy" || rule === "timeout";
+  const counts: RetryCounts = {
+    busy_retries: attempt.busy_retries + (busy ? 1 : 0),
+    no_mandate_retries: attempt.no_mandate_retries + (rule === "no_mandate" ? 1 : 0),
+  };
+  const retryable =
+    rule === "revoke_nonce_reused" || (busy && counts.busy_retries <= BUSY_RETRIES) || (rule === "no_mandate" && counts.no_mandate_retries <= NO_MANDATE_RETRIES);
+  if (retryable) {
     const seal = c.get(attempt.serial);
-    if (seal) return { kind: "retry", ledger, attempt: await makeAttempt(attempt.run_id, seal, target.boot_id, [...attempt.remaining], attempt.attempt + 1) };
+    if (seal) {
+      const delay_ms = rule === "revoke_nonce_reused" ? 0 : REVOKE_BUSY_RETRY_MS;
+      return { kind: "retry", ledger, attempt: await makeAttempt(attempt.run_id, seal, target.boot_id, [...attempt.remaining], attempt.attempt + 1, counts), delay_ms };
+    }
   }
   return { kind: "unconfirmed", ledger, reason: rule || "refused" };
 }

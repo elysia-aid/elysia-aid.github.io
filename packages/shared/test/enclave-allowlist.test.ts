@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import {
   ENCLAVE_ALLOWLIST_FORMAT,
   EnclaveAllowlist,
+  EnclaveMeasurement,
   allowlistChangedSince,
   allowlistDigest,
   canSealTo,
@@ -42,6 +43,21 @@ test("allowlist: the shipped list parses and lists no build yet", () => {
   // real 빌드가 아직 없다. test 빌드(공개 라벨 오라클)는 넣지 않는다
   assert.deepEqual(shipped.entries, []);
   assert.equal(shipped.changes.at(-1)?.version, shipped.version);
+});
+
+test("allowlist: every shipped entry has a build record (enclave-measurements/<commit>-<pcr0 16>.json) in the measurement format, and no record is left over", () => {
+  // 공개 기록(#155 할 일 4)의 원본. 내보내기(scripts/export-enclave.mjs)도 짝을 검사하지만, 여기서는 shared 형식(zod)으로 본다
+  const shipped = parseEnclaveAllowlist(JSON.parse(readFileSync(new URL("../../enclave-allowlist.json", import.meta.url), "utf8")));
+  const dir = new URL("../../enclave-measurements/", import.meta.url);
+  const names = existsSync(dir) ? readdirSync(dir).sort() : [];
+  const records = new Map(names.map((n) => [n, EnclaveMeasurement.parse(JSON.parse(readFileSync(new URL(n, dir), "utf8")))]));
+  for (const [name, r] of records) assert.equal(name, `${r.commit}-${r.pcr0.slice(0, 16)}.json`, name);
+  for (const e of shipped.entries) {
+    const r = records.get(`${e.commit}-${e.pcr0.slice(0, 16)}.json`);
+    assert.ok(r, `build record for ${e.commit}`);
+    assert.deepEqual([r.commit, r.pcr0, r.pcr1, r.pcr2], [e.commit, e.pcr0, e.pcr1, e.pcr2]);
+  }
+  assert.equal(records.size, shipped.entries.length, "no build record without an entry");
 });
 
 test("allowlist: only an exact PCR0/1/2 match is allowed", () => {

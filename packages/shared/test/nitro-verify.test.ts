@@ -201,6 +201,8 @@ test("allowlist (E3 review 1): measured non-real build PCR0 values are refused b
   assert.ok(KNOWN_NON_REAL_PCR0.length >= 3);
   // #172 실측: E4 test 빌드(커밋 4487dea, 공개 라벨 테스트 오라클)의 PCR0
   assert.ok(KNOWN_NON_REAL_PCR0.some((k) => k.pcr0 === "d2854fd2893c3f1ed06cbc889ed056338837055160796e67f9211e48c4633b1845ee3591d4e2e0ff431e2bd78506f487"));
+  // #164 실측: test 빌드(커밋 91729c1, 공개 라벨 테스트 오라클, 가상 거래소만)의 PCR0
+  assert.ok(KNOWN_NON_REAL_PCR0.some((k) => k.pcr0 === "30f176963559e325756af945eb4321407a708fc7530441355807358104426723e15d046f4f0a8f420b5542bf55391d02"));
   for (const k of KNOWN_NON_REAL_PCR0) assert.throws(() => parseEnclaveAllowlist(list(k.pcr0)), k.note);
   assert.equal(parseEnclaveAllowlist(list("e".repeat(96))).entries.length, 1);
 });

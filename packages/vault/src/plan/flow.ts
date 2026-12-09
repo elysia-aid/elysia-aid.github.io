@@ -25,7 +25,7 @@ import {
 } from "@elysia-aid/shared";
 import { EnclaveResponse, bytesToHex, feeReturnMacMessage } from "@elysia-aid/shared/enclave";
 import { randomBytes } from "../b64.js";
-import { emptyLedger, handleRevokeResponse, sealRunBundle, startRevoke, VaultSealError, withRevokeRequested } from "../enclave/index.js";
+import { emptyLedger, handleRevokeResponse, runRecord, sealRunBundle, startRevoke, VaultSealError, withRevokeRequested } from "../enclave/index.js";
 import type { ArbPlanApi } from "./api.js";
 import { mainnetFeeSolAllowed, type FeeSolSender } from "./fee-sol.js";
 import { newLegTradeKeys } from "./keys.js";
@@ -107,6 +107,14 @@ export interface PlanDeps {
    * 지금 금고 빌드에는 조회 경로가 없다(E6·E8). 없으면 재봉인을 하지 않는다
    */
   positions?: (legs: readonly { venue: string; market: string; side: "long" | "short" }[]) => Promise<[ArbExchangePosition, ArbExchangePosition]>;
+  /** 철회를 다시 보내기 전 대기(시험에서 바꿔 넣는다). 없으면 setTimeout */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** 철회 진행 알림(화면의 "확인 중" 표시용): 몇 번째로 다시 보내는지, 보내기 전 기다리는 시간 */
+export interface RevokeProgress {
+  retry: number;
+  wait_ms: number;
 }
 
 /** 승인 화면을 그린 뒤 승인까지 받아 주는 시간(초). 넘으면 화면을 다시 그려 새 기간을 보인다 */
@@ -269,7 +277,8 @@ async function saveRun(d: Pick<PlanDeps, "store">, base: PlanState, out: PlanSta
   });
 }
 
-const revokeRank = (r: PlanState["revoke"]) => (r === null ? 0 : r.state === "unconfirmed" ? 1 : 2);
+/** 철회 결과의 앞뒤: 없음 → 확인 중 → 확인 안 됨 → 확인됨 방향으로만 올린다 */
+const revokeRank = (r: PlanState["revoke"]) => (r === null ? 0 : r.state === "checking" ? 1 : r.state === "unconfirmed" ? 2 : 3);
 
 /**
  * 철회 결과는 잃지 않는다(#131 리뷰): 판이 같으면 그대로 저장하고, 그 사이 다른 탭이 판을 바꿨으면(종료·재봉인)
@@ -661,12 +670,48 @@ export async function resealPlan(state: PlanState, positions: readonly [ArbExcha
  * 증명에 묶인 키로 서명한 이 요청의 확인 응답이 있어야만 confirmed. 그 밖(재부팅으로 이 부팅에 봉인 없음·거부·서명 오류·중계 실패)은
  * unconfirmed로 남기고 화면이 "철회 확인 안 됨"을 보인다. 어느 경우든 금고 기록은 이 실행을 철회 시작으로 표시해 다시 봉인하지 않는다.
  */
-export async function revokePlan(state: PlanState, d: PlanDeps): Promise<PlanState> {
+export async function revokePlan(state: PlanState, d: PlanDeps, onProgress?: (p: RevokeProgress) => void): Promise<PlanState> {
   await assertKnownRun(d, state);
   const prf = await d.unlock();
-  const secrets = await openPlanSecrets(state, prf, d.binding);
+  let secrets = await openPlanSecrets(state, prf, d.binding);
   let ledger = secrets.ledger;
   let result: NonNullable<PlanState["revoke"]>;
+  // 저장 기준(판). "확인 중"을 저장하면 그 저장본이 다음 저장의 기준이 된다
+  let base = state;
+  let retries = 0;
+  /**
+   * 철회 결과를 저장한다. 그 사이 다른 탭이 판을 바꿨으면 saveRevoke는 그 기록 위에 철회 상태만 올리고 그 탭의 비밀(ledger)을 남긴다.
+   * 그러면 이 철회의 ledger 기록(철회 시작·확인, 같은 키 실행 무효 표시)이 빠지므로, 그 탭의 비밀을 열어 이 실행 기록만 얹어 다시 저장한다
+   */
+  const saveWithLedger = async (from: PlanState, rv: NonNullable<PlanState["revoke"]>): Promise<PlanState> => {
+    const out: PlanState = {
+      ...from,
+      status: rv.state === "confirmed" ? "revoked" : from.status,
+      revoke: rv,
+      secrets: await sealPlanSecrets({ ...secrets, ledger }, prf, d.binding, state.plan_id, state.run_id),
+    };
+    let saved = await saveRevoke(d, from, out);
+    let mineSecrets = out.secrets;
+    // 병합 저장 뒤 다시 저장하기 전에 또 다른 쓰기가 끼면 다시 병합한다(상한 3번. 그래도 끼면 PlanState.revoke는 남아 재봉인은 막힌다)
+    for (let i = 0; i < 3 && saved.secrets !== mineSecrets; i++) {
+      const theirs = await openPlanSecrets(saved, prf, d.binding);
+      const mine = runRecord(ledger, state.run_id);
+      const their = runRecord(theirs.ledger, state.run_id);
+      const rec = their ?? mine;
+      let merged = theirs.ledger;
+      if (rec) {
+        const revoke = mine?.revoke?.state === "confirmed" ? mine.revoke : (rec.revoke ?? mine?.revoke ?? null);
+        merged = { v: 1, runs: { ...theirs.ledger.runs, [state.run_id]: { ...rec, revoke } } };
+      }
+      merged = withRevokeRequested(merged, state.run_id, d.now());
+      secrets = theirs;
+      ledger = merged;
+      mineSecrets = await sealPlanSecrets({ ...theirs, ledger: merged }, prf, d.binding, state.plan_id, state.run_id);
+      saved = await saveRevoke(d, saved, { ...saved, secrets: mineSecrets });
+    }
+    return saved;
+  };
+  const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const tgt = await d.target.get(d.now());
   if (!tgt.ok) {
     ledger = withRevokeRequested(ledger, state.run_id, d.now());
@@ -693,6 +738,14 @@ export async function revokePlan(state: PlanState, d: PlanDeps): Promise<PlanSta
         }
         if (o.kind === "retry") {
           attempt = o.attempt;
+          if (o.delay_ms > 0) {
+            // enclave가 busy·timeout·no_mandate로 답했다(이슈 #164). 기다리기 전에 "확인 중"과 철회 시작 기록(ledger)을 먼저 저장한다
+            // (운영 결정 2: 앱이 꺼져도 이 실행을 다시 봉인하지 않고, 다시 열면 "다시 철회"로 이어서 확인한다)
+            if (retries === 0) base = await saveWithLedger(base, { state: "checking", at_ms: d.now(), reason: null });
+            retries++;
+            onProgress?.({ retry: retries, wait_ms: o.delay_ms });
+            await sleep(o.delay_ms);
+          }
           continue;
         }
         result = { state: "unconfirmed", at_ms: d.now(), reason: o.reason };
@@ -700,13 +753,7 @@ export async function revokePlan(state: PlanState, d: PlanDeps): Promise<PlanSta
       }
     }
   }
-  const out: PlanState = {
-    ...state,
-    status: result.state === "confirmed" ? "revoked" : state.status,
-    revoke: result,
-    secrets: await sealPlanSecrets({ ...secrets, ledger }, prf, d.binding, state.plan_id, state.run_id),
-  };
-  return saveRevoke(d, state, out);
+  return saveWithLedger(base, result);
 }
 
 // ── 열리지 않았음 확인 ─────────────────────────────────────────────────

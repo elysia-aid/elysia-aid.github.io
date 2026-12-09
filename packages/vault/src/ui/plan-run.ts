@@ -8,6 +8,7 @@ import {
   type ArbFeeSolReturnPrepareResponse,
   type ArbPlanEndChoice,
   type ArbPlanStatus,
+  type ArbVenue,
 } from "@elysia-aid/shared";
 import { errorText, h, mount } from "../dom.js";
 import { fmtDateTime, t, type MsgKey } from "../i18n/index.js";
@@ -33,6 +34,27 @@ import {
 import { confirmedNotOpenedRuns, displayRun, planActive, planNeverSent, stateReceipt, type PlanBook, type PlanState } from "../plan/state.js";
 import { connectedWalletNote } from "./phoenix-order.js";
 import { flowErrorText } from "./plan-approve.js";
+
+/**
+ * 거래소에 지울 키가 없는 가상 거래소(철회 확인 안 됨 화면의 키 삭제 안내, 이슈 #164). 거래소를 더하면 이 표에도 적어야 컴파일된다.
+ * shared 기능표(`ARB_VENUE_CAPABILITIES`의 `kind: "mock"`)와 같은지는 시험(plan-screen.test.ts)이 대조한다.
+ * 기능표를 직접 가져오지 않는 것은 그 표의 근거 문장(내부 문서 경로)이 금고 번들에 들어가 공개본 번들과 달라지기 때문이다
+ */
+export const VIRTUAL_VENUE: Readonly<Record<ArbVenue, boolean>> = Object.freeze({
+  "mock-cex-a": true,
+  "mock-cex-b": true,
+  "mock-dex": true,
+  "mock-phoenix": true,
+  mexc: false,
+  pacifica: false,
+  "pacifica-testnet": false,
+  phoenix: false,
+});
+
+/** 실행의 모든 다리가 가상 거래소면 true(거래소에서 지울 키가 없다). 표에 없는 거래소는 false(키 삭제 안내를 보인다) */
+export function runHasNoExchangeKey(legs: readonly { venue: string }[]): boolean {
+  return legs.every((l) => Object.prototype.hasOwnProperty.call(VIRTUAL_VENUE, l.venue) && VIRTUAL_VENUE[l.venue as ArbVenue] === true);
+}
 
 /**
  * 화면 #/plan: 지금 자동 아비트리지 실행(이슈 #131 할 일 2~4).
@@ -377,7 +399,7 @@ function notOpenedRevokeList(book: PlanBook, nowMs: number, rerender: () => void
               });
             },
           },
-          r.revoke?.state === "unconfirmed" ? t("plan.revoke.retry") : t("plan.revoke"),
+          r.revoke !== null && r.revoke.state !== "confirmed" ? t("plan.revoke.retry") : t("plan.revoke"),
         ),
       ),
     ),
@@ -503,12 +525,21 @@ export async function renderPlanRun(root: HTMLElement, go: (r: string) => void, 
   // 종료 화면은 금고 기록으로만: 진입 만료 또는 철회 확인. BAS의 positions_closed는 요약 표시에만 쓴다
   const entryOver = nowMs >= s.mandate.params.window.entry_expires_s * 1000;
   const ended = entryOver || s.revoke?.state === "confirmed";
+  // 철회 확인 안 됨이면 거래소 키 삭제 안내를 함께 보인다(이슈 #164 운영 결정 2). 확인 중으로 남은 기록(앱이 꺼짐)은 "다시 철회"로 이어서 확인한다
+  // 가상 거래소(mock-*)만 쓰는 실행은 거래소에 지울 키가 없다
+  const deleteKey = h(
+    "p",
+    { class: "warn small", id: "plan-revoke-delete-key" },
+    t(runHasNoExchangeKey(s.mandate.params.legs) ? "plan.revoke.deleteKeyMock" : "plan.revoke.deleteKey"),
+  );
   const revokeBox =
     s.revoke?.state === "confirmed"
       ? h("p", { class: "ok", id: "plan-revoked" }, t("plan.revoke.done"))
       : s.revoke?.state === "unconfirmed"
-        ? h("p", { class: "bad", id: "plan-revoke-unconfirmed" }, t("plan.revoke.unconfirmed", { reason: s.revoke.reason ?? "-" }))
-        : false;
+        ? h("div", { id: "plan-revoke-unconfirmed-box" }, h("p", { class: "bad", id: "plan-revoke-unconfirmed" }, t("plan.revoke.unconfirmed", { reason: s.revoke.reason ?? "-" })), deleteKey)
+        : s.revoke?.state === "checking"
+          ? h("div", { id: "plan-revoke-checking-box" }, h("p", { class: "warn", id: "plan-revoke-checking" }, t("plan.revoke.checkingStale")), deleteKey)
+          : false;
 
   mount(
     root,
@@ -548,11 +579,19 @@ export async function renderPlanRun(root: HTMLElement, go: (r: string) => void, 
             id: "plan-revoke",
             onclick: () =>
               busyRun("#plan-revoke-result", async () => {
-                s = await revokePlan(s, d);
+                const out = root.querySelector<HTMLElement>("#plan-revoke-result");
+                s = await revokePlan(s, d, (p) => {
+                  // 서명기가 바쁘다고 답해 다시 보내는 중: "확인 중" 표시(운영 결정 2)
+                  if (out) {
+                    out.textContent = t("plan.revoke.checking", { n: p.retry, s: Math.ceil(p.wait_ms / 1000) });
+                    out.className = "warn small";
+                  }
+                });
               }),
           },
-          s.revoke?.state === "unconfirmed" ? t("plan.revoke.retry") : t("plan.revoke"),
+          s.revoke !== null && s.revoke.state !== "confirmed" ? t("plan.revoke.retry") : t("plan.revoke"),
         ),
+      live && s.revoke?.state !== "confirmed" && h("p", { class: "muted small", id: "plan-revoke-note" }, t("plan.revoke.note")),
       h("div", { class: "small", id: "plan-revoke-result", role: "status" }),
       feeView(s, st, ended, (lamports) => {
         const out = root.querySelector<HTMLElement>("#plan-fee-result")!;

@@ -52,7 +52,11 @@ export const PlanState = z.strictObject({
   status: z.enum(["unsent", "opening", "running", "open_failed", "revoked", "ended"]),
   /** enclave가 열지 않은 이유(규칙 코드) */
   open_error: z.string().max(200).nullable(),
-  revoke: z.strictObject({ state: z.enum(["confirmed", "unconfirmed"]), at_ms: z.number().int(), reason: z.string().max(200).nullable() }).nullable(),
+  /**
+   * 철회 결과. checking: 서명기가 바쁘다고 답해 다시 보내기 전에 저장한 "확인 중"(이슈 #164 운영 결정 2. 앱이 꺼져도 철회 시작이 남고,
+   * 다시 열면 "다시 철회"로 이어서 확인한다). unconfirmed: 확인을 받지 못함. confirmed: 서명기가 서명한 확인 응답을 받음
+   */
+  revoke: z.strictObject({ state: z.enum(["confirmed", "checking", "unconfirmed"]), at_ms: z.number().int(), reason: z.string().max(200).nullable() }).nullable(),
   fee_sol: z
     .strictObject({
       lamports: z.string(),

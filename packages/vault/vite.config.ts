@@ -8,12 +8,42 @@ import { buildInfo, displayCommit } from "./scripts/build-info.mjs";
 import { stampServiceWorker } from "./scripts/sw-stamp.mjs";
 
 const sharedSrc = fileURLToPath(new URL("../shared/src/index.ts", import.meta.url));
+/** 금고에 내장하는 enclave 허용 측정값 목록(#156). 아래 bundledAllowlist가 같은 경로를 읽는다 */
+const allowlistFile = fileURLToPath(new URL("../shared/enclave-allowlist.json", import.meta.url));
 /** 정확히 같은 이름만 바꾼다(앞부분 일치로 "@elysia-aid/shared/enclave"가 index.ts/enclave로 바뀌지 않게, #156) */
 const sharedAlias = [
   { find: /^@elysia-aid\/shared\/enclave$/, replacement: fileURLToPath(new URL("../shared/src/enclave/index.ts", import.meta.url)) },
-  { find: /^@elysia-aid\/shared\/enclave-allowlist\.json$/, replacement: fileURLToPath(new URL("../shared/enclave-allowlist.json", import.meta.url)) },
+  { find: /^@elysia-aid\/shared\/enclave-allowlist\.json$/, replacement: allowlistFile },
   { find: /^@elysia-aid\/shared$/, replacement: sharedSrc },
 ];
+
+/** 빌드 결과에 함께 두는 내장 허용 목록 파일 이름(공개 측정값 기록과 대조, #155. scripts/export-enclave.mjs의 BUNDLED_ALLOWLIST_FILE과 같아야 한다) */
+const BUNDLED_ALLOWLIST_FILE = "enclave-allowlist.json";
+
+/**
+ * 측정값 공개(#155 할 일 4): 번들에 들어간 허용 목록을 빌드 결과에 `enclave-allowlist.json`으로도 내보낸다.
+ * 목록 모듈을 이 플러그인이 직접 읽어 번들러에 넘기므로(load), 내보낸 파일은 번들이 받은 내용과 같다(다른 경로에서 따로 읽지 않는다).
+ * 공개 내보내기 검사(`scripts/export-vault.mjs --check`)가 이 파일과 공개 기록(enclave/allowlist.json)을 바이트 단위로 대조한다.
+ * 목록이 번들에 들어가지 않았으면 빌드를 멈춘다. 파일은 release.json에도 들어가 배포 파일과 함께 대조된다.
+ */
+function bundledAllowlist(): Plugin {
+  let loaded: string | null = null;
+  return {
+    name: "vault-enclave-allowlist",
+    apply: "build",
+    enforce: "pre",
+    load(id) {
+      if (id.split("?")[0] !== allowlistFile) return null;
+      loaded = readFileSync(allowlistFile, "utf8");
+      return loaded;
+    },
+    generateBundle() {
+      if (loaded === null) this.error("the enclave allowlist was not bundled into the vault");
+      // 공개 기록과 같은 모양(2칸 들여쓰기 + 줄바꿈)으로 쓴다
+      this.emitFile({ type: "asset", fileName: BUNDLED_ALLOWLIST_FILE, source: `${JSON.stringify(JSON.parse(loaded), null, 2)}\n` });
+    },
+  };
+}
 
 /**
  * 서버 origin. 비어 있으면 데모 모드(서버 호출 없음). https만 허용(로컬 개발용 localhost·127.0.0.1 제외).
@@ -83,7 +113,7 @@ export default defineConfig(({ command, mode }) => {
       // Pacifica 테스트넷 agent 키 화면(#84)은 빌드에 켠 경우에만 들어간다. 기본은 꺼짐(production 빌드에 넣지 않음, 규칙 11)
       __PACIFICA_TESTNET__: JSON.stringify(env.VITE_PACIFICA_TESTNET === "1"),
     },
-    plugins: [csp(origin), swBuildStamp(displayCommit(info))],
+    plugins: [bundledAllowlist(), csp(origin), swBuildStamp(displayCommit(info))],
     // 폰 테스트용 cloudflared quick tunnel만 허용한다(Vite 기본값은 localhost 외 Host 헤더 차단).
     preview: { allowedHosts: [".trycloudflare.com"] },
     build: {
