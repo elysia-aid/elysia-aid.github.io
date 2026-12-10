@@ -21,7 +21,7 @@ import { unb64u } from "../b64.js";
 import { phoenixKeyBinding } from "../phoenix/sealed-key.js";
 import { disconnectPhantom, idbPhantomStore, phantomStatus, startPhantomConnect, startPhantomDelegate, startPhantomOrder, type PhantomDeps, type PhantomStore } from "../phoenix/phantom-flow.js";
 import type { PhantomRelayApi } from "../solana/phantom-relay-api.js";
-import { phantomLaunchUrl } from "../solana/phantom-deeplink.js";
+import { launchPhantom } from "./phantom-launch.js";
 import { deviceKind } from "./guide.js";
 import { handoffShare } from "./handoff-share.js";
 import { t, fmtDateTime, fmtTime } from "../i18n/index.js";
@@ -88,7 +88,7 @@ export async function renderPhoenix(root: HTMLElement, go: (r: string) => void, 
     now,
   };
   // Android는 Phantom 앱을 intent로 연다(#119: Play 스토어로 빠지지 않게, 앱이 없을 때만 스토어)
-  const navigate = opts.phantom?.navigate ?? ((url: string) => win.location.assign(phantomLaunchUrl(url, deviceKind())));
+  const navigate = opts.phantom?.navigate ?? ((url: string) => launchPhantom(url, deviceKind(), win));
   let phantom = phantomStatus(await phantomStore.loadSession(), now());
   /** Phantom으로 메인 지갑 서명을 받을 수 있는지(연결됐고 위임 키의 지갑과 같음) */
   const phantomReady = () => phantom.state === "connected" && !!key && phantom.address === key.authority;

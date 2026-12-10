@@ -389,3 +389,8 @@ ol.shot-steps { list-style: none; margin: 8px 0; padding: 0; }
 .only-these { text-align: center; margin: 4px 0 10px; }
 a.button { display: block; text-align: center; text-decoration: none; box-sizing: border-box; }
 a.button.secondary { background: var(--soft); color: var(--fg); border-color: var(--line); }
+
+/* iOS: Phantom 앱을 사용자가 직접 눌러 열게 하는 창(ui/phantom-launch.ts) */
+.phantom-open-sheet { position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-end; justify-content: center; padding: 16px; background: rgba(0, 0, 0, 0.45); }
+.phantom-open-sheet > .card { width: 100%; max-width: 480px; margin: 0; }
+.phantom-open-sheet .button, .phantom-open-sheet button { margin-top: 8px; width: 100%; }

@@ -67,6 +67,11 @@ export const phoenix = defineDict({
     "phx.phantom.expired": "Phantom 연결이 만료됐습니다. 다시 연결하세요.",
     "phx.phantom.connect": "Phantom 앱 연결",
     "phx.phantom.note": "Phantom 앱으로 갔다가 이 금고로 돌아옵니다. Phantom이 Safari나 Chrome 탭으로 돌려보내도 응답은 서버를 거쳐 이 앱으로 옵니다. 그 탭에 \"금고 앱으로 돌아가세요\"가 보이면 이 앱으로 돌아오세요(기다리는 화면이 자동으로 확인합니다). 연결 정보는 이 기기에서만 풀 수 있는 키로 암호화해 둡니다. 연결 자체로는 서명할 수 없고, 서명은 매번 Phantom 앱에서 승인합니다.",
+    "phx.open.title": "Phantom 앱을 열 차례입니다",
+    "phx.open.body": "아래 버튼을 눌러 Phantom 앱을 여세요. iPhone은 직접 누른 링크일 때만 요청 내용을 Phantom 앱에 넘깁니다.",
+    "phx.open.go": "Phantom 앱 열기",
+    "phx.open.web": "Phantom 웹 페이지(\"Open in Phantom\")가 열리면 그 버튼은 누르지 마세요. 요청 내용 없이 앱만 열립니다. 이 금고로 돌아와 위 버튼을 다시 누르세요.",
+    "phx.open.cancel": "취소",
 
     "phx.key.authorityPlaceholder": "메인 솔라나 지갑 주소",
     "phx.key.phantomFilled": "Phantom에 연결된 주소를 칸에 넣었습니다. 내 메인 지갑 주소가 맞는지 확인한 뒤 다시 누르세요.",
@@ -449,6 +454,11 @@ export const phoenix = defineDict({
     "phx.phantom.expired": "The Phantom connection has expired. Connect again.",
     "phx.phantom.connect": "Connect Phantom app",
     "phx.phantom.note": "You'll go to the Phantom app and come back to this vault. Even if Phantom sends you back to a Safari or Chrome tab, the response reaches this app through the server. If that tab says \"go back to the vault app\", return to this app (the waiting screen checks automatically). Connection details are encrypted with a key that can only be unlocked on this device. The connection alone can't sign anything; you approve every signature in the Phantom app.",
+    "phx.open.title": "Open the Phantom app",
+    "phx.open.body": "Tap the button below to open the Phantom app. On iPhone, the request only reaches Phantom when you tap the link yourself.",
+    "phx.open.go": "Open Phantom app",
+    "phx.open.web": "If a Phantom web page (\"Open in Phantom\") opens instead, don't tap its button — it opens the app without the request. Come back to this vault and tap the button above again.",
+    "phx.open.cancel": "Cancel",
 
     "phx.key.authorityPlaceholder": "Main Solana wallet address",
     "phx.key.phantomFilled": "Filled in the address connected in Phantom. Check that it's your main wallet address, then tap again.",

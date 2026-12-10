@@ -7,7 +7,7 @@ import type { PacificaApi } from "../pacifica/api.js";
 import { approvePacifica, newPacificaMainnetKey, planAgentManage, reviewPacifica, runAgentManage, runBoundCheck, type PacificaReview } from "../pacifica/trade-flow.js";
 import { phoenixKeyBinding } from "../phoenix/sealed-key.js";
 import { disconnectPhantom, idbPhantomStore, phantomStatus, startPhantomAgentManage, startPhantomConnect, type PhantomDeps, type PhantomStore } from "../phoenix/phantom-flow.js";
-import { phantomLaunchUrl } from "../solana/phantom-deeplink.js";
+import { launchPhantom } from "./phantom-launch.js";
 import type { PhantomRelayApi } from "../solana/phantom-relay-api.js";
 import { discoverWalletStandard, type MainWallet, type MainWalletConnector } from "../solana/wallet-standard.js";
 import {
@@ -91,7 +91,7 @@ export async function renderPacifica(root: HTMLElement, go: (r: string) => void,
     relay: opts.phantom?.relay ?? null,
     now,
   };
-  const navigate = opts.phantom?.navigate ?? ((url: string) => win.location.assign(phantomLaunchUrl(url, deviceKind())));
+  const navigate = opts.phantom?.navigate ?? ((url: string) => launchPhantom(url, deviceKind(), win));
   let phantom = phantomStatus(await phantomStore.loadSession(), now());
   /** Phantom으로 메인 지갑 서명을 받을 수 있는지(연결됐고 agent 키의 메인 지갑과 같음) */
   const phantomReady = () => phantom.state === "connected" && !!key && phantom.address === key.account;

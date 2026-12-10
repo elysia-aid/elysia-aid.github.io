@@ -5,7 +5,7 @@ import { lamportsToSol } from "../phoenix/sol-return.js";
 import type { AllowlistReview } from "../plan/allowlist-gate.js";
 import { approvePlan, PlanFlowError, type PlanDeps } from "../plan/flow.js";
 import { buildPlanScope, type PlanProblem, type PlanRowKey, type PlanScope } from "../plan/scope.js";
-import { phantomLaunchUrl } from "../solana/phantom-deeplink.js";
+import { launchPhantom } from "./phantom-launch.js";
 import { deviceKind } from "./guide.js";
 
 /**
@@ -280,7 +280,7 @@ export async function renderPlanApprove(
   go: (r: string) => void,
   planId: string,
   d: PlanDeps,
-  navigate: (url: string) => void = (url) => location.assign(phantomLaunchUrl(url, deviceKind())),
+  navigate: (url: string) => void = (url) => launchPhantom(url, deviceKind()),
 ): Promise<void> {
   let drafts: unknown[] = [];
   try {

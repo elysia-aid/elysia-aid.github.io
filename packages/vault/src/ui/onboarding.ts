@@ -6,7 +6,7 @@ import { combinedKeyNotice, nextStageHint, tradeKeyAsCombined } from "../key-gui
 import { evaluatePrf, isStandalone, PrfUnsupportedError, registerPasskey, type Registration } from "../passkey.js";
 import type { PhoenixApi } from "../phoenix/api.js";
 import type { PhantomRelayApi } from "../solana/phantom-relay-api.js";
-import { phantomLaunchUrl } from "../solana/phantom-deeplink.js";
+import { launchPhantom } from "./phantom-launch.js";
 import { updatePolicy } from "../vault-edit.js";
 import { lockSession } from "../approval-session.js";
 import { clearSignupStage, setSignupStage, type SignupStage } from "../signup-progress.js";
@@ -501,7 +501,7 @@ function startSignup(root: HTMLElement, done: () => void, mode: "new" | "reregis
       phoenix: octx.phoenix,
       relay: octx.relay ?? null,
       unlock: () => unlock(record!),
-      navigate: (url) => location.assign(phantomLaunchUrl(url, env().device)),
+      navigate: (url) => launchPhantom(url, env().device),
       base: `${location.origin}${location.pathname}`,
       go: (route) => (location.hash = route),
       ...(octx.dbName ? { dbName: octx.dbName } : {}),
