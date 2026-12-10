@@ -17,7 +17,7 @@ import { connectAiBody } from "./connect-ai.js";
 import { approvalParamsView, approvalRefView, flowStrip } from "./approvals.js";
 import { approvalSummary } from "../upbit-format.js";
 import { connectedAiLine, limitsDiagram, replacedCard } from "./guide.js";
-import { askClaudeCard, connectionRow, enabledVenues, gapCardView, inboxCard, venuesCard, type VenueState } from "./hub.js";
+import { askClaudeCard, orderVenues, connectionRow, enabledVenues, gapCardView, inboxCard, venuesCard, type VenueState } from "./hub.js";
 import { t } from "../i18n/index.js";
 
 /**
@@ -342,7 +342,7 @@ export const SCREENS: Screen[] = [
       const venues: VenueState = { phoenix: { kind: "enabled", keyMismatch: false }, pacifica: { kind: "closed", reasons: [], hasKey: false } };
       return [
         h("header", { class: "top" }, h("h1", {}, t("home.title")), h("button", { class: "link settings-link" }, t("home.settings"))),
-        askClaudeCard(enabledVenues(venues)),
+        askClaudeCard(enabledVenues(venues), orderVenues(venues)),
         inboxCard({ items: [{ kind: "approval", route: "#/preview/approve-order", label: `${ex()} · ${approvalSummary(order)}`, expires_at: order.expires_at }], failed: false, failedSources: [] }, noop),
         venuesCard(venues, noop, { kind: "ok", usdc: "48.20" }),
         gapCardView({ kind: "soon" }, venues, noop),

@@ -124,8 +124,103 @@ export function exampleKeys(enabled: number): MsgKey[] {
   return ["hub.ask.ex.balance", "hub.ask.ex.positions", "hub.ask.ex.arb"];
 }
 
-export function askClaudeCard(enabled: number): HTMLElement {
+/** 주문 문장을 만들 수 있는 거래소(켜진 곳만) */
+export type OrderVenue = "phoenix" | "pacifica";
+const ORDER_VENUE_NAME: Record<OrderVenue, string> = { phoenix: "Phoenix", pacifica: "Pacifica" };
+
+export function orderVenues(v: VenueState): OrderVenue[] {
+  return [...(v.phoenix.kind === "enabled" ? (["phoenix"] as const) : []), ...(v.pacifica.kind === "enabled" ? (["pacifica"] as const) : [])];
+}
+
+export interface OrderDraft {
+  venue: OrderVenue;
+  market: string;
+  side: "buy" | "sell";
+  size: string;
+  limit: string;
+}
+
+const POSITIVE_DECIMAL = /^(0|[1-9]\d*)(\.\d+)?$/;
+
+/**
+ * AI에게 보낼 주문 문장. 거래소·마켓·방향·수량·가격 한도가 모두 있어야 만든다(하나라도 비거나 잘못되면 null).
+ * 값을 사용자가 정해 문장에 담으므로 AI가 대신 투자 판단을 할 일이 없다. 실행은 여전히 금고 승인 뒤다.
+ */
+export function orderSentence(d: OrderDraft): string | null {
+  const market = d.market.trim().toUpperCase();
+  const size = d.size.trim();
+  const limit = d.limit.trim();
+  if (!/^[A-Z0-9]{1,20}$/.test(market)) return null;
+  if (!POSITIVE_DECIMAL.test(size) || !(Number(size) > 0)) return null;
+  if (!POSITIVE_DECIMAL.test(limit) || !(Number(limit) > 0)) return null;
+  return t("hub.order.sentence", {
+    venue: ORDER_VENUE_NAME[d.venue],
+    market,
+    size,
+    side: t(d.side === "buy" ? "hub.order.buy" : "hub.order.sell"),
+    limitWord: t(d.side === "buy" ? "hub.order.limitWordBuy" : "hub.order.limitWordSell"),
+    limit,
+  });
+}
+
+/** 주문 문장 만들기(켜진 거래소가 있을 때만). 입력이 바뀔 때마다 문장을 다시 만들고, 다 채워져야 복사할 수 있다 */
+export function orderBuilder(venues: OrderVenue[]): HTMLElement | false {
+  if (venues.length === 0) return false;
+  const venue = h("select", { id: "order-venue" }, ...venues.map((v) => h("option", { value: v }, ORDER_VENUE_NAME[v])));
+  const market = h("input", { id: "order-market", type: "text", value: "SOL", autocapitalize: "characters", spellcheck: "false", maxlength: "20" });
+  const side = h("select", { id: "order-side" }, h("option", { value: "buy" }, t("hub.order.buy")), h("option", { value: "sell" }, t("hub.order.sell")));
+  const size = h("input", { id: "order-size", type: "text", inputmode: "decimal", placeholder: "0.1" });
+  const limit = h("input", { id: "order-limit", type: "text", inputmode: "decimal" });
+  const limitLabel = h("span", {}, t("hub.order.limitBuy"));
+  const out = h("p", { class: "quote small", id: "order-sentence" });
+  const status = h("span", { class: "small muted", role: "status" });
+  const copy = h("button", { class: "secondary", id: "order-copy", disabled: true }, t("hub.order.copy"));
+  let current: string | null = null;
+  const update = () => {
+    const sd = side.value === "sell" ? "sell" : "buy";
+    limitLabel.textContent = t(sd === "buy" ? "hub.order.limitBuy" : "hub.order.limitSell");
+    current = orderSentence({ venue: venue.value as OrderVenue, market: market.value, side: sd, size: size.value, limit: limit.value });
+    out.textContent = current ?? t("hub.order.incomplete");
+    out.classList.toggle("muted", current === null);
+    copy.disabled = current === null;
+    status.textContent = "";
+  };
+  for (const el of [venue, side]) el.addEventListener("change", update);
+  for (const el of [market, size, limit]) el.addEventListener("input", update);
+  copy.addEventListener("click", async () => {
+    if (!current) return;
+    try {
+      await navigator.clipboard.writeText(current);
+      status.textContent = t("common.copied");
+    } catch {
+      status.textContent = t("common.copyFailed");
+    }
+  });
+  const field = (label: Node | string, el: HTMLElement) => h("label", { class: "order-field" }, typeof label === "string" ? h("span", {}, label) : label, el);
+  const box = h(
+    "details",
+    { class: "other order-builder", id: "order-builder" },
+    h("summary", {}, t("hub.order.title")),
+    h("p", { class: "small muted" }, t("hub.order.intro")),
+    h(
+      "div",
+      { class: "order-fields" },
+      field(t("hub.order.venue"), venue),
+      field(t("hub.order.market"), market),
+      field(t("hub.order.side"), side),
+      field(t("hub.order.size"), size),
+      field(limitLabel, limit),
+    ),
+    out,
+    h("span", { class: "copy" }, copy, status),
+  );
+  update();
+  return box;
+}
+
+export function askClaudeCard(enabled: number, venues: OrderVenue[] = []): HTMLElement {
   const start = t("hub.ask.start");
+  const refuseNote = t("hub.ask.refuseNote");
   return h(
     "section",
     { class: "card", id: "ask-claude" },
@@ -144,6 +239,16 @@ export function askClaudeCard(enabled: number): HTMLElement {
     h("details", { class: "other", id: "ask-project" }, h("summary", {}, t("hub.ask.projectSummary")), h("p", { class: "small" }, t("hub.ask.projectBody"))),
     h("p", { class: "small", id: "ask-go-line" }, t("hub.ask.goLine")),
     h("details", { class: "other", id: "ask-no-orders" }, h("summary", {}, t("hub.ask.noOrderSummary")), h("p", { class: "small" }, t("hub.ask.noOrderBody"))),
+    venues.length > 0 &&
+      h(
+        "details",
+        { class: "other refusal-help", id: "ask-refused" },
+        h("summary", {}, t("hub.ask.refuseSummary")),
+        h("p", { class: "small" }, t("hub.ask.refuseBody")),
+        h("p", { class: "quote small" }, refuseNote),
+        copyButton(refuseNote, t("hub.ask.refuseNoteCopy")),
+      ),
+    orderBuilder(venues),
   );
 }
 

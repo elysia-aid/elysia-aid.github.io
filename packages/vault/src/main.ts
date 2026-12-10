@@ -7,7 +7,7 @@ import { onboardingRoute, resumeSignup, startOnboarding, type OnboardingCtx } fr
 import { signupRoute, signupStage } from "./signup-progress.js";
 import { walletStepBusy } from "./ui/signup-wallet.js";
 import { buildFooter, loadOnboarding, readinessCard, readinessView, renderReregister, renderWelcome, stage1HomeView, vaultCheckCard } from "./ui/home.js";
-import { askClaudeCard, connectionRow, enabledVenues, fillPhoenixBalance, gapCard, inboxCard, loadVenueState, venuesCard } from "./ui/hub.js";
+import { askClaudeCard, orderVenues, connectionRow, enabledVenues, fillPhoenixBalance, gapCard, inboxCard, loadVenueState, venuesCard } from "./ui/hub.js";
 import { accountLine } from "./ui/space.js";
 import { connectedAiLine } from "./ui/guide.js";
 import { loadPhoenixDelegateKey } from "./store.js";
@@ -326,7 +326,7 @@ async function renderHub(rec: VaultRecord): Promise<void> {
     h("header", { class: "top" }, h("h1", {}, t("home.title")), h("button", { class: "link settings-link", onclick: () => go("#/settings") }, t("home.settings"))),
     sessionBand(() => void render()),
     deviceKind() === "ios" && installGuide("ios", isStandalone(), true),
-    askClaudeCard(enabled),
+    askClaudeCard(enabled, orderVenues(venues)),
     inboxCard(pending, go),
     phantomCard,
     planCard,

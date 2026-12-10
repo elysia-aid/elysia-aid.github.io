@@ -3,6 +3,9 @@ import type { OnboardingStatus, PhoenixInfoResponse, PhoenixOrderApproval } from
 import { useLangForTest } from "../src/i18n/index.js";
 import {
   askClaudeCard,
+  orderBuilder,
+  orderSentence,
+  orderVenues,
   connectionRow,
   enabledVenues,
   exampleKeys,
@@ -565,5 +568,46 @@ describe("to-do list and connection row", () => {
     const unknown = connectionRow(null);
     expect(unknown.querySelector("#conn-details")).toBeNull();
     expect(unknown.querySelector("#conn-warn")!.textContent).toBe("Not your AI? Don't approve. Tell the operator.");
+  });
+});
+
+describe("order sentence builder (vague \"buy BTC\" requests)", () => {
+  it("builds a sentence only when venue, market, side, size and price limit are all set", () => {
+    useLangForTest("ko");
+    const base = { venue: "phoenix", market: "sol", side: "buy", size: "0.5", limit: "150" } as const;
+    expect(orderSentence(base)).toBe("Phoenix에서 SOL 0.5개를 매수(롱) 주문해 줘. 체결 가격은 최대 150 USDC까지. 먼저 계획을 보여 주고, 내가 \"진행\"이라고 하면 승인 요청을 만들어 줘.");
+    expect(orderSentence({ ...base, venue: "pacifica", side: "sell" })).toContain("Pacifica에서 SOL 0.5개를 매도(숏) 주문해 줘. 체결 가격은 최소 150 USDC까지.");
+    for (const bad of [{ size: "" }, { size: "0" }, { size: "-1" }, { limit: "1e3" }, { market: "" }, { market: "BTC PERP" }]) expect(orderSentence({ ...base, ...bad })).toBeNull();
+    useLangForTest("en");
+    expect(orderSentence(base)).toBe("On Phoenix, place a Buy (long) order for 0.5 SOL. Price limit: max 150 USDC. Show me the plan first, and create the approval request when I say \"go\".");
+  });
+
+  it("only shows for enabled venues and copies the current sentence", async () => {
+    const cb = captureClipboard();
+    restoreClipboard = cb.restore;
+    useLangForTest("ko");
+    expect(orderVenues({ phoenix: { kind: "enabled", keyMismatch: false }, pacifica: { kind: "closed", reasons: [], hasKey: false } })).toEqual(["phoenix"]);
+    expect(orderVenues({ phoenix: { kind: "off" }, pacifica: { kind: "enabled" } } as never)).toEqual(["pacifica"]);
+    expect(orderBuilder([])).toBe(false);
+    expect(askClaudeCard(0).querySelector("#order-builder, #ask-refused")).toBeNull();
+    const card = askClaudeCard(1, ["phoenix"]);
+    expect(card.querySelector("#ask-refused")!.textContent).toContain("어디서(Phoenix·Pacifica), 몇 개, 얼마까지");
+    const copy = card.querySelector<HTMLButtonElement>("#order-copy")!;
+    expect(copy.disabled).toBe(true);
+    const set = (id: string, v: string) => {
+      const el = card.querySelector<HTMLInputElement | HTMLSelectElement>(id)!;
+      el.value = v;
+      el.dispatchEvent(new Event(el.tagName === "SELECT" ? "change" : "input"));
+    };
+    set("#order-size", "0.2");
+    set("#order-limit", "140");
+    set("#order-side", "sell");
+    expect(copy.disabled).toBe(false);
+    expect(card.querySelector("#order-builder label:last-child span")!.textContent).toBe("최소 가격(USDC)");
+    copy.click();
+    await flush();
+    expect(cb.copied.at(-1)).toBe("Phoenix에서 SOL 0.2개를 매도(숏) 주문해 줘. 체결 가격은 최소 140 USDC까지. 먼저 계획을 보여 주고, 내가 \"진행\"이라고 하면 승인 요청을 만들어 줘.");
+    set("#order-size", "abc");
+    expect(copy.disabled).toBe(true);
   });
 });

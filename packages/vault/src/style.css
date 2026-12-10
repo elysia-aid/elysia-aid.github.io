@@ -277,6 +277,9 @@ ul.ask-examples li { display: flex; flex-wrap: wrap; align-items: center; gap: 4
 ul.ask-examples .quote { flex: 1; min-width: 0; margin: 0; }
 ul.ask-examples button.small-btn { margin: 0; }
 .start-sentence { margin: 10px 0; }
+.order-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin: 8px 0; }
+.order-field { display: flex; flex-direction: column; gap: 2px; font-size: 0.9em; }
+.order-field input, .order-field select { width: 100%; box-sizing: border-box; }
 ul.venue-list { list-style: none; margin: 0; padding: 0; }
 ul.venue-list li { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
 ul.venue-list li:first-child { border-top: none; }
