@@ -39,7 +39,7 @@ import { renderPhoenixPc } from "./ui/phoenix-pc.js";
 import { parseHandoffHash } from "./phoenix/flow.js";
 import { PHANTOM_REQUEST_PARAM, readPhantomRedirect } from "./solana/phantom-deeplink.js";
 import { HttpPhantomRelayApi } from "./solana/phantom-relay-api.js";
-import { phantomPendingCard, phantomRedirectRoute, renderPhantomRelayDrop, renderPhantomReturn, shareDirectResponse } from "./ui/phantom-return.js";
+import { phantomPendingCard, phantomRedirectRoute, phantomResumeRoute, renderPhantomRelayDrop, renderPhantomReturn, shareDirectResponse } from "./ui/phantom-return.js";
 import { idbPhantomStore } from "./phoenix/phantom-flow.js";
 import { loadPacificaMainnetKey, loadPhantomPending } from "./store.js";
 import { arbPairPendingSource, collectPending, pacificaPendingSource, pendingTarget, phoenixPendingSource, renderPendingList } from "./ui/pending.js";
@@ -360,6 +360,8 @@ if (!refuseIfFramed(window, document)) {
     const hash = location.hash || "#/";
     if (hash === "#/") void render();
     else if (hash === "#/signup" && document.getElementById("signup-wallet") && !walletStepBusy()) void render();
+    // Phantom에서 돌아온 Phoenix·Pacifica·계획 화면: 중계로 기다리는 요청이 있으면 응답 확인 화면으로(그 화면이 자동으로 받아 간다)
+    else if (SERVER_MODE()) void phantomResumeRoute(hash).then((r) => { if (r && (location.hash || "#/") === hash) location.hash = r; });
   });
   void render();
 

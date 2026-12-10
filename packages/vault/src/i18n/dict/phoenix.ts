@@ -70,7 +70,7 @@ export const phoenix = defineDict({
     "phx.open.title": "Phantom 앱을 열 차례입니다",
     "phx.open.body": "아래 버튼을 눌러 Phantom 앱을 여세요. iPhone은 직접 누른 링크일 때만 요청 내용을 Phantom 앱에 넘깁니다.",
     "phx.open.go": "Phantom 앱 열기",
-    "phx.open.web": "Phantom 웹 페이지(\"Open in Phantom\")가 열리면 그 버튼은 누르지 마세요. 요청 내용 없이 앱만 열립니다. 이 금고로 돌아와 위 버튼을 다시 누르세요.",
+    "phx.open.web": "Phantom 웹 페이지(\"Open in Phantom\")가 열리면 그 버튼은 누르지 마세요. 요청 내용 없이 앱만 열립니다. 이 금고로 돌아와 다시 시작하세요.",
     "phx.open.cancel": "취소",
 
     "phx.key.authorityPlaceholder": "메인 솔라나 지갑 주소",
@@ -457,7 +457,7 @@ export const phoenix = defineDict({
     "phx.open.title": "Open the Phantom app",
     "phx.open.body": "Tap the button below to open the Phantom app. On iPhone, the request only reaches Phantom when you tap the link yourself.",
     "phx.open.go": "Open Phantom app",
-    "phx.open.web": "If a Phantom web page (\"Open in Phantom\") opens instead, don't tap its button — it opens the app without the request. Come back to this vault and tap the button above again.",
+    "phx.open.web": "If a Phantom web page (\"Open in Phantom\") opens instead, don't tap its button — it opens the app without the request. Come back to this vault and start again.",
     "phx.open.cancel": "Cancel",
 
     "phx.key.authorityPlaceholder": "Main Solana wallet address",

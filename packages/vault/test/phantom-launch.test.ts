@@ -49,3 +49,31 @@ describe("Phantom 열기(iOS는 사용자가 직접 누르는 링크)", () => {
     expect(document.getElementById("phantom-open-sheet")).toBeNull();
   });
 });
+
+describe("금고 앱이 다시 보일 때 Phantom 응답 화면으로 옮기기", async () => {
+  const { phantomResumeRoute } = await import("../src/ui/phantom-return.js");
+  const now = Date.parse("2026-12-10T06:00:00Z");
+  const pending = (o: { relayed?: boolean; expires_at?: string }) => ({
+    loadPending: async () => ({ id: "x", relayed: o.relayed ?? true, expires_at: o.expires_at ?? "2026-12-10T06:05:00Z" }) as never,
+  });
+  const none = { loadPending: async () => null };
+
+  it("Phoenix·Pacifica·계획 화면에서 중계로 기다리는 요청이 유효하면 응답 화면으로", async () => {
+    for (const hash of ["#/phoenix", "#/phoenix/apv_abc", "#/pacifica", "#/plan", "#/plan/plan_0123456789abcdef"]) {
+      expect(await phantomResumeRoute(hash, pending({}), now)).toBe("#/phantom-return");
+    }
+  });
+
+  it("기다리는 요청이 없거나, 중계가 아니거나, 만료됐으면 옮기지 않는다", async () => {
+    expect(await phantomResumeRoute("#/phoenix", none, now)).toBeNull();
+    expect(await phantomResumeRoute("#/phoenix", pending({ relayed: false }), now)).toBeNull();
+    expect(await phantomResumeRoute("#/phoenix", pending({ expires_at: "2026-12-10T05:59:59Z" }), now)).toBeNull();
+    expect(await phantomResumeRoute("#/phoenix", { loadPending: async () => { throw new Error("idb"); } }, now)).toBeNull();
+  });
+
+  it("다른 화면(홈·가입·설정·응답 화면 자신)에서는 옮기지 않는다", async () => {
+    for (const hash of ["#/", "#/signup", "#/settings", "#/phantom-return", "#/phoenixx", "#/planner"]) {
+      expect(await phantomResumeRoute(hash, pending({}), now)).toBeNull();
+    }
+  });
+});

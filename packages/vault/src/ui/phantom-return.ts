@@ -113,6 +113,19 @@ export function renderPhantomRelayDrop(root: HTMLElement, requestId: string, par
   );
 }
 
+/**
+ * 금고 앱이 다시 보일 때(Phantom에서 돌아옴) 응답 확인 화면(#/phantom-return)으로 옮길지(2026-12-10 사용자 보고).
+ * iPhone에서는 Phantom 응답이 Safari를 거쳐 서버 중계로 오는데, Phoenix·Pacifica·계획 화면은 중계를 확인하지 않는다.
+ * 그 화면에서 연결을 다시 누르면 새 요청이 이전 요청을 대체해 이미 맡겨진 응답을 버리게 된다.
+ * 그래서 그 화면들에서, 서버 중계로 기다리는 요청이 아직 유효하면 자동 확인하는 응답 화면으로 옮긴다. 화면 이동만 하고 마무리는 그 화면이 한다.
+ */
+export async function phantomResumeRoute(hash: string, store: Pick<PhantomStore, "loadPending"> = idbPhantomStore(), now: number = Date.now()): Promise<string | null> {
+  if (!/^#\/(phoenix|pacifica|plan)(\/|$)/.test(hash)) return null;
+  const p = await store.loadPending().catch(() => null);
+  if (!p || !p.relayed || !(Date.parse(p.expires_at) > now)) return null;
+  return "#/phantom-return";
+}
+
 /** 홈 카드: Phantom 응답을 기다리는 요청이 있으면 보인다 */
 export async function phantomPendingCard(go: (r: string) => void, store: PhantomStore = idbPhantomStore(), now: () => number = Date.now): Promise<HTMLElement | null> {
   // 만료된 요청은 여기서도 정리한다(주문이면 예약한 하루 사용량을 돌려준다)
