@@ -1,4 +1,5 @@
 import { VaultRecord } from "./envelope.js";
+import { BrokerPubkeyJwk } from "@elysia-aid/shared";
 import type { SealedPhoenixKey } from "./phoenix/sealed-key.js";
 import type { SealedPacificaKey } from "./pacifica/sealed-agent-key.js";
 import { isStoredPhantomSession, type StoredPhantomSession } from "./solana/phantom-session.js";
@@ -288,6 +289,36 @@ export async function loadPacificaAgentKey(dbName?: string): Promise<StoredPacif
 
 export async function deletePacificaAgentKey(dbName?: string): Promise<void> {
   await tx("readwrite", (s) => s.delete(PACIFICA_AGENT_KEY), dbName);
+}
+
+/**
+ * 브로커 보관 방식의 금고 승인 키(docs/broker-link-contract.md §1). 금고가 만든 추출 불가 ECDSA P-256 개인키를 그대로 둔다
+ * (서명 키라 STORE에 둔다: 금고를 지우거나 재등록하면 함께 지워지고, 그때는 브로커 연결을 다시 한다). 계정당 하나, 첫 브로커 연결 때 만든다.
+ * 이 키로 서명하는 것은 금고가 스스로 만든 aid-link·aid-unlink·aid-broker-plan 메시지뿐이고, 할 때마다 생체 인증 뒤에 한다.
+ */
+const BROKER_APPROVAL_KEY = "broker_approval_key";
+export interface StoredBrokerApprovalKey {
+  id: string;
+  /** 추출 불가 ECDSA P-256 개인키(서명만) */
+  privateKey: CryptoKey;
+  /** 공개키 JWK 네 칸(broker-api·AID 서버가 서명을 확인한다) */
+  publicJwk: BrokerPubkeyJwk;
+  created_at: string;
+}
+
+const isBrokerKey = (k: CryptoKey) => k.type === "private" && !k.extractable && k.algorithm.name === "ECDSA" && (k.algorithm as EcKeyAlgorithm).namedCurve === "P-256" && k.usages.includes("sign");
+
+export async function saveBrokerApprovalKey(k: StoredBrokerApprovalKey, dbName?: string): Promise<void> {
+  if (!(k.privateKey instanceof CryptoKey) || !isBrokerKey(k.privateKey)) throw new Error(tr("brk.err.keyShape"));
+  BrokerPubkeyJwk.parse(k.publicJwk);
+  await tx("readwrite", (s) => s.put(k, BROKER_APPROVAL_KEY), dbName);
+}
+
+/** 쓸 수 있는 모양(추출 불가 P-256 서명 키 + 공개키 JWK)일 때만 돌려준다 */
+export async function loadBrokerApprovalKey(dbName?: string): Promise<StoredBrokerApprovalKey | null> {
+  const raw = (await tx("readonly", (s) => s.get(BROKER_APPROVAL_KEY), dbName)) as StoredBrokerApprovalKey | undefined;
+  if (!raw || !(raw.privateKey instanceof CryptoKey) || !isBrokerKey(raw.privateKey) || typeof raw.id !== "string") return null;
+  return BrokerPubkeyJwk.safeParse(raw.publicJwk).success ? raw : null;
 }
 
 /**

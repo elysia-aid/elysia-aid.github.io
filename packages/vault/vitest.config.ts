@@ -15,6 +15,7 @@ export default defineConfig({
     __BUILD_COMMIT__: JSON.stringify("test"),
     __SERVER_ORIGIN__: JSON.stringify(""),
     __PACIFICA_TESTNET__: JSON.stringify(true),
+    __REHEARSAL__: "null",
   },
   test: {
     include: ["test/**/*.test.ts"],

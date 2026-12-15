@@ -1,5 +1,6 @@
 import type { ArbRunParamsInput } from "../src/arb-params.js";
 import type { ArbMandateInput } from "../src/arb-mandate.js";
+import { PYTH_FEEDS } from "../src/cex-markets.js";
 
 /** 2026-12-06T00:00:00Z */
 export const T0 = 1796515200;
@@ -128,3 +129,32 @@ export const MANDATE_VECTORS: { name: string; input: ArbMandateInput; canonical:
     sha256: "d2e1e519e7c4f38cf2a34d1ec6ffa9af7e86a2aff1a2908c83045eff3c4f600d",
   },
 ];
+
+/**
+ * 실제 CEX 두 다리(real 모드): Bybit 롱 + MEXC 숏, 작은 한도(따로 보내는 손절). MEXC 다리는 전용 계정만 열린다(사용자 결정 2026-12-14)
+ */
+export function cexRealParams(scopes: { bybit: "shared" | "dedicated"; mexc: "shared" | "dedicated" } = { bybit: "shared", mexc: "dedicated" }): ArbRunParamsInput {
+  const feed = PYTH_FEEDS.BTC;
+  const leg = (venue: "bybit" | "mexc", market: string, side: "long" | "short", scope: "shared" | "dedicated") => ({
+    venue,
+    market,
+    instrument: "perp" as const,
+    side,
+    oracle_feed_id: feed,
+    margin_budget_usdc: "200",
+    notional_budget_usdc: "600",
+    max_order_notional_usdc: "150",
+    stop_mode: "separate" as const,
+    account_scope: scope,
+    personal_reduction_accepted: scope === "shared",
+  });
+  return {
+    legs: [leg("bybit", "BTCUSDT", "long", scopes.bybit), leg("mexc", "BTC_USDT", "short", scopes.mexc)],
+    leverage: 3,
+    price_tolerance_bps: { entry: 30, exit: 100 },
+    stop: { price_bps: 300, limit_tolerance_bps: 100, run_loss_limit_usdc: "40" },
+    window: { entry_start_s: T0, entry_expires_s: T0 + DAY, exit_expires_s: T0 + 2 * DAY },
+    one_leg_wait_s: 30,
+    limit_class: "small",
+  };
+}

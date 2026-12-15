@@ -14,6 +14,8 @@ import { accountNameCard } from "./account-name.js";
 import { lockSession } from "../approval-session.js";
 import { pacificaAgentAvailable } from "../pacifica/agent-flow.js";
 import { fmtDateTime, getLang, LANGS, setLang, t, type Lang } from "../i18n/index.js";
+import { DEFAULT_CUSTODY, type DefaultCustody } from "@elysia-aid/shared";
+import type { CustodyPrefsApi } from "../broker/api.js";
 
 /**
  * 언어 선택(#134): English / 한국어. 고른 값은 이 기기에만 저장한다(서버로 보내지 않는다).
@@ -40,6 +42,75 @@ export function languageCard(rerender: () => void): HTMLElement {
     h("h2", {}, t("lang.title")),
     h("p", { class: "muted small" }, t("lang.desc")),
     h("div", { role: "radiogroup", "aria-label": t("lang.title") }, ...LANGS.map(option)));
+}
+
+/**
+ * 기본 보관 방식(docs/broker-link-contract.md §4): 매번 묻기(기본)·폰에만 두기·키 맡기기. 계정 설정이고 비밀이 아니다(서버에 둔다).
+ * AI에게 자동 아비트리지를 맡기며 보관 방식을 말하지 않았을 때 서버가 쓴다. 생체 인증 없이 바꾼다: 어느 방식이든 계획마다
+ * 이 금고의 승인 화면이 보관 방식을 보이고 사람이 승인해야 실행된다(서버가 journey에 남긴다).
+ * 키 맡기기가 이 서버에서 꺼져 있으면 고를 것이 없어 카드를 숨긴다. data-state: loading | ready | unsupported | error | off
+ */
+export function custodyDefaultCard(api: CustodyPrefsApi): HTMLElement {
+  const out = h("p", { class: "small", role: "status", id: "custody-default-out" }, t("brk.def.loading"));
+  const inputs: HTMLInputElement[] = [];
+  let current: DefaultCustody = "ask";
+  const sync = (enabled: boolean) => {
+    for (const i of inputs) {
+      i.checked = i.value === current;
+      i.disabled = !enabled;
+    }
+  };
+  const option = (v: DefaultCustody) => {
+    const input = h("input", { type: "radio", name: "default-custody", value: v, id: `custody-default-${v}`, disabled: true }) as HTMLInputElement;
+    inputs.push(input);
+    input.addEventListener("change", async () => {
+      if (!input.checked) return;
+      sync(false);
+      input.checked = true;
+      try {
+        current = await api.setDefaultCustody(v);
+        out.textContent = t("brk.def.saved", { name: t(`brk.def.${current}`) });
+        out.className = "small ok";
+      } catch (e) {
+        out.textContent = errorText(e);
+        out.className = "small bad";
+      } finally {
+        sync(true);
+      }
+    });
+    return h("label", { class: "lang-option", "data-custody": v },
+      input, " ", h("strong", {}, t(`brk.def.${v}`)), h("br", {}), h("span", { class: "muted small" }, t(`brk.def.${v}.note`)));
+  };
+  const card = h("section", { class: "card", id: "custody-default", "data-state": "loading" },
+    h("h2", {}, t("brk.def.title")),
+    h("p", { class: "muted small" }, t("brk.def.desc")),
+    h("div", { role: "radiogroup", "aria-label": t("brk.def.title") }, ...DEFAULT_CUSTODY.map(option)),
+    out);
+  sync(false);
+  void (async () => {
+    try {
+      const [info, v] = await Promise.all([api.info(), api.defaultCustody()]);
+      if (!info?.enabled) {
+        card.hidden = true;
+        card.dataset.state = "off";
+        return;
+      }
+      if (v === null) {
+        out.textContent = t("brk.def.unsupported");
+        card.dataset.state = "unsupported";
+        return;
+      }
+      current = v;
+      sync(true);
+      out.textContent = "";
+      card.dataset.state = "ready";
+    } catch (e) {
+      out.textContent = errorText(e);
+      out.className = "small bad";
+      card.dataset.state = "error";
+    }
+  })();
+  return card;
 }
 
 /**
@@ -100,6 +171,8 @@ export async function renderSettings(
   go: (r: string) => void,
   device: DeviceLink | null = null,
   unlink: () => Promise<void> = async () => {},
+  /** 기본 보관 방식 카드(없으면 그리지 않는다) */
+  custodyPrefs?: CustodyPrefsApi,
 ): Promise<void> {
   const diag = h("dl", { class: "kv" });
   const row = (k: string, v: string, cls = "") => diag.append(h("dt", {}, k), h("dd", { class: cls }, v));
@@ -161,6 +234,13 @@ export async function renderSettings(
       h("h2", {}, t("set.ai.title")),
       h("p", { class: "muted small" }, t("set.ai.desc")),
       h("button", { class: "secondary", id: "open-ai-clients", onclick: () => go("#/ai-clients") }, t("set.ai.open"))),
+    // 브로커 연결(docs/broker-link-contract.md): 브로커 보관 방식. 열림 여부는 화면이 서버에 묻는다
+    SERVER_MODE() && device && record && h("section", { class: "card", id: "broker-settings" },
+      h("h2", {}, t("brk.settings.title")),
+      h("p", { class: "muted small" }, t("brk.settings.desc")),
+      h("button", { class: "secondary", id: "open-broker", onclick: () => go("#/broker") }, t("common.open"))),
+    // 기본 보관 방식(매번 묻기·폰에만 두기·키 맡기기): 키 맡기기가 이 서버에서 켜져 있을 때만 보인다
+    SERVER_MODE() && device && record && custodyPrefs && custodyDefaultCard(custodyPrefs),
     record && h("section", { class: "card" },
       h("h2", {}, t("set.manage.title")),
       h("p", { class: "muted small" }, t("set.manage.desc")),

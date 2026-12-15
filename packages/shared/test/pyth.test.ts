@@ -275,3 +275,30 @@ function findSub(hay: Uint8Array, needle: Uint8Array): number {
   }
   return -1;
 }
+
+test("실제 모드 Pyth Core 신뢰 설정(공식 거버넌스 제안 OP-PIP-132·133 주소, 세트 번호는 2026-12-14 Hermes 실측): 라우터 5곳 3/5, 서명자 세트 1, Pythnet 체인 26 출처 하나, 고정", async () => {
+  const { PYTH_CORE_MAINNET_TRUST: t } = await import("../src/pyth.js");
+  assert.deepEqual(pythTrustProblems(t), []);
+  assert.equal(t.signerSets.length, 1);
+  assert.equal(t.signerSets[0]!.index, 1);
+  assert.equal(t.signerSets[0]!.threshold, 3);
+  assert.deepEqual(
+    [...t.signerSets[0]!.addresses],
+    [
+      "41534bb176e461a3fb30479400f210549ecce638",
+      "6502987b62f21cab7eb5ccd8f0173084b60d5b41",
+      "44a3e8f6a382412cf6bb90a3f8106e68977476c9",
+      "d9d7d4529577864352c9a6539a48238fcd447052",
+      "1663a5a822336ece48559b1dfb1e93a017a7dac3",
+    ],
+  );
+  assert.deepEqual(t.dataSources, [{ chain: 26, emitter: "507974686e6574507974686e6574507974686e6574507974686e657450797468" }]);
+  // emitter는 ASCII "PythnetPythnetPythnetPythnetPyth"
+  assert.equal(Buffer.from(t.dataSources[0]!.emitter, "hex").toString("ascii"), "PythnetPythnetPythnetPythnetPyth");
+  assert.ok(Object.isFrozen(t) && Object.isFrozen(t.signerSets) && Object.isFrozen(t.signerSets[0]!.addresses) && Object.isFrozen(t.dataSources));
+  // 테스트 서명자로 만든 갱신(다른 서명자·다른 출처)은 이 설정으로 통과하지 않는다
+  const s = createTestPythSigners(5, 3);
+  // 같은 출처(체인 26·같은 emitter)·같은 세트 번호여도 서명자가 다르면 거부
+  const upd = buildUpdate(s, { messages: [priceMessage()], emitterChain: 26, emitter: t.dataSources[0]!.emitter, signerSetIndex: t.signerSets[0]!.index });
+  assert.equal((verifyPythPriceUpdate(upd, t, BTC_FEED) as { code?: string }).code, "signature");
+});

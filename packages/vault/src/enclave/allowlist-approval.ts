@@ -44,6 +44,18 @@ export function builtInAllowlist(): unknown {
 export const TEST_OVERRIDE_MODE = "test";
 
 /**
+ * 로컬 리허설 금고의 실행 모드(docs/cex-rehearsal.md). `vite --mode rehearsal`(개발 서버)에서만 나온다: vite.config.ts가 이 모드의 빌드를 거부하므로
+ * 배포 빌드(production)에는 없다. 이 모드에서도 시험 바꿔 끼우기(허용 목록·믿는 루트)를 받는다: 리허설 enclave(이 컴퓨터의 프로세스)가 로컬 시험 루트로
+ * 만든 증명 문서와 리허설 허용 목록. 증명·허용 목록 검사 자체는 그대로 한다
+ */
+export const REHEARSAL_OVERRIDE_MODE = "rehearsal";
+
+/** 시험 바꿔 끼우기를 받는 실행 모드인지(vitest "test", 로컬 리허설 개발 서버 "rehearsal"). 금고 빌드(production·development)는 false */
+export function overrideModeAllowed(mode: string): boolean {
+  return mode === TEST_OVERRIDE_MODE || mode === REHEARSAL_OVERRIDE_MODE;
+}
+
+/**
  * 쓸 허용 목록을 정한다(운영 리뷰 반영: E3 운영 조건 4 "금고에 내장"을 코드로 강제).
  * - 넘기지 않았거나 내장 목록 그 자체면 내장 목록.
  * - 그 밖의 목록은 시험 모드에서만 받는다. 금고 빌드에서는 서버·화면이 준 목록을 봉인·승인 근거로 쓰지 않는다.
@@ -51,7 +63,7 @@ export const TEST_OVERRIDE_MODE = "test";
  */
 export function resolveAllowlist(given: unknown, mode: string): { ok: true; list: unknown } | { ok: false; detail: string } {
   if (given === undefined || given === builtIn) return { ok: true, list: builtIn };
-  if (mode === TEST_OVERRIDE_MODE) return { ok: true, list: given };
+  if (overrideModeAllowed(mode)) return { ok: true, list: given };
   return { ok: false, detail: "only the allowlist built into this vault is accepted" };
 }
 

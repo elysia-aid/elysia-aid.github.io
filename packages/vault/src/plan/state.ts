@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ArbMandate, ARB_PLAN_END_CHOICES, Sealed, type ArbExitGrant, type ArbRunRegistry } from "@elysia-aid/shared";
+import { ArbMandate, ARB_PLAN_END_CHOICES, CexTradeKey, Sealed, type ArbExitGrant, type ArbRunRegistry } from "@elysia-aid/shared";
 import { EnclavePublicJwk } from "@elysia-aid/shared/enclave";
 import { b64u, randomBytes, unb64u } from "../b64.js";
 import { RunLedger, readLedger } from "../enclave/index.js";
@@ -10,14 +10,18 @@ import { isReceiptLegShape, type VerifiedReceipt } from "./receipt.js";
  *
  * 공개 칸(화면 G5·G6을 생체 인증 없이 그리는 데 쓴다): 계획·실행 ID, 지금 위임장(범위는 비밀이 아니다), 봉인한 enclave 부팅과
  * 그 부팅의 서명 공개키(증명 관문을 통과한 SealTarget에서만), 검증한 최신 영수증, 탈출 허용 기록, 철회·종료 상태.
- * 비밀 칸(secrets): 거래 전용 키 둘, 실행 기록(철회 비밀 포함), 수수료 SOL 반환 비밀. 패스키 PRF에서 만든 키로 AES-GCM 암호화해서만 저장한다.
+ * 비밀 칸(secrets): 거래 전용 키 둘(금고가 만든 hex 또는 사용자가 넣은 CEX 키), 실행 기록(철회 비밀 포함), 수수료 SOL 반환 비밀.
+ * 패스키 PRF에서 만든 키로 AES-GCM 암호화해서만 저장한다. CEX 키는 재봉인 때 다시 쓴다(새로 받지 않고 탐침만 다시 한다).
  * 비밀은 화면·서버·로그로 내보내지 않는다.
  */
 
 export const PLAN_SECRETS_HKDF_INFO = "elysia-aid/vault/arb-plan/v1";
 
+/** 다리 거래 전용 키: 금고가 만든 32바이트 hex(DEX·가상 거래소) 또는 사용자가 넣은 CEX 키(Bybit·MEXC) */
+const StoredTradeKey = z.union([z.string().regex(/^[0-9a-f]{64}$/), CexTradeKey]);
+
 export const PlanSecrets = z.strictObject({
-  trade_keys: z.tuple([z.string().regex(/^[0-9a-f]{64}$/), z.string().regex(/^[0-9a-f]{64}$/)]),
+  trade_keys: z.tuple([StoredTradeKey, StoredTradeKey]),
   ledger: RunLedger,
   fee_return_secret: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
 });
@@ -83,6 +87,11 @@ export const PlanState = z.strictObject({
    */
   not_opened: z.strictObject({ at_ms: z.number().int() }).nullable().optional(),
   approved_at_ms: z.number().int(),
+  /**
+   * 다리별 거래 키 요약값(enclave/seal.ts tradeKeyId, 공개 값. 키 자체 아님). 같은 CEX 키를 살아 있을 수 있는 두 실행에 봉인하지 않게
+   * 새 승인 때 대조한다(runsUsingKeyIds). 예전 기록에는 없다(그 실행의 키는 금고가 만든 실행마다 새 키다)
+   */
+  trade_key_ids: z.tuple([z.string().regex(/^[0-9a-f]{64}$/), z.string().regex(/^[0-9a-f]{64}$/)]).optional(),
   /** 암호화한 PlanSecrets */
   secrets: z.strictObject({ iv: z.string(), ct: z.string(), credential_id: z.string() }),
 });
@@ -179,6 +188,18 @@ export function displayRun(b: PlanBook, nowS: number): PlanState | null {
  */
 export function confirmedNotOpenedRuns(b: PlanBook, nowS: number): PlanState[] {
   return [...b.past, ...(b.current ? [b.current] : [])].filter((s) => s.not_opened && planMayBeOpen(s, nowS) && !planActive(s, nowS));
+}
+
+/**
+ * 같은 거래 키(요약값)를 쓰는, 아직 열려 있을 수 있는 다른 실행(planMayBeOpen: "열리지 않았음 확인"한 실행도 탈출 만료 전에는 넣는다).
+ * 사용자가 넣는 CEX 키는 실행마다 새로 만들지 않으므로, 같은 키를 두 실행에 봉인하면 한쪽을 철회해도 다른 쪽 묶음으로 거래가 이어질 수 있다
+ * (enclave/ledger.ts runsSharingKeys와 같은 이유). 금고 기록에서만 본다
+ */
+export function runsUsingKeyIds(b: PlanBook, nowS: number, keyIds: readonly string[], exceptRunId: string | null = null): string[] {
+  const ids = new Set(keyIds);
+  return [...b.past, ...(b.current ? [b.current] : [])]
+    .filter((s) => s.run_id !== exceptRunId && planMayBeOpen(s, nowS) && (s.trade_key_ids ?? []).some((k) => ids.has(k)))
+    .map((s) => s.run_id);
 }
 
 /** 금고의 실행 목록(checkArbMandate·봉인 묶음 check.runs). 서버·BAS 값이 아니라 이 기록에서만 만든다 */

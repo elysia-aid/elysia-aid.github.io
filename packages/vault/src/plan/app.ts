@@ -12,6 +12,7 @@ import { idbPhantomStore, startPhantomPlanFeeSol, type PlanFeeSolReturn } from "
 import { phoenixKeyBinding } from "../phoenix/sealed-key.js";
 import type { PhantomRelayApi } from "../solana/phantom-relay-api.js";
 import { PLAN_LIVE_SWITCH, selectPlanMode } from "./live-switch.js";
+import { rehearsalVault } from "./rehearsal.js";
 import { emptyBook, PlanBook, type PlanStore } from "./state.js";
 import { attestedSealTarget } from "./target.js";
 
@@ -23,7 +24,7 @@ import { attestedSealTarget } from "./target.js";
  *   test 위임장은 기능표상 가상 거래소·테스트넷 다리로만 대응되므로(scope.ts VENUE_MAP) "실제 자금 아님" 표시가 서버 값과 상관없이 사실이다.
  * - 수수료 SOL: 메인넷 보내기는 위임장 모드 real + 스위치일 때만 Phantom에 요청한다(fee-sol.ts mainnetFeeSolAllowed). 지금은 닫힘.
  * - 연결된 거래소(E-4): Phoenix는 이 금고에 저장한 위임 키의 메인 지갑, Pacifica는 메인넷 agent 키(수동 거래만 열림, 자동 레그는 E8 전까지 막힘),
- *   가상 거래소는 test 위임장이고 개발·테스트 모드 서버일 때만(real 위임장에는 실제 다리만).
+ *   가상 거래소는 test 위임장이고 개발·테스트 모드 서버일 때만(real 위임장에는 실제 다리만). Bybit·MEXC는 승인 화면의 키 입력으로 연다.
  * - 거래소 포지션 조회 경로는 아직 없다(positions 없음 → 재봉인은 이유를 보이고 막힌다).
  */
 
@@ -42,8 +43,8 @@ export function idbPlanStore(): PlanStore {
 }
 
 /** 허용 측정값 목록 승인(금고 내장 목록, plan/allowlist-gate.ts). 승인 기록을 미리 읽어 두고 화면은 동기적으로 묻는다 */
-export function idbAllowlistGate(): Promise<PlanAllowlistGate> {
-  return makeAllowlistGate({ load: loadAllowlistApprovalRaw, save: saveAllowlistApprovalRaw });
+export function idbAllowlistGate(list?: unknown): Promise<PlanAllowlistGate> {
+  return makeAllowlistGate({ ...(list !== undefined ? { list } : {}), load: loadAllowlistApprovalRaw, save: saveAllowlistApprovalRaw });
 }
 
 /**
@@ -72,23 +73,31 @@ export function appPlanFeeSolReturn(deps: PlanDeps): PlanFeeSolReturn {
 
 export async function appPlanDeps(record: VaultRecord, api: ArbPlanApi, now: () => number = Date.now, wallet: FeeSolWalletStart | null = null): Promise<PlanDeps> {
   const server = serverAidMode();
-  // 위임장 모드: 빌드 고정 스위치가 첫 관문이다(꺼져 있으면 서버 값과 상관없이 test)
-  const mode = selectPlanMode({ liveSwitch: PLAN_LIVE_SWITCH, serverMode: server, allowlist: builtInAllowlist() });
-  const [phx, pac, gate] = await Promise.all([loadPhoenixDelegateKey(), loadPacificaMainnetKey(), idbAllowlistGate()]);
+  // 로컬 리허설 금고(vite --mode rehearsal)만: 리허설 enclave의 로컬 시험 루트·리허설 허용 목록(plan/rehearsal.ts). 그 밖은 null
+  const rehearsal = rehearsalVault();
+  // 위임장 모드: 빌드 고정 스위치가 첫 관문이다(꺼져 있으면 서버 값과 상관없이 test).
+  // 리허설 금고는 스위치·서버 값과 상관없이 언제나 test이고 실행 스위치도 끈다(실제 거래소 다리를 열지 않는다, PR #206 리뷰 7)
+  const liveSwitch = rehearsal ? false : PLAN_LIVE_SWITCH;
+  const mode = rehearsal ? "test" : selectPlanMode({ liveSwitch, serverMode: server, allowlist: builtInAllowlist() });
+  const [phx, pac, gate] = await Promise.all([loadPhoenixDelegateKey(), loadPacificaMainnetKey(), idbAllowlistGate(rehearsal?.allowlist)]);
   return {
     api,
-    target: attestedSealTarget({ relay: api, loadApproval: loadAllowlistApprovalRaw }),
-    feeSol: defaultFeeSolSender({ mode, liveSwitch: PLAN_LIVE_SWITCH }, wallet),
+    target: attestedSealTarget({ relay: api, loadApproval: loadAllowlistApprovalRaw, ...(rehearsal ? { testAllowlist: rehearsal.allowlist, testTrustRoot: rehearsal.trustRoot } : {}) }),
+    feeSol: defaultFeeSolSender({ mode, liveSwitch }, wallet),
     unlock: () => evaluatePrf(record.credential_id, unb64u(record.prf_salt), record.meta.rp_id),
     binding: { user_id: record.user_id, credential_id: record.credential_id, prf_salt: record.prf_salt },
     store: idbPlanStore(),
     mode,
-    liveSwitch: PLAN_LIVE_SWITCH,
+    liveSwitch,
+    rehearsal: rehearsal !== null,
     connected: {
       phoenix: phx ? { authority: phx.authority } : null,
       pacifica: pac !== null,
       // 가상 거래소 다리는 test 위임장이고 개발·테스트 모드 서버일 때만
       virtual: mode === "test" && server === "test",
+      // Bybit·MEXC: 키를 미리 저장하지 않고 승인 화면에서 사용자가 넣고 탐침으로 확인한다(plan/cex-keys.ts). 모드별 대응은 scope.ts VENUE_MAP
+      bybit: true,
+      mexc: true,
     },
     now,
     allowlist: gate,

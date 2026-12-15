@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { computeArbWorstCase } from "../src/arb-loss.js";
 import { ArbRunParams } from "../src/arb-params.js";
 import { usdcToMicro } from "../src/arb-decimal.js";
-import { normalParams, smallParams } from "./arb-fixtures.js";
+import { cexRealParams, normalParams, smallParams } from "./arb-fixtures.js";
 
 const worst = (input: Parameters<typeof ArbRunParams.parse>[0]) => {
   const r = computeArbWorstCase(ArbRunParams.parse(input), "test");
@@ -95,4 +95,34 @@ test("params that cannot be approved produce no number (vault must not approve)"
   assert.ok(!r2.ok && r2.reason === "params_rejected" && r2.detail.includes("personal_reduction_not_accepted"));
   // 가상 거래소는 real 모드에서 열리지 않는다
   assert.equal(computeArbWorstCase(ArbRunParams.parse(p), "real").ok, false);
+});
+
+test("dedicated legs: no personal reduction, but the run may close the whole position; a mexc dedicated leg may also cancel every trigger order of its market", () => {
+  const real = (p: Parameters<typeof ArbRunParams.parse>[0]) => {
+    const r = computeArbWorstCase(ArbRunParams.parse(p), "real");
+    if (!r.ok) throw new Error(`${r.reason}: ${r.detail}`);
+    return r.value;
+  };
+  const w = real(cexRealParams({ bybit: "shared", mexc: "dedicated" }));
+  const [bybit, mexc] = w.legs;
+  assert.equal(bybit.personal_reduction_notional_usdc, "600");
+  assert.equal(bybit.personal_reduction_worst_notional_usdc, "1200");
+  assert.equal(bybit.closes_whole_position, false);
+  assert.equal(bybit.cancels_all_trigger_orders, false);
+  assert.equal(mexc.personal_reduction_notional_usdc, null, "dedicated: no personal position to reduce");
+  assert.equal(mexc.personal_reduction_worst_notional_usdc, null);
+  assert.equal(mexc.closes_whole_position, true);
+  assert.equal(mexc.cancels_all_trigger_orders, true, "mexc stops carry no client id: cancelled market-wide");
+  assert.equal(w.personal_reduction_total_notional_usdc, "600");
+  assert.deepEqual(w.not_enforced, ["one_leg_cleanup", "run_loss_limit", "shared_exit_stop_shrink"]);
+  // Bybit도 전용이면 개인 포지션 감소가 없고, 손절은 ID로 취소하므로 트리거 주문 전체 취소는 없다
+  const both = real(cexRealParams({ bybit: "dedicated", mexc: "dedicated" }));
+  assert.deepEqual(both.legs.map((l) => [l.venue, l.closes_whole_position, l.cancels_all_trigger_orders]), [["bybit", true, false], ["mexc", true, true]]);
+  assert.equal(both.personal_reduction_total_notional_usdc, null);
+  assert.deepEqual(both.not_enforced, ["one_leg_cleanup", "run_loss_limit"]);
+  // 공유 MEXC 다리는 숫자를 만들지 않는다(승인하지 않음)
+  const shared = computeArbWorstCase(ArbRunParams.parse(cexRealParams({ bybit: "shared", mexc: "shared" })), "real");
+  assert.ok(!shared.ok && shared.reason === "params_rejected" && shared.detail.includes("dedicated_account_required"));
+  // 가상 거래소 전용 다리도 포지션 전체 고지는 같고, 트리거 주문 전체 취소는 없다
+  assert.deepEqual(worst(normalParams()).legs.map((l) => [l.closes_whole_position, l.cancels_all_trigger_orders]), [[true, false], [true, false]]);
 });

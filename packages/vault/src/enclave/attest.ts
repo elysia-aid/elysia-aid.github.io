@@ -11,7 +11,7 @@ import {
   verifyEnclaveAttestation,
 } from "@elysia-aid/shared/enclave";
 import { randomBytes } from "../b64.js";
-import { type AllowlistState, TEST_OVERRIDE_MODE, allowlistState } from "./allowlist-approval.js";
+import { type AllowlistState, allowlistState, overrideModeAllowed } from "./allowlist-approval.js";
 
 /**
  * 금고의 enclave 증명 관문(이슈 #156 할 일 2·3·5, 규칙 1 예외 1). 봉인(seal.ts)은 이 관문을 통과한 대상(SealTarget)에만 한다.
@@ -128,8 +128,8 @@ export async function verifyEnclaveForSeal(challenge: AttestChallenge, responses
     return fail("challenge_expired", "attestation challenge is older than 5 minutes");
   }
 
-  // 믿는 루트 바꾸기는 시험 실행(vitest MODE=test)에서만. 금고 빌드(production·development)에서는 넘기면 거부한다(리뷰 반영)
-  if (ctx.testTrustRoot !== undefined && import.meta.env.MODE !== TEST_OVERRIDE_MODE) return fail("response_invalid", "testTrustRoot is only accepted in tests");
+  // 믿는 루트 바꾸기는 시험 실행(vitest MODE=test)과 로컬 리허설 개발 서버(MODE=rehearsal)에서만. 금고 빌드(production·development)에서는 넘기면 거부한다(리뷰 반영)
+  if (ctx.testTrustRoot !== undefined && !overrideModeAllowed(import.meta.env.MODE)) return fail("response_invalid", "testTrustRoot is only accepted in tests");
 
   const st = allowlistState(ctx.allowlist, ctx.approval);
   if (st.state === "refused") return fail(REFUSED[st.reason], st.detail);

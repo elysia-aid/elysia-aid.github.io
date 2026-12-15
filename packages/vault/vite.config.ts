@@ -57,6 +57,24 @@ function serverOrigin(raw: string | undefined): string {
   return u.origin;
 }
 
+/**
+ * 로컬 리허설 금고(docs/cex-rehearsal.md, `pnpm rehearsal`이 `vite --mode rehearsal`로 띄운다). 개발 서버에서만 쓰고 빌드는 거부한다(아래).
+ * 리허설 enclave가 쓴 파일(REHEARSAL_VAULT_TRUST: 로컬 시험 루트 + 리허설 허용 목록)을 읽어 __REHEARSAL__으로 넣는다. 서버는 이 컴퓨터(localhost)여야 한다.
+ * 금고는 이 값을 시험 바꿔 끼우기 경로로만 쓴다(src/plan/rehearsal.ts). 그 밖의 모드는 null이다.
+ */
+function rehearsalTrust(mode: string, origin: string): { trust_root_b64: string; allowlist: unknown } | null {
+  if (mode !== "rehearsal") return null;
+  const host = origin ? new URL(origin).hostname : "";
+  if (host !== "localhost" && host !== "127.0.0.1") throw new Error("--mode rehearsal needs VITE_SERVER_ORIGIN on this computer (http://localhost:<port>)");
+  const file = process.env.REHEARSAL_VAULT_TRUST;
+  if (!file) throw new Error("--mode rehearsal needs REHEARSAL_VAULT_TRUST (the rehearsal enclave writes it; start with pnpm rehearsal)");
+  const j = JSON.parse(readFileSync(file, "utf8")) as { format?: unknown; version?: unknown; trust_root_b64?: unknown; allowlist?: unknown };
+  if (j.format !== "elysia-aid.rehearsal-vault-trust" || j.version !== 1 || typeof j.trust_root_b64 !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(j.trust_root_b64) || typeof j.allowlist !== "object" || j.allowlist === null) {
+    throw new Error(`${file} is not a rehearsal vault trust file`);
+  }
+  return { trust_root_b64: j.trust_root_b64, allowlist: j.allowlist };
+}
+
 /** 빌드 결과에만 CSP를 넣는다(개발 서버는 인라인 HMR 스크립트를 쓴다). 외부 스크립트 0개. */
 function csp(origin: string): Plugin {
   const policy = [
@@ -100,8 +118,11 @@ function swBuildStamp(commit: string): Plugin {
 export default defineConfig(({ command, mode }) => {
   // MODE=test는 시험용 바꿔 끼우기(허용 목록·믿는 루트)를 받는다(src/enclave). 배포 빌드로 만들지 않는다(#156)
   if (command === "build" && mode === "test") throw new Error("the vault must not be built with --mode test");
+  // 로컬 리허설 모드도 같다: 시험 바꿔 끼우기(로컬 시험 루트)를 받으므로 개발 서버로만 쓴다(docs/cex-rehearsal.md)
+  if (command === "build" && mode === "rehearsal") throw new Error("the vault must not be built with --mode rehearsal (local rehearsal dev server only)");
   const env = loadEnv(mode, process.cwd(), "VITE_");
   const origin = serverOrigin(env.VITE_SERVER_ORIGIN);
+  const rehearsal = command === "serve" ? rehearsalTrust(mode, origin) : null;
   // 재현 빌드(B4-1): 번들에는 commit만 넣는다(시각은 넣지 않음 — .git이 없는 Docker 빌드도 같은 번들이 나오게).
   // commit 시각은 release.json에 기록한다.
   const info = buildInfo();
@@ -112,6 +133,8 @@ export default defineConfig(({ command, mode }) => {
       __SERVER_ORIGIN__: JSON.stringify(origin),
       // Pacifica 테스트넷 agent 키 화면(#84)은 빌드에 켠 경우에만 들어간다. 기본은 꺼짐(production 빌드에 넣지 않음, 규칙 11)
       __PACIFICA_TESTNET__: JSON.stringify(env.VITE_PACIFICA_TESTNET === "1"),
+      // 로컬 리허설 개발 서버만(위 rehearsalTrust). 빌드는 언제나 null
+      __REHEARSAL__: JSON.stringify(rehearsal),
     },
     plugins: [bundledAllowlist(), csp(origin), swBuildStamp(displayCommit(info))],
     // 폰 테스트용 cloudflared quick tunnel만 허용한다(Vite 기본값은 localhost 외 Host 헤더 차단).

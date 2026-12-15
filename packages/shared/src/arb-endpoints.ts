@@ -16,7 +16,13 @@ import type { ArbMode } from "./arb-policy.js";
  * 테스트넷 허용 호스트. 늘리려면 그 호스트가 메인넷이 아님을 확인하고 사람이 리뷰한다.
  * - test-api.pacifica.fi, test-ws.pacifica.fi: Pacifica 공개 문서(rest-api, websocket)와 공식 SDK common/constants.py의 테스트넷 주소(이슈 #83)
  */
-export const ARB_TEST_ALLOWED_HOSTS: readonly string[] = Object.freeze(["api.devnet.solana.com", "api.testnet.solana.com", "test-api.pacifica.fi", "test-ws.pacifica.fi"]);
+export const ARB_TEST_ALLOWED_HOSTS: readonly string[] = Object.freeze(["api.devnet.solana.com", "api.testnet.solana.com", "test-api.pacifica.fi", "test-ws.pacifica.fi", "api-testnet.bybit.com"]);
+
+/**
+ * 실제 모드(production) 허용 호스트(docs/cex-live-contract.md). 실제 CEX 다리(Bybit·MEXC 선물)와 서명 오라클(Pyth Hermes)만.
+ * 늘리려면 그 호스트가 다리·오라클에 꼭 필요한지 확인하고 사람이 리뷰한다. 루프백(enclave 중계)은 따로 받는다.
+ */
+export const ARB_REAL_ALLOWED_HOSTS: readonly string[] = Object.freeze(["api.bybit.com", "contract.mexc.com", "hermes.pyth.network"]);
 
 /** mock: 스킴에서 받는 가상 거래소 이름(프로세스 안 장부) */
 export const ARB_MOCK_HOSTS: readonly string[] = Object.freeze(["mock-cex-a", "mock-cex-b", "pacifica", "solana-localnet", "test-oracle"]);
@@ -30,6 +36,8 @@ export const ARB_KNOWN_MAINNET_HOSTS: readonly string[] = Object.freeze([
   "app.pacifica.fi",
   "api.mainnet-beta.solana.com",
   "hermes.pyth.network",
+  "api.bybit.com",
+  "api.bytick.com",
 ]);
 
 export const ARB_TEST_SOLANA_CLUSTERS: readonly string[] = Object.freeze(["localnet", "devnet", "testnet"]);
@@ -76,7 +84,8 @@ function hostVerdict(raw: string): "ok" | "mainnet" | "unknown" | "invalid" {
 
 /** 배포 모드의 엔드포인트·체인 설정을 검사한다. 문제가 하나라도 있으면 시작하지 않는다 */
 export function checkArbEndpoints(mode: ArbMode, c: ArbEndpointConfig): ArbEndpointCheck {
-  if (mode !== "test") return { ok: false, problems: ["real-mode endpoint table is not part of this build"] };
+  if (mode === "real") return checkRealEndpoints(c);
+  if (mode !== "test") return { ok: false, problems: ["unknown mode"] };
   const problems: string[] = [];
   const entries = Object.entries(c?.endpoints ?? {});
   for (const [name, url] of entries) {
@@ -95,5 +104,30 @@ export function checkArbEndpoints(mode: ArbMode, c: ArbEndpointConfig): ArbEndpo
     else if (ARB_KNOWN_MAINNET_EVM_CHAIN_IDS.includes(id)) problems.push(`evm chain id ${id}: mainnet chain is refused in test mode`);
     else if (!ARB_TEST_EVM_CHAIN_IDS.includes(id)) problems.push(`evm chain id ${id}: not an allowed local/testnet chain`);
   }
+  return problems.length ? { ok: false, problems } : { ok: true };
+}
+
+/**
+ * 실제 모드 검사(docs/cex-live-contract.md): https의 ARB_REAL_ALLOWED_HOSTS와 루프백(http, enclave 중계)만 받는다.
+ * mock:·테스트넷·그 밖의 호스트, Solana 클러스터·EVM 체인 설정은 이 빌드의 실제 모드에 없으므로 거부한다.
+ */
+function checkRealEndpoints(c: ArbEndpointConfig): ArbEndpointCheck {
+  const problems: string[] = [];
+  for (const [name, raw] of Object.entries(c?.endpoints ?? {})) {
+    let u: URL;
+    try {
+      u = new URL(raw);
+    } catch {
+      problems.push(`${name}: not a valid endpoint URL`);
+      continue;
+    }
+    const h = u.hostname.toLowerCase();
+    if (u.username || u.password) problems.push(`${name}: not a valid endpoint URL`);
+    else if (LOOPBACK.has(h) && (u.protocol === "http:" || u.protocol === "https:")) continue;
+    else if (u.protocol === "https:" && ARB_REAL_ALLOWED_HOSTS.includes(h)) continue;
+    else problems.push(`${name}: host is not an allowed real-mode host`);
+  }
+  if (c?.solanaCluster !== undefined && c?.solanaCluster !== null) problems.push("solana cluster: not part of the real-mode CEX build");
+  if ((c?.evmChainIds ?? []).length) problems.push("evm chain id: not part of the real-mode CEX build");
   return problems.length ? { ok: false, problems } : { ok: true };
 }

@@ -53,6 +53,10 @@ import { appFeeSolWallet, appPlanDeps, appPlanFeeSolReturn, idbPlanStore } from 
 import { renderPlanApprove } from "./ui/plan-approve.js";
 import { planHomeCard, renderPlanRun } from "./ui/plan-run.js";
 import { replaceBlockedNow } from "./ui/plan-guard.js";
+import { HttpBrokerApi, brokerPendingSource } from "./broker/api.js";
+import { renderBrokerLink, renderBrokerPlan } from "./ui/broker.js";
+import { rehearsalVault } from "./plan/rehearsal.js";
+import { installRehearsalBanner } from "./ui/rehearsal-banner.js";
 
 const app = document.getElementById("app")!;
 let record: VaultRecord | null = null;
@@ -74,6 +78,9 @@ const arbPairSource = (
 ) => arbPairPendingSource(() => Promise.all([phx(), pac()]), () => arbPairApi.pending());
 /** 자동 아비트리지 계획 API(#131, 서버 경로는 E7). 서버 모드에서만 쓴다 */
 const planApi = new HttpArbPlanApi(__SERVER_ORIGIN__, () => device?.token ?? null);
+/** 브로커 보관 방식(docs/broker-link-contract.md): 브로커 연결·계획 승인. 서버 모드에서만 쓴다 */
+const brokerApi = new HttpBrokerApi(__SERVER_ORIGIN__, () => device?.token ?? null);
+const brokerSource = () => brokerPendingSource(brokerApi);
 /** Phantom 응답 중계(#104). 서버 모드에서만 쓴다 */
 const phantomRelay = new HttpPhantomRelayApi(__SERVER_ORIGIN__, () => device?.token ?? null);
 
@@ -202,7 +209,7 @@ async function render(): Promise<void> {
   if (sr === "home") return replaceRoute("#/");
   if (sr === "signup") return replaceRoute("#/signup");
   if (route === "#/reregister") return renderReregister(app, go, await replaceBlockedNow());
-  if (route === "#/settings") return renderSettings(app, record, api, go, device, unlink);
+  if (route === "#/settings") return renderSettings(app, record, api, go, device, unlink, brokerApi);
   if (route === "#/vault-edit" && record) return renderVaultEdit(app, record, api, go);
   if (route === "#/read-key" && SERVER_MODE()) return renderReadKey(app, api, go);
   if (route === "#/connect-ai" && SERVER_MODE() && device) return renderConnectAi(app, api, go);
@@ -223,6 +230,7 @@ async function render(): Promise<void> {
       phoenix: () => phoenixApi.pending(),
       pacifica: pacificaSource(),
       arbPair: arbPairSource(),
+      broker: brokerSource(),
     });
     // 뒤로 가기로 #/pending에 다시 오지 않게 바꿔 끼운다. 여러 건이면 홈(위쪽 통합 승인함, #143)
     return replaceRoute(failed ? "#/" : pendingTarget(items));
@@ -230,12 +238,16 @@ async function render(): Promise<void> {
   if (route === "#/pending") return replaceRoute("#/");
   // 전체 요청 목록(#143, 홈 승인함의 "All requests >")
   if (route === "#/requests" && SERVER_MODE() && device) {
-    const c = await collectPending({ approvals: () => api.pending(), limits: () => api.limitRequests(), phoenix: phoenixPendingSource(() => phoenixApi.info(), () => phoenixApi.pending()), pacifica: pacificaSource(), arbPair: arbPairSource() });
+    const c = await collectPending({ approvals: () => api.pending(), limits: () => api.limitRequests(), phoenix: phoenixPendingSource(() => phoenixApi.info(), () => phoenixApi.pending()), pacifica: pacificaSource(), arbPair: arbPairSource(), broker: brokerSource() });
     return renderPendingList(app, c, go);
   }
   // Pacifica ↔ Phoenix 수동 아비트리지(#153): #/arb/<쌍 ID> 승인 화면(생체 인증 1회로 두 다리)
   const arb = route.match(/^#\/arb\/(arb_[A-Za-z0-9]{16})$/);
   if (arb && SERVER_MODE() && device) return renderArbPair(app, go, record, arbPairApi, arb[1]!);
+  // 브로커 보관 방식(docs/broker-link-contract.md): #/broker 연결·해제, #/broker/plan/<승인 ID> 계획 승인
+  if (route === "#/broker" && SERVER_MODE() && device) return renderBrokerLink(app, go, record, brokerApi);
+  const brokerPlan = route.match(/^#\/broker\/plan\/(bap_[A-Za-z0-9]{16})$/);
+  if (brokerPlan && SERVER_MODE() && device) return renderBrokerPlan(app, go, record, brokerApi, brokerPlan[1]!);
   // 자동 아비트리지 계획(#131): #/plan/<계획 ID> 승인(G4), #/plan 실행 중·재봉인·철회·종료(G5~G7). 자동 실행 알림도 #/plan으로 온다
   const plan = route.match(/^#\/plan(?:\/(plan_[A-Za-z0-9]{16,64}))?$/);
   if (plan && SERVER_MODE() && device) {
@@ -309,7 +321,7 @@ async function renderHub(rec: VaultRecord): Promise<void> {
   const pacInfoP = pacificaApi.info();
   pacInfoP.catch(() => {});
   const [pending, venues, st, phantomCard, planCard] = await Promise.all([
-    collectPending({ approvals: () => api.pending(), limits: () => api.limitRequests(), phoenix: phoenixPendingSource(() => infoP, () => phoenixApi.pending()), pacifica: pacificaSource(() => pacInfoP), arbPair: arbPairSource(() => infoP, () => pacInfoP) }),
+    collectPending({ approvals: () => api.pending(), limits: () => api.limitRequests(), phoenix: phoenixPendingSource(() => infoP, () => phoenixApi.pending()), pacifica: pacificaSource(() => pacInfoP), arbPair: arbPairSource(() => infoP, () => pacInfoP), broker: brokerSource() }),
     loadVenueState({ info: () => infoP }, idbPhantomStore(), () => loadPhoenixDelegateKey(), Date.now, { info: () => pacInfoP, loadKey: () => loadPacificaMainnetKey() }),
     loadOnboarding(api),
     phantomPendingCard(go),
@@ -347,6 +359,8 @@ function markBand(): void {
 
 // 다른 페이지의 iframe 안이면 아무것도 그리지 않고 멈춘다(규칙 7, frame-ancestors 대체)
 if (!refuseIfFramed(window, document)) {
+  // 로컬 리허설 금고만: 모든 화면 맨 위 고정 띠(시험용 · 실제 키·자금 금지, PR #206 리뷰 7). 문구는 아래 applyDocumentLang이 언어에 맞춘다
+  installRehearsalBanner(document, rehearsalVault() !== null);
   // 화면 언어(#134): 고른 적이 없으면 영어. 앱 틀(index.html)의 고정 문구와 서비스 워커 알림 언어를 맞춘다
   applyDocumentLang();
   void syncServiceWorkerLang();

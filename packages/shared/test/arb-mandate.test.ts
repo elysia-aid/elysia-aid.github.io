@@ -347,3 +347,26 @@ test("signing phase per mandate: an exit-only mandate never signs entries", () =
   assert.equal(arbSigningPhase(reseal, T0 + 8 * DAY), "cancel_only");
   assert.equal(arbSigningPhase(fresh, T0 + 9 * DAY), "closed");
 });
+
+test("cex run order id: r + run hash + kind + serial + tail, at most 32 lowercase alphanumerics, parse round-trips", async () => {
+  const { arbRunHash } = await import("../src/pacifica.js");
+  const { cexRunClientOrderId, parseCexRunClientOrderId, CEX_RUN_CID_MAX_SERIAL } = await import("../src/arb-mandate.js");
+  const runHash = await arbRunHash("run_0123456789abcdefTEST");
+  assert.equal(runHash, createHash("sha256").update("run_0123456789abcdefTEST").digest("hex").slice(0, 14));
+  const order = cexRunClientOrderId({ runHash, serial: 1, kind: "order", tail: "e1" });
+  assert.equal(order, `r${runHash}o0001e1`);
+  const longest = cexRunClientOrderId({ runHash, serial: CEX_RUN_CID_MAX_SERIAL, kind: "stop", tail: "z".repeat(12) });
+  assert.equal(longest.length, 32);
+  assert.match(longest, /^[0-9a-z]+$/);
+  assert.deepEqual(parseCexRunClientOrderId(longest), { runHash, serial: CEX_RUN_CID_MAX_SERIAL, kind: "stop", tail: "z".repeat(12) });
+  assert.deepEqual(parseCexRunClientOrderId(order), { runHash, serial: 1, kind: "order", tail: "e1" });
+  // 서버 감시 접두어("r" + 실행 해시 14자)로 시작한다
+  assert.ok(order.startsWith(`r${runHash}`));
+  for (const bad of [order.toUpperCase(), `${order}-`, `r${runHash}x0001e1`, `r${runHash}o0000e1`, `r${runHash}o0001`, `r${runHash}o0001${"a".repeat(13)}`, 42, null]) {
+    assert.equal(parseCexRunClientOrderId(bad), null, String(bad));
+  }
+  assert.throws(() => cexRunClientOrderId({ runHash, serial: 0, kind: "order", tail: "a" }), /serial/);
+  assert.throws(() => cexRunClientOrderId({ runHash, serial: CEX_RUN_CID_MAX_SERIAL + 1, kind: "order", tail: "a" }), /serial/);
+  assert.throws(() => cexRunClientOrderId({ runHash, serial: 1, kind: "order", tail: "A" }), /tail/);
+  assert.throws(() => cexRunClientOrderId({ runHash: "XYZ", serial: 1, kind: "order", tail: "a" }), /runHash/);
+});

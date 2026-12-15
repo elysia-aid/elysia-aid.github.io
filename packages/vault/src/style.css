@@ -311,6 +311,8 @@ ol.flow.stopped li:last-child .label { text-decoration: line-through; }
 .tag.practice { display: inline-block; font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 6px; margin-right: 6px; background: var(--warn-bg); color: var(--warn-fg); vertical-align: middle; }
 .real-mode-note { background: var(--warn-bg); color: var(--warn-fg); border-radius: 10px; padding: 8px 12px; font-size: 13px; margin: 4px 0 8px; }
 /* 새 버전 안내 띠(#124) */
+/* 로컬 리허설 금고(vite --mode rehearsal)만: 모든 화면 맨 위에 고정하는 띠(ui/rehearsal-banner.ts, PR #206 리뷰 7) */
+.rehearsal-banner { position: sticky; top: 0; z-index: 1000; margin: 0 0 8px; padding: 8px 16px; background: var(--bad); color: #ffffff; font-size: 14px; font-weight: 700; text-align: center; }
 .update-band { display: flex; align-items: center; gap: 8px; margin: 0 -16px 8px; padding: 8px 16px; background: var(--cloud-soft); color: var(--fg); font-size: 14px; }
 .update-band span { flex: 1; }
 .update-band button { width: auto; min-height: 36px; padding: 6px 14px; margin: 0; }

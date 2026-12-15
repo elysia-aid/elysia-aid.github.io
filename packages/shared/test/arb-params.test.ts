@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { ArbRunParams, arbParamsPhase, checkArbParams, checkEntryRound, checkEntryWindow, cancelDeadlineS, maxEntryRounds, requiredLimitClass, marginCapMicro, notionalCapMicro, type ArbRunParamsInput } from "../src/arb-params.js";
 import { ARB_POLICY, ARB_VENUE_CAPABILITIES, ARB_VENUES, looserPolicyKeys, resolveStopMode, type ArbMode } from "../src/arb-policy.js";
 import { microToUsdc, mulBpsCeil, mulBpsFloor, usdcToMicro, CanonicalDecimal } from "../src/arb-decimal.js";
-import { DAY, T0, normalParams, smallParams } from "./arb-fixtures.js";
+import { DAY, T0, cexRealParams, normalParams, smallParams } from "./arb-fixtures.js";
 
 const codes = (input: ArbRunParamsInput, mode: ArbMode = "test") => {
   const r = checkArbParams(ArbRunParams.parse(input), { mode });
@@ -48,8 +48,8 @@ test("policy and capability table are frozen at runtime", () => {
   });
 });
 
-test("capability table: real venues are closed defaults (unknown, open nowhere); mock venues open only in test mode", () => {
-  for (const v of ["mexc", "pacifica", "phoenix"] as const) {
+test("capability table: unconfirmed real venues are closed defaults (unknown, open nowhere); mock venues open only in test mode", () => {
+  for (const v of ["pacifica", "phoenix"] as const) {
     const c = ARB_VENUE_CAPABILITIES[v];
     assert.deepEqual(c.openIn, [], v);
     assert.equal(c.attachedStop, "unknown", v);
@@ -63,6 +63,12 @@ test("capability table: real venues are closed defaults (unknown, open nowhere);
   }
   assert.equal(resolveStopMode("mock-cex-a"), "attached");
   assert.equal(resolveStopMode("mock-dex"), "separate");
+  // 실제 CEX(docs/cex-live-contract.md): 실제 모드에서만, 테스트넷 칸은 테스트 모드에서만. 공유 계정이라 따로 보내는 손절
+  for (const v of ["mexc", "bybit"] as const) {
+    assert.deepEqual(ARB_VENUE_CAPABILITIES[v].openIn, ["real"], v);
+    assert.equal(resolveStopMode(v), "separate", v);
+  }
+  assert.deepEqual(ARB_VENUE_CAPABILITIES["bybit-testnet"].openIn, ["test"]);
 });
 
 test("valid params at every policy cap pass", () => {
@@ -125,9 +131,11 @@ test("schema: unknown keys, non-canonical decimals, fractional leverage, two leg
   assert.equal(ArbRunParams.safeParse(leg0({ oracle_feed_id: "" })).success, false, "oracle feed is required");
 });
 
-test("mode: mock venues are refused in real mode; real venues are refused everywhere until confirmed", () => {
+test("mode: mock venues are refused in real mode; unconfirmed real venues are refused everywhere", () => {
   assert.ok(codes(normalParams(), "real").includes("venue_closed"));
-  const r = codes(leg0({ venue: "mexc" }));
+  // 실제 CEX 칸은 테스트 모드에서 닫혀 있다
+  assert.ok(codes(leg0({ venue: "mexc" })).includes("venue_closed"));
+  const r = codes(leg0({ venue: "pacifica" }));
   assert.ok(r.includes("venue_closed"));
   assert.ok(r.includes("no_stop_mechanism"));
   assert.ok(r.includes("instrument_not_supported"));
@@ -258,7 +266,7 @@ test("decision C: a shared-account leg cannot use a stop attached to the entry (
 test("decision D4: venues without confirmed replay protection are not opened", () => {
   for (const v of ARB_VENUES) {
     const c = ARB_VENUE_CAPABILITIES[v];
-    if (c.kind === "mock") assert.equal(c.replayProtection, true, v);
+    if (c.kind === "mock" || c.kind === "cex") assert.equal(c.replayProtection, true, v);
     else assert.equal(c.replayProtection, "unknown", v);
   }
   assert.ok(codes(leg0({ venue: "pacifica" })).includes("replay_protection_unconfirmed"));
@@ -282,4 +290,18 @@ test("decimal helpers are exact and round in the safe direction", () => {
   assert.ok(CanonicalDecimal.safeParse("0.0125").success);
   assert.ok(!CanonicalDecimal.safeParse("0.0").success);
   assert.ok(!CanonicalDecimal.safeParse("-1").success);
+});
+
+test("mexc legs must use a dedicated account (dedicated_account_required); bybit may be shared or dedicated (user decision 2026-12-14)", () => {
+  // 주문 ID 없는 손절 거래소는 기능표에 표시한다: MEXC만
+  assert.deepEqual(ARB_VENUES.filter((v) => ARB_VENUE_CAPABILITIES[v].stopsWithoutClientId === true), ["mexc"]);
+  assert.deepEqual(codes(cexRealParams({ bybit: "shared", mexc: "dedicated" }), "real"), ["ok"]);
+  assert.deepEqual(codes(cexRealParams({ bybit: "dedicated", mexc: "dedicated" }), "real"), ["ok"]);
+  // 공유 MEXC 다리는 개인 포지션 감소를 수락해도 열지 않는다
+  assert.deepEqual(codes(cexRealParams({ bybit: "shared", mexc: "shared" }), "real"), ["dedicated_account_required"]);
+  assert.deepEqual(codes(cexRealParams({ bybit: "dedicated", mexc: "shared" }), "real"), ["dedicated_account_required"]);
+  const r = checkArbParams(ArbRunParams.parse(cexRealParams({ bybit: "shared", mexc: "shared" })), { mode: "real" });
+  assert.ok(!r.ok && r.reasons.length === 1 && r.reasons[0]!.detail === "leg1 mexc: shared");
+  // 테스트 모드에서는 MEXC가 열리지 않는다(venue_closed가 먼저), 공유면 같은 거부가 함께 보인다
+  assert.deepEqual(codes(cexRealParams({ bybit: "shared", mexc: "shared" }), "test"), ["venue_closed", "dedicated_account_required"]);
 });

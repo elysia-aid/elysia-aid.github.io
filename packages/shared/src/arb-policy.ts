@@ -110,7 +110,7 @@ export type ArbMaybe<T> = T | ArbUnknown;
  * pacifica-testnet은 Pacifica 테스트넷(개발·테스트 모드 전용, 이슈 #83 사용자 결정 3)이다. 실측 전에는 기능표 값이 모두 미확인이라 열리지 않는다.
  * mock-phoenix는 가상 Phoenix(개발·테스트 모드 전용, 이슈 #157)다. 메인넷 phoenix 칸은 규칙 1 개정(사용자 결정) 전까지 닫혀 있다.
  */
-export const ARB_VENUES = ["mock-cex-a", "mock-cex-b", "mock-dex", "mexc", "pacifica", "pacifica-testnet", "phoenix", "mock-phoenix"] as const;
+export const ARB_VENUES = ["mock-cex-a", "mock-cex-b", "mock-dex", "mexc", "pacifica", "pacifica-testnet", "phoenix", "mock-phoenix", "bybit", "bybit-testnet"] as const;
 export type ArbVenue = (typeof ARB_VENUES)[number];
 
 /**
@@ -163,6 +163,13 @@ export interface ArbVenueCapabilities {
   replayProtection: ArbMaybe<boolean>;
   /** 최악 손실 계산에 쓰는 테이커 수수료(bp). 모르면 최악 손실을 계산하지 않는다(승인하지 않음) */
   takerFeeBps: ArbMaybe<number>;
+  /**
+   * 따로 보내는 손절(트리거 주문)에 주문 ID 칸이 없어 ID로 조회·취소·교체할 수 없는 거래소(MEXC planorder)면 true.
+   * 공유 계정에서는 enclave가 어느 트리거 주문이 실행의 것인지 가려낼 수 없으므로 이 거래소 다리는 이 실행만 쓰는 전용 계정
+   * (account_scope "dedicated")에서만 연다(checkArbParams dedicated_account_required, 사용자 결정 2026-12-14).
+   * 전용 계정 다리는 탈출 뒤 그 계정·위임장 마켓의 트리거 주문을 모두 취소한다(enclave order.cancel_stops)
+   */
+  stopsWithoutClientId?: true;
   /** 값의 출처 */
   sources: readonly string[];
 }
@@ -209,20 +216,28 @@ export const ARB_VENUE_CAPABILITIES: Readonly<Record<ArbVenue, ArbVenueCapabilit
     takerFeeBps: 10,
     sources: ["가상 거래소 명세(이 표가 기준). 손절을 따로 보내는 (나) 레그를 시험한다"],
   },
+  // MEXC USDT 무기한 선물(contract API). 값은 공개 문서 기준이고(2026-12-14), 첫 실거래 전 사람이 소액으로 실측해 확인한다
+  // (docs/cex-live-checklist.md). 열리는 곳은 실제 모드뿐이다(MEXC 선물은 테스트넷이 없다).
   mexc: {
     venue: "mexc",
     kind: "cex",
-    openIn: [],
-    instruments: "unknown",
-    attachedStop: "unknown",
-    separateStop: "unknown",
-    signatureValiditySec: "unknown",
-    isolatedMargin: "unknown",
-    replayProtection: "unknown",
-    takerFeeBps: "unknown",
+    openIn: ["real"],
+    instruments: ["perp"],
+    // 공유 계정 다리는 붙인 손절을 쓸 수 없다(shared_attached_stop) → (나) 따로 보내는 손절 + 작은 한도
+    attachedStop: false,
+    separateStop: true,
+    signatureValiditySec: { min: 1, max: 60 },
+    isolatedMargin: true,
+    replayProtection: true,
+    takerFeeBps: 2,
+    stopsWithoutClientId: true,
     sources: [
-      "미확인: 진입 주문 손절 붙이기·recvWindow 최소값·의미는 [perps 팀 확인](design-arb-cex)",
-      "미확인: 같은 client_order_id 손절 재서명이 살아 있으면 교체·끝났으면 거부·닿은 적 없으면 새로 걸리는지(재봉인 같은 ID 재서명, 이슈 #81). 이것도 확인돼야 replayProtection이 true다",
+      "문서 기준(contract API): 서명 = HMAC-SHA256(accessKey + Request-Time + 파라미터), Recv-Window 헤더로 유효 시간 지정(초, 최대 60)",
+      "격리 마진: 주문마다 openType=1(격리)과 leverage를 넣는다(주문 필드라 enclave가 위임장 값으로 강제한다)",
+      "손절: 따로 보내는 트리거 주문(planorder, 청산 방향만)으로 건다. 붙인 손절은 쓰지 않는다(공유 계정 규칙)",
+      "전용 계정 필수(사용자 결정 2026-12-14): planorder에는 externalOid가 없어(문서 표·응답) 공유 계정에서 실행의 손절을 가려낼 수 없다. 이 실행만 쓰는 서브계정 다리만 열고, 탈출 뒤 planorder/cancel_all {symbol}로 위임장 마켓의 트리거 주문을 모두 취소한다",
+      "재전송 방어: externalOid 중복 거부와 Recv-Window 만료 거부는 첫 실거래 전 실측으로 확인한다",
+      "수수료: 테이커 0.02%(비VIP 기본, elysia-perps 스캐너 설정과 같다). 브로커 태그는 서명 밖 source 헤더(BAS가 붙인다)",
     ],
   },
   pacifica: {
@@ -295,6 +310,40 @@ export const ARB_VENUE_CAPABILITIES: Readonly<Record<ArbVenue, ArbVenueCapabilit
       "손절 방식 (나)·작은 한도: 사용자 결정 2026-12-08(#157 질문 3). 근거: docs/arb-solana-phoenix-delegate.md 2.1 11번(위임 키가 TP/SL 생성·취소 가능), P1",
       "isolatedMargin·takerFeeBps는 가상 값이다. 메인넷 Phoenix의 마진 방식·수수료는 메인넷 칸을 열 때 따로 확인한다",
     ],
+  },
+  // Bybit USDT 무기한 선물(v5, 통합계정). 값은 공개 문서 기준이고(2026-12-14), 테스트넷(bybit-testnet)에서 사람이 실측해
+  // 확인한 뒤 첫 실거래를 한다(docs/cex-live-checklist.md).
+  bybit: {
+    venue: "bybit",
+    kind: "cex",
+    openIn: ["real"],
+    instruments: ["perp"],
+    attachedStop: false,
+    separateStop: true,
+    signatureValiditySec: { min: 1, max: 60 },
+    isolatedMargin: true,
+    replayProtection: true,
+    takerFeeBps: 5.5,
+    sources: [
+      "문서 기준(v5): 서명 = HMAC-SHA256(timestamp + apiKey + recv_window + 본문), X-BAPI-RECV-WINDOW로 유효 시간 지정(ms)",
+      "격리 마진: 통합계정의 마진 방식은 계정 설정이다. 금고가 봉인 전 탐침으로 ISOLATED_MARGIN을 확인한 계정만 받고, 레버리지는 enclave가 위임장 값으로 서명한 set-leverage로 진입 전에 맞춘다",
+      "손절: 따로 보내는 조건부 주문(triggerPrice, reduceOnly, closeOnTrigger)으로 건다. 붙인 손절은 쓰지 않는다(공유 계정 규칙)",
+      "재전송 방어: orderLinkId 중복 거부와 recv_window 만료 거부는 테스트넷 실측으로 확인한다",
+      "수수료: 테이커 0.055%(비VIP 기본). 브로커 태그는 서명 밖 Referer 헤더(BAS가 붙인다)",
+    ],
+  },
+  "bybit-testnet": {
+    venue: "bybit-testnet",
+    kind: "cex",
+    openIn: ["test"],
+    instruments: ["perp"],
+    attachedStop: false,
+    separateStop: true,
+    signatureValiditySec: { min: 1, max: 60 },
+    isolatedMargin: true,
+    replayProtection: true,
+    takerFeeBps: 5.5,
+    sources: ["bybit 칸과 같은 값(테스트넷 api-testnet.bybit.com). 실측 결과로 두 칸을 함께 고친다"],
   },
 } satisfies Record<ArbVenue, ArbVenueCapabilities>);
 

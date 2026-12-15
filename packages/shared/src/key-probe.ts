@@ -3,7 +3,7 @@ import type { ExchangeVenue } from "./exchange-name.js";
 import type { KeyPermissions, PermissionState } from "./key-composition.js";
 import { buildQuery, buildUpbitQuery } from "./query.js";
 import { base64UrlDecode, type MexcSigner, type UpbitSigner } from "./signer.js";
-import { venueCapabilities } from "./venues.js";
+import { CEX_PROBE_TABLE, CEX_PROBE_VENUES, venueCapabilities, type CexProbeStep, type CexProbeTable, type CexProbeVenue } from "./venues.js";
 import { MOCK_KEY_PREFIX } from "./vault-api.js";
 
 /**
@@ -295,3 +295,368 @@ export function judgeProbeResults(venue: ExchangeVenue, sent: readonly ProbeStep
   };
   return { permissions: { read: combine("read"), trade: combine("trade"), withdraw: combine("withdraw") }, steps };
 }
+
+// ── 실제 CEX 선물 키 탐침(D39 수준, docs/cex-live-contract.md §6) ────────────────────────────
+//
+// 금고가 사용자가 넣은 거래 전용 키(CexTradeKey)로 표(CEX_PROBE_TABLE)대로 요청을 만들어 서명하고(규칙 3), 서버가 BAS로 넘겨
+// BAS가 자기 출구 IP에서 보낸다(POST CEX_PROBE_PATH). 응답은 서버를 거친 글자라 꾸밀 수 있다(사용자가 받아들인 남는 위험, 결정 24).
+// 판정은 막는 쪽: 출금·이체 권한이 보이거나 결론이 나지 않으면 봉인하지 않는다.
+
+/** 금고 → 서버 탐침 전달 경로(서버가 BAS로 넘긴다) */
+export const CEX_PROBE_PATH = "/vault/arb-plans/probe";
+
+/** CEX 탐침의 "없는 대상" 주문 ID: 예약 접두어 + 22 hex(32자. MEXC externalOid 최대 32자) */
+export const CEX_PROBE_ID = /^aid-probe-[0-9a-f]{22}$/;
+
+export function newCexProbeId(): string {
+  const b = new Uint8Array(11);
+  globalThis.crypto.getRandomValues(b);
+  let s = "";
+  for (const x of b) s += x.toString(16).padStart(2, "0");
+  return PROBE_ID_PREFIX + s;
+}
+
+/** CexTradeKey와 같은 형식(enclave-bundle.ts). 키 값은 응답·로그에 넣지 않는다 */
+const CexApiKey = z.string().regex(/^[A-Za-z0-9_-]{8,128}$/);
+
+/**
+ * 금고가 만든 탐침 요청 하나. body는 서명한 JSON 문자열 그대로(GET은 빈 문자열 ""), query는 서명한 쿼리 문자열("?" 없음).
+ * 모양은 서버·BAS의 EnclaveHttpRequest(body는 언제나 문자열)와 같다
+ */
+export const CexProbeRequest = z.strictObject({
+  method: z.enum(["GET", "POST"]),
+  path: z.string().max(128),
+  query: z.string().max(512),
+  body: z.string().max(1024),
+  headers: z.record(z.string().max(32), z.string().max(256)),
+});
+export type CexProbeRequest = z.infer<typeof CexProbeRequest>;
+
+export const CexProbeBody = z.strictObject({
+  venue: z.enum(CEX_PROBE_VENUES),
+  requests: z.array(CexProbeRequest).min(1).max(4),
+});
+export type CexProbeBody = z.infer<typeof CexProbeBody>;
+
+/** 서버 응답: 요청 순서대로 거래소의 상태 코드와 본문을 해석 없이 */
+export const CexProbeResponse = z.object({
+  results: z.array(z.object({ status: z.number().int().min(0).max(999), body: z.unknown() })).max(4),
+});
+export type CexProbeResponse = z.infer<typeof CexProbeResponse>;
+
+const utf8 = new TextEncoder();
+
+async function hmacSha256Hex(secret: string, message: string, subtle: SubtleCrypto): Promise<string> {
+  const raw = utf8.encode(secret);
+  try {
+    const key = await subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const sig = new Uint8Array(await subtle.sign("HMAC", key, utf8.encode(message)));
+    let out = "";
+    for (const x of sig) out += x.toString(16).padStart(2, "0");
+    return out;
+  } finally {
+    raw.fill(0);
+  }
+}
+
+/** 고정 쿼리 인자 → 서명하는 쿼리 문자열. MEXC는 사전순(문서), Bybit는 표 순서. 지금 표에는 쿼리 인자가 없어 "" */
+function cexQuery(t: CexProbeTable, step: CexProbeStep): string {
+  const entries = Object.entries(step.query);
+  if (t.family === "mexc") entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return entries.map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
+}
+
+/** POST 본문(서명 대상 그대로): 고정 인자 → 대상 ID 순서의 JSON. GET은 본문 없음("") */
+function cexBody(step: CexProbeStep, probeId: string): string {
+  if (step.method === "GET") return "";
+  return JSON.stringify({ ...(step.body ?? {}), ...(step.target ? { [step.target]: probeId } : {}) });
+}
+
+/** 서명하는 문자열(계약 §3): Bybit = timestamp + apiKey + recvWindow + payload, MEXC = apiKey + Request-Time + payload */
+export function cexSignPayload(family: CexProbeTable["family"], apiKey: string, timestamp: string, recvWindow: string, payload: string): string {
+  return family === "bybit" ? timestamp + apiKey + recvWindow + payload : apiKey + timestamp + payload;
+}
+
+/**
+ * 표의 탐침 목록대로 요청을 만들고 사용자가 넣은 시크릿으로 서명한다(WebCrypto). 서버가 보낸 항목·인자·문자열을 받는 인자는 없다(규칙 3).
+ * 대상 ID는 묶음마다 새로 만든다. nowMs는 서명 시각.
+ */
+export async function buildCexProbeBundle(
+  venue: CexProbeVenue,
+  key: { api_key: string; secret: string },
+  nowMs: number,
+  subtle: SubtleCrypto = globalThis.crypto.subtle,
+): Promise<CexProbeBody> {
+  if (!CexApiKey.safeParse(key.api_key).success) throw new Error("cex probe: api key format");
+  if (!/^[\x21-\x7e]{8,256}$/.test(key.secret)) throw new Error("cex probe: api secret format");
+  const t = CEX_PROBE_TABLE[venue];
+  const probeId = newCexProbeId();
+  const ts = String(Math.floor(nowMs));
+  const requests: CexProbeRequest[] = [];
+  for (const step of t.steps) {
+    const query = cexQuery(t, step);
+    const body = cexBody(step, probeId);
+    const payload = step.method === "GET" ? query : body;
+    const sig = await hmacSha256Hex(key.secret, cexSignPayload(t.family, key.api_key, ts, t.recvWindow, payload), subtle);
+    const headers: Record<string, string> =
+      t.family === "bybit"
+        ? { "X-BAPI-API-KEY": key.api_key, "X-BAPI-TIMESTAMP": ts, "X-BAPI-RECV-WINDOW": t.recvWindow, "X-BAPI-SIGN": sig }
+        : { ApiKey: key.api_key, "Request-Time": ts, "Recv-Window": t.recvWindow, Signature: sig, "Content-Type": "application/json" };
+    requests.push({ method: step.method, path: step.path, query, body, headers });
+  }
+  return CexProbeBody.parse({ venue, requests });
+}
+
+/**
+ * 서버(·BAS)가 탐침 묶음을 전달하기 전에 하는 검사(탐침용 parseAndCompare, D39 1절). 하나라도 어긋나면 묶음 전체를 전달하지 않는다.
+ * - 요청 수·순서가 표와 같고, 단계마다 메서드·경로·쿼리가 같다
+ * - POST 본문은 고정 인자 → 대상 ID 순서의 정규 JSON이고 대상 ID는 CEX_PROBE_ID 형식이다
+ * - 헤더 이름 집합이 표와 정확히 같고, 유효 시간 값이 표와 같고, API 키는 모든 요청에서 같다. 서명은 64 hex
+ * - nowMs를 주면 서명 시각이 그 앞뒤 60초 안이다
+ * 이 경로가 주문용 검사를 우회하는 범용 "서명된 요청 전달" 통로가 되지 않게 한다.
+ */
+export function checkCexProbeBundle(b: CexProbeBody, ctx: { nowMs?: number } = {}): ProbeCheck {
+  const parsed = CexProbeBody.safeParse(b);
+  if (!parsed.success) return bad("shape");
+  const t = CEX_PROBE_TABLE[parsed.data.venue];
+  const reqs = parsed.data.requests;
+  if (reqs.length !== t.steps.length) return bad("request count");
+  let apiKey: string | null = null;
+  for (let i = 0; i < reqs.length; i++) {
+    const r = reqs[i]!;
+    const step = t.steps[i]!;
+    if (r.method !== step.method || r.path !== step.path) return bad(`${step.id}: method/path`);
+    if (r.query !== cexQuery(t, step)) return bad(`${step.id}: query`);
+    if (step.method === "GET") {
+      if (r.body !== "") return bad(`${step.id}: body on GET`);
+    } else {
+      let obj: unknown;
+      try {
+        obj = JSON.parse(r.body);
+      } catch {
+        return bad(`${step.id}: body json`);
+      }
+      if (!obj || typeof obj !== "object" || Array.isArray(obj)) return bad(`${step.id}: body`);
+      const o = obj as Record<string, unknown>;
+      const want = [...Object.keys(step.body ?? {}), ...(step.target ? [step.target] : [])];
+      if (!sameKeys(Object.keys(o), want)) return bad(`${step.id}: body keys`);
+      for (const [k, v] of Object.entries(step.body ?? {})) if (o[k] !== v) return bad(`${step.id}: fixed value ${k}`);
+      const id = step.target ? o[step.target] : "";
+      if (step.target && (typeof id !== "string" || !CEX_PROBE_ID.test(id))) return bad(`${step.id}: target id`);
+      if (cexBody(step, id as string) !== r.body) return bad(`${step.id}: body not canonical`);
+    }
+    const names = Object.keys(r.headers);
+    if (names.length !== t.headers.length || !t.headers.every((h) => names.includes(h))) return bad(`${step.id}: headers`);
+    const h = (n: string) => r.headers[n]!;
+    const [keyH, tsH, rwH, sigH] = t.family === "bybit" ? ["X-BAPI-API-KEY", "X-BAPI-TIMESTAMP", "X-BAPI-RECV-WINDOW", "X-BAPI-SIGN"] : ["ApiKey", "Request-Time", "Recv-Window", "Signature"];
+    if (!CexApiKey.safeParse(h(keyH!)).success) return bad(`${step.id}: api key`);
+    if (apiKey !== null && h(keyH!) !== apiKey) return bad(`${step.id}: api key differs`);
+    apiKey = h(keyH!);
+    if (h(rwH!) !== t.recvWindow) return bad(`${step.id}: recv window`);
+    if (!/^[1-9]\d{12}$/.test(h(tsH!))) return bad(`${step.id}: timestamp`);
+    if (ctx.nowMs !== undefined && Math.abs(Number(h(tsH!)) - ctx.nowMs) > 60_000) return bad(`${step.id}: timestamp not fresh`);
+    if (!/^[0-9a-f]{64}$/.test(h(sigH!))) return bad(`${step.id}: signature`);
+    if (t.family === "mexc" && h("Content-Type") !== "application/json") return bad(`${step.id}: content type`);
+  }
+  return { ok: true };
+}
+
+// ── 판정(금고) ──
+
+export type CexProbeFailure =
+  /** 응답이 없거나 요청 수와 다르다 */
+  | "no_response"
+  /** 키·서명 오류(키나 시크릿이 틀렸거나 만료) */
+  | "auth_failed"
+  /** 거래소가 BAS 출구 IP를 거부했다(키가 다른 IP에 묶임) */
+  | "ip_mismatch"
+  /** BAS 출구 IP를 모른다(서버가 알려 주지 않음) */
+  | "egress_unknown"
+  /** 키에 IP가 묶여 있지 않다 */
+  | "ip_not_bound"
+  /** 키에 묶인 IP 중 BAS 출구 IP가 아닌 것이 있다 */
+  | "ip_not_bas"
+  /** 출금·이체 권한이 있다 */
+  | "withdraw_transfer"
+  /** 선물 주문·포지션 밖의 권한이 있다 */
+  | "extra_permission"
+  /** 선물 주문·포지션 권한이 없다 */
+  | "trade_missing"
+  /** 조회 권한이 없다 */
+  | "read_missing"
+  /** 읽기 전용 키 */
+  | "read_only"
+  /** 외부 앱에 연결된 키(사용자가 직접 만든 키가 아님) */
+  | "third_party_key"
+  /** 통합계정이 아니다 */
+  | "not_unified"
+  /** 격리 마진이 아니다 */
+  | "not_isolated"
+  /** (MEXC) 출금·이체 권한 없음·BAS IP 묶음을 사용자가 거래소 화면에서 확인하지 않았다 */
+  | "withdraw_unverified"
+  /** 그 밖의 응답(결론 없음 = 막는다) */
+  | "inconclusive";
+
+export interface CexProbeFacts {
+  read: PermissionState;
+  trade: PermissionState;
+  /** 출금·이체 권한(Bybit Wallet 권한, MEXC는 사용자 확인) */
+  withdraw: PermissionState;
+  /** 출금·이체·IP 판단 근거: probe(거래소 권한 조회) | user_confirmed(MEXC: 문서 + 사용자의 거래소 화면 확인, 계약 §6) | none */
+  basis: "probe" | "user_confirmed" | "none";
+  /** Bybit: 키에 묶인 IP 목록 */
+  ips: string[] | null;
+  /** Bybit: "그룹:값" 권한 목록 */
+  permissions: string[] | null;
+  unified: boolean | null;
+  marginMode: string | null;
+  /** Bybit: 주 계정 키인지(false면 서브 계정) */
+  master: boolean | null;
+}
+
+export interface CexProbeJudgement {
+  venue: CexProbeVenue;
+  ok: boolean;
+  reasons: { code: CexProbeFailure; detail: string }[];
+  facts: CexProbeFacts;
+}
+
+export interface CexProbeContext {
+  /** 서버가 알려 준 BAS 출구 IP(GET /vault/arb-plans의 bas_egress_ips) */
+  egressIps: readonly string[];
+  /** MEXC: 사용자가 거래소 화면에서 출금·이체 권한이 꺼져 있고 IP가 BAS 출구 IP로 묶인 것을 확인했다고 체크함 */
+  screenConfirmed?: boolean;
+}
+
+/** Bybit 선물 거래에 필요한 권한(그 밖은 막는다) */
+const BYBIT_ALLOWED: Readonly<Record<string, readonly string[]>> = Object.freeze({ ContractTrade: Object.freeze(["Order", "Position"]), Derivatives: Object.freeze(["DerivativesTrade"]) });
+
+const normIp = (ip: string) => ip.trim().toLowerCase();
+
+function code(body: unknown, field: "retCode" | "code"): number | null {
+  if (!body || typeof body !== "object") return null;
+  const c = (body as Record<string, unknown>)[field];
+  return typeof c === "number" && Number.isSafeInteger(c) ? c : null;
+}
+
+function obj(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
+
+/** 실패 응답을 사유로(권한 오류는 단계마다 다르게 쓰므로 부르는 쪽이 정한다) */
+function failureOf(t: CexProbeTable, status: number, c: number | null): CexProbeFailure {
+  if (c !== null && t.ipMismatch.includes(c)) return "ip_mismatch";
+  if ((c !== null && t.authFailed.includes(c)) || status === 401) return "auth_failed";
+  return "inconclusive";
+}
+
+/**
+ * 응답 묶음 → 판정. ok는 사유가 하나도 없을 때만 true(막는 쪽). 응답 수가 요청 수와 다르면 판정하지 않는다(no_response).
+ * Bybit: 권한 목록(Wallet 출금·이체 없음, 선물 주문·포지션 밖 없음, 읽기 전용 아님, 사용자 키), IP 목록 ⊆ BAS 출구 IP(묶음 필수),
+ *        통합계정(uta·unifiedMarginStatus), 격리 마진(ISOLATED_MARGIN).
+ * MEXC: 잔고 조회 성공(조회), 없는 주문 취소의 "주문 없음"(거래), 출금·이체 없음과 IP 묶음은 사용자의 거래소 화면 확인(계약 §6).
+ */
+export function judgeCexProbe(venue: CexProbeVenue, results: readonly { status: number; body: unknown }[], ctx: CexProbeContext): CexProbeJudgement {
+  const t = CEX_PROBE_TABLE[venue];
+  const reasons: CexProbeJudgement["reasons"] = [];
+  const fail = (c: CexProbeFailure, detail: string) => {
+    if (!reasons.some((r) => r.code === c && r.detail === detail)) reasons.push({ code: c, detail });
+  };
+  const facts: CexProbeFacts = { read: "unknown", trade: "unknown", withdraw: "unknown", basis: "none", ips: null, permissions: null, unified: null, marginMode: null, master: null };
+  const egress = new Set(ctx.egressIps.map(normIp).filter((x) => x.length > 0));
+  if (egress.size === 0) fail("egress_unknown", "bas_egress_ips");
+  if (results.length !== t.steps.length) {
+    fail("no_response", `${results.length}/${t.steps.length}`);
+    return { venue, ok: false, reasons, facts };
+  }
+
+  if (t.family === "bybit") {
+    const [info, acct] = results as [{ status: number; body: unknown }, { status: number; body: unknown }];
+    // 통합계정: query-api의 uta(있으면)와 account/info의 unifiedMarginStatus가 둘 다 통합계정이어야 한다
+    let utaUnified: boolean | null = null;
+    let statusUnified: boolean | null = null;
+    const ic = code(info.body, "retCode");
+    const r = obj(obj(info.body)?.result);
+    if (info.status !== 200 || ic !== 0 || !r) fail(failureOf(t, info.status, ic), `query-api ${info.status}/${ic ?? "-"}`);
+    else {
+      facts.read = "yes";
+      facts.basis = "probe";
+      if (r.readOnly === 1) fail("read_only", "readOnly=1");
+      else if (r.readOnly !== 0) fail("inconclusive", "readOnly");
+      if (r.type === 2) fail("third_party_key", "type=2");
+      else if (r.type !== 1) fail("inconclusive", "type");
+      const perms = obj(r.permissions);
+      if (!perms || !Object.values(perms).every((v) => Array.isArray(v) && v.every((x) => typeof x === "string"))) fail("inconclusive", "permissions");
+      else {
+        const list = Object.entries(perms).flatMap(([g, vs]) => (vs as string[]).map((v) => `${g}:${v}`));
+        facts.permissions = list;
+        const wallet = (perms.Wallet as string[] | undefined) ?? [];
+        facts.withdraw = wallet.length > 0 ? "yes" : "no";
+        if (wallet.length > 0) fail("withdraw_transfer", wallet.join(","));
+        const extra = list.filter((p) => {
+          const [g, v] = p.split(":") as [string, string];
+          return g !== "Wallet" && !(BYBIT_ALLOWED[g]?.includes(v) ?? false);
+        });
+        if (extra.length > 0) fail("extra_permission", extra.join(","));
+        const ct = (perms.ContractTrade as string[] | undefined) ?? [];
+        facts.trade = ct.includes("Order") ? "yes" : "no";
+        if (!ct.includes("Order") || !ct.includes("Position")) fail("trade_missing", "ContractTrade Order+Position");
+      }
+      const ips = Array.isArray(r.ips) && r.ips.every((x) => typeof x === "string") ? (r.ips as string[]) : null;
+      if (ips === null) fail("inconclusive", "ips");
+      else {
+        facts.ips = ips;
+        const n = ips.map(normIp);
+        if (n.length === 0 || n.some((x) => x === "*" || x === "")) fail("ip_not_bound", ips.join(",") || "-");
+        else if (egress.size > 0) {
+          const outside = n.filter((x) => !egress.has(x));
+          if (outside.length > 0) fail("ip_not_bas", outside.join(","));
+        }
+      }
+      if (r.uta === 0) {
+        utaUnified = false;
+        fail("not_unified", "uta=0");
+      } else if (r.uta === 1) utaUnified = true;
+      else if (r.uta !== undefined) fail("inconclusive", "uta");
+      if (typeof r.isMaster === "boolean") facts.master = r.isMaster;
+    }
+    const ac = code(acct.body, "retCode");
+    const a = obj(obj(acct.body)?.result);
+    if (acct.status !== 200 || ac !== 0 || !a) fail(failureOf(t, acct.status, ac), `account/info ${acct.status}/${ac ?? "-"}`);
+    else {
+      const ums = a.unifiedMarginStatus;
+      if (ums === 3 || ums === 4 || ums === 5 || ums === 6) statusUnified = true;
+      else if (ums === 1) {
+        statusUnified = false;
+        fail("not_unified", "unifiedMarginStatus=1");
+      } else fail("inconclusive", "unifiedMarginStatus");
+      if (typeof a.marginMode === "string") {
+        facts.marginMode = a.marginMode;
+        if (a.marginMode !== "ISOLATED_MARGIN") fail("not_isolated", a.marginMode);
+      } else fail("inconclusive", "marginMode");
+    }
+    facts.unified = utaUnified === false || statusUnified === false ? false : statusUnified === true ? true : null;
+  } else {
+    const [assets, cancel] = results as [{ status: number; body: unknown }, { status: number; body: unknown }];
+    const rc = code(assets.body, "code");
+    if (assets.status === 200 && rc === 0 && obj(assets.body)?.success === true) facts.read = "yes";
+    else if (rc !== null && [701, 703].includes(rc)) {
+      facts.read = "no";
+      fail("read_missing", `assets ${rc}`);
+    } else fail(failureOf(t, assets.status, rc), `assets ${assets.status}/${rc ?? "-"}`);
+    const cc = code(cancel.body, "code");
+    if (cc !== null && t.recordNotFound.includes(cc)) facts.trade = "yes";
+    else if (cancel.status === 200 && cc === 0 && obj(cancel.body)?.success === true) facts.trade = "yes";
+    else if (cc !== null && [702, 704].includes(cc)) {
+      facts.trade = "no";
+      fail("trade_missing", `cancel ${cc}`);
+    } else fail(failureOf(t, cancel.status, cc), `cancel ${cancel.status}/${cc ?? "-"}`);
+    // 선물 API에는 출금·이체·IP 조회가 없다: 문서와 사용자의 거래소 화면 확인으로만(계약 §6). 확인이 없으면 결론 없음 = 막는다
+    if (ctx.screenConfirmed === true) {
+      facts.withdraw = "no";
+      facts.basis = "user_confirmed";
+    } else fail("withdraw_unverified", "screen confirmation");
+  }
+  return { venue, ok: reasons.length === 0, reasons, facts };
+}
+

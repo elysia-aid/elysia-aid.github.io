@@ -69,9 +69,14 @@ export const ArbLeg = z.strictObject({
   stop_mode: z.enum(["attached", "separate"]),
   /**
    * 이 상품 전용 계정이면 dedicated. 아니면 실행 밖(개인) 포지션 감소 고지 대상(사용자 결정 13-1, S22).
-   * dedicated는 금고가 자기 근거로만 정한다: 금고가 이 상품용으로 새로 만든 하위 계정(또는 새 지갑 주소)만 dedicated이고,
-   * 서버가 보낸 값이나 서버 경유 공개 조회(잔고·포지션 0)는 근거로 쓰지 않는다(design-arb-solana S16). 그 밖은 모두 shared.
+   * dedicated는 금고가 자기 근거로만 정한다. 서버가 보낸 값이나 서버 경유 공개 조회(잔고·포지션 0)는 근거로 쓰지 않는다(design-arb-solana S16).
    * 서버는 이 값을 만들거나 바꾸지 않는다(금고 승인 화면 이슈의 필수 조건).
+   * - 실제 CEX 다리(기능표 kind "cex"): 사용자가 금고 키 입력 단계에서 "이 실행만 쓰는 전용 서브계정의 키"라고 직접 표시한 다리만 dedicated
+   *   (사용자 결정 2026-12-14). 주문 ID 없는 손절 거래소(기능표 stopsWithoutClientId, MEXC)는 dedicated가 필수이고(dedicated_account_required),
+   *   금고가 필수 체크로 받는다. Bybit은 선택(기본 shared).
+   * - 그 밖의 종류: 금고가 이 상품용으로 새로 만든 하위 계정(또는 새 지갑 주소)만 dedicated이고, 그 밖은 모두 shared.
+   * 전용 다리는 실행이 그 계정의 위임장 마켓 포지션 전체를 닫을 수 있고(탈출 허용 = 거래소에 보이는 포지션 전체), 주문 ID 없는 손절 거래소면
+   * 그 마켓의 트리거 주문을 모두 취소할 수 있다(금고 승인 화면·최악 손실이 보여 준다, computeArbWorstCase)
    */
   account_scope: z.enum(["dedicated", "shared"]),
   /**
@@ -154,7 +159,8 @@ export type ArbFailure =
   | "reentry_not_allowed"
   | "over_entry_round_window"
   | "one_leg_wait_out_of_range"
-  | "venue_account_invalid";
+  | "venue_account_invalid"
+  | "dedicated_account_required";
 
 /** 거절 사유의 사람 말. 금고 화면과 서버 안내가 같은 문구를 쓴다 */
 export const ARB_FAILURE_TEXT: Record<ArbFailure, string> = {
@@ -187,6 +193,8 @@ export const ARB_FAILURE_TEXT: Record<ArbFailure, string> = {
   over_entry_round_window: "진입 기간(첫 진입부터 진입을 받는 시간)이 정책 상한을 넘습니다",
   one_leg_wait_out_of_range: "한쪽 다리 대기 상한이 허용 범위 밖입니다",
   venue_account_invalid: "Phoenix 다리의 계정 값(메인 지갑·수수료 지불자·수수료 SOL)이 없거나 맞지 않습니다. 수수료 지불자는 메인 지갑과 다른 키여야 하고, 수수료 SOL은 상한 이하여야 합니다",
+  dedicated_account_required:
+    "이 거래소(MEXC) 다리는 이 실행만 쓰는 전용 서브계정에서만 엽니다. 손절(트리거) 주문에 주문 ID가 없어 공유 계정에서는 실행의 손절을 가려낼 수 없습니다",
 };
 
 export type ArbCheckResult = { ok: true } | { ok: false; reasons: { code: ArbFailure; detail: string }[] };
@@ -276,6 +284,9 @@ export function checkArbParams(p: ArbRunParams, ctx: ArbCheckContext): ArbCheckR
     if (leg.instrument === "spot" && leg.side === "short") fail("spot_short", tag);
     if (leg.instrument === "perp" && c.isolatedMargin !== true) fail("isolated_margin_unsupported", tag);
     if (leg.account_scope === "shared" && !leg.personal_reduction_accepted) fail("personal_reduction_not_accepted", tag);
+    // 주문 ID 없는 손절 거래소(MEXC)는 전용 계정 다리만(사용자 결정 2026-12-14): 공유 계정이면 실행의 손절을 가려내지 못해
+    // 탈출 쌍을 서명할 수 없고 그 다리는 거래소 손절로만 줄어든다
+    if (c.stopsWithoutClientId === true && leg.account_scope !== "dedicated") fail("dedicated_account_required", `${tag}: ${leg.account_scope}`);
     // Phoenix 계열 다리만 계정 값을 갖는다. 수수료 지불자는 메인 지갑과 달라야 한다(위임 키와 다른지는 enclave가 봉인을 열 때 본다)
     const pa = leg.phoenix_account;
     if (isPhoenixVenue(leg.venue) !== (pa !== undefined)) fail("venue_account_invalid", `${tag}: phoenix_account ${pa ? "on a non-Phoenix leg" : "missing"}`);

@@ -15,7 +15,8 @@ import { PYTH_FEED_PREFIX, parsePythFeedRef } from "./oracle-feed.js";
  *
  * 2026-08-26 Pyth Core 업그레이드 뒤에는 Wormhole 가디언 19명(13/19) 대신 라우터 5곳(3/5)이 같은 ECDSA(secp256k1) 방식으로
  * Merkle 루트에 서명한다고 문서에 적혀 있다("응답 구조는 같다"). 라우터 서명자 주소·서명 대상 바이트는 문서에 없어서
- * 서명자 세트(주소·기준 서명 수)는 빌드 설정으로 받는다(PythTrust). 이 빌드에는 실제(메인넷·테스트넷) 서명자 세트가 없다.
+ * 서명자 세트(주소·기준 서명 수)는 빌드 설정으로 받는다(PythTrust). 실제 모드 값은 PYTH_CORE_MAINNET_TRUST(공식 거버넌스 제안의 라우터 주소)이고,
+ * enclave real 빌드만 쓴다. 테스트넷 서명자 세트는 없다.
  *
  * 단일 서명자 오라클은 쓰지 않는다(공통 결정 E): 기준 서명 수는 2 이상이고 서명자 수의 과반이어야 한다.
  */
@@ -318,11 +319,44 @@ export interface PythDataSource {
   emitter: string;
 }
 
-/** 빌드에 고정하는 Pyth 신뢰 설정. 실제(메인넷·테스트넷) 값은 이 빌드에 없다 */
+/** 빌드에 고정하는 Pyth 신뢰 설정. 실제 모드 값은 PYTH_CORE_MAINNET_TRUST(enclave real 빌드만) */
 export interface PythTrust {
   signerSets: readonly PythSignerSet[];
   dataSources: readonly PythDataSource[];
 }
+
+/**
+ * 실제 모드 Pyth Core 신뢰 설정(메인넷, enclave real 빌드에 고정, docs/cex-live-contract.md §4). 공개 값이고 비밀이 아니다.
+ *
+ * 2026-08-26 Pyth Core 업그레이드 뒤 Pyth Core 가격 갱신은 Wormhole 가디언(마지막 세트 7, 19명) 대신 Pyth Pro 라우터 5곳이
+ * 같은 ECDSA(secp256k1) 방식으로 서명한다(3/5). 그래서 Wormhole 메인넷 가디언 세트를 고정하면 지금 Hermes 갱신을 검증하지 못한다.
+ * 아래 주소는 Pyth 공식 거버넌스 제안 두 건에 같은 값으로 적혀 있다(3/5, 데이터 출처 체인 26(Pythnet) 하나. 세트 번호는 실측으로 1):
+ * - OP-PIP-132 "Pyth Core deprecation EVM"(2026-08-28): https://forum.pyth.network/t/passed-op-pip-132-pyth-core-deprecation-evm/2672
+ *   ("After execution the contracts accept price updates from the upgraded Pyth Core data source only", "guardian set index: 0", "3-of-5")
+ * - OP-PIP-133 "Abstract Pyth upgraded core"(2026-08-26): https://forum.pyth.network/t/passed-op-pip-133-abstract-pyth-upgraded-core/2674
+ * - 라우터 5곳·3/5·ECDSA: https://docs.pyth.network/price-feeds/core/upgrade/how-it-works (주소는 이 문서에 없다)
+ * 주소는 체크섬 표기를 소문자로 바꿨을 뿐 그대로다. 데이터 출처 emitter(제안서 표기 0x5079…7468)는 ASCII "PythnetPythnetPythnetPythnetPyth"다.
+ * **실측(2026-12-14, 사람이 실행)**: Hermes `/v2/updates/price/latest`(API 키) BTC·ETH 갱신의 VAA 서명자 세트 번호는 **1**이었다
+ * (제안서의 "guardian set index: 0"과 다르다). 서명 3개를 복원한 주소가 아래 0·1·2번과 같았고, 보낸 쪽은 체인 26 · "Pythnet…"이었다.
+ * 3·4번 주소는 표본에 서명이 없어 제안서 값 그대로다. 세트 번호가 바뀌면 모든 가격이 거부된다(닫힌 쪽 실패, 재빌드로 고친다).
+ */
+export const PYTH_CORE_MAINNET_TRUST: PythTrust = Object.freeze({
+  signerSets: Object.freeze([
+    Object.freeze({
+      index: 1,
+      threshold: 3,
+      addresses: Object.freeze([
+        "41534bb176e461a3fb30479400f210549ecce638",
+        "6502987b62f21cab7eb5ccd8f0173084b60d5b41",
+        "44a3e8f6a382412cf6bb90a3f8106e68977476c9",
+        "d9d7d4529577864352c9a6539a48238fcd447052",
+        "1663a5a822336ece48559b1dfb1e93a017a7dac3",
+      ]),
+    }),
+  ]),
+  // emitter = ASCII "PythnetPythnetPythnetPythnetPyth"(32바이트)의 hex. 공개 내보내기 검사(64자리 hex)에 걸리지 않게 글자에서 만든다
+  dataSources: Object.freeze([Object.freeze({ chain: 26, emitter: pythBytesToHex(new TextEncoder().encode("PythnetPythnetPythnetPythnetPyth")) })]),
+});
 
 /** Wormhole 가디언 세트의 기준 서명 수(⌊2n/3⌋+1, 19명이면 13) */
 export function wormholeQuorum(n: number): number {

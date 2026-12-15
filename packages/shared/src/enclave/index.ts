@@ -12,3 +12,4 @@ export * from "./measurement.js";
 export * from "./revoke.js";
 export * from "./fee-return.js";
 export * from "./allowlist.js";
+export * from "./http-request.js";

@@ -31,6 +31,7 @@ import {
   type PlanDeps,
   type ResealLeg,
 } from "../plan/flow.js";
+import { isCexKeyVenue } from "../plan/scope.js";
 import { confirmedNotOpenedRuns, displayRun, planActive, planNeverSent, stateReceipt, type PlanBook, type PlanState } from "../plan/state.js";
 import { connectedWalletNote } from "./phoenix-order.js";
 import { flowErrorText } from "./plan-approve.js";
@@ -49,6 +50,8 @@ export const VIRTUAL_VENUE: Readonly<Record<ArbVenue, boolean>> = Object.freeze(
   pacifica: false,
   "pacifica-testnet": false,
   phoenix: false,
+  bybit: false,
+  "bybit-testnet": false,
 });
 
 /** 실행의 모든 다리가 가상 거래소면 true(거래소에서 지울 키가 없다). 표에 없는 거래소는 false(키 삭제 안내를 보인다) */
@@ -70,6 +73,9 @@ export function runHasNoExchangeKey(legs: readonly { venue: string }[]): boolean
 const venueLabel = (venue: string) => {
   if (venue === "phoenix" || venue === "mock-phoenix") return t("plan.venue.phoenix");
   if (venue === "pacifica" || venue === "pacifica-testnet") return t("plan.venue.pacifica");
+  if (venue === "bybit") return t("plan.venue.bybit");
+  if (venue === "bybit-testnet") return t("plan.venue.bybitTestnet");
+  if (venue === "mexc") return t("plan.venue.mexc");
   return t("plan.venue.virtual");
 };
 const sideName = (s: string) => t(s === "long" ? "plan.leg.long" : "plan.leg.short");
@@ -145,9 +151,18 @@ function runningView(s: PlanState, st: ArbPlanStatus | null, nowMs: number): HTM
   );
 }
 
+/** 실행의 거래소 키 다리 이름(Bybit·MEXC). 없으면 빈 목록 */
+function cexVenueNames(s: PlanState): string[] {
+  return [...new Set(s.mandate.params.legs.filter((l) => isCexKeyVenue(l.venue)).map((l) => venueLabel(l.venue)))];
+}
+
 /** 재봉인 칸: 마지막 영수증·모르는 사용량·탈출 허용 계산·생체 인증 */
-function resealView(s: PlanState, legs: ResealLeg[] | null, why: "ok" | "no_receipt" | "no_positions", onReseal: () => void): HTMLElement {
+function resealView(s: PlanState, legs: ResealLeg[] | null, why: "ok" | "no_receipt" | "no_positions", onReseal: (cexConfirmed: boolean) => void): HTMLElement {
   const r = stateReceipt(s);
+  // CEX 다리: 같은 키를 봉인 전에 다시 탐침한다. MEXC는 출금·IP를 조회할 수 없어 재봉인마다 거래소 화면 확인을 다시 받는다
+  const hasCex = cexVenueNames(s).length > 0;
+  const mexc = s.mandate.params.legs.some((l) => l.venue === "mexc");
+  const confirm = h("input", { type: "checkbox", id: "plan-reseal-cex-confirm" }) as HTMLInputElement;
   return h(
     "div",
     { class: "card warn-card", id: "plan-reseal" },
@@ -170,7 +185,9 @@ function resealView(s: PlanState, legs: ResealLeg[] | null, why: "ok" | "no_rece
         legs.some((l) => l.shared) && h("p", { class: "warn small", id: "plan-reseal-shared" }, t("plan.reseal.shared")),
         h("p", { class: "muted small" }, t("plan.reseal.newBudget")),
       ),
-    h("button", { id: "plan-reseal-btn", disabled: why !== "ok" || !legs, onclick: onReseal }, t("plan.reseal.btn")),
+    hasCex && h("p", { class: "muted small", id: "plan-reseal-cex-note" }, t("plan.reseal.cexNote")),
+    mexc && h("label", { class: "check small" }, confirm, " ", t("plan.reseal.cexConfirm")),
+    h("button", { id: "plan-reseal-btn", disabled: why !== "ok" || !legs, onclick: () => onReseal(confirm.checked) }, t("plan.reseal.btn")),
     h("div", { class: "small", id: "plan-reseal-result", role: "status" }),
   );
 }
@@ -558,9 +575,9 @@ export async function renderPlanRun(root: HTMLElement, go: (r: string) => void, 
       ),
       view.rebooted &&
         canReseal &&
-        resealView(s, resealLegs, resealWhy, () =>
+        resealView(s, resealLegs, resealWhy, (cexConfirmed) =>
           busyRun("#plan-reseal-result", async () => {
-            s = await resealPlan(s, positions!, d);
+            s = await resealPlan(s, positions!, d, { cexConfirmed });
           }),
         ),
       ended
@@ -592,6 +609,8 @@ export async function renderPlanRun(root: HTMLElement, go: (r: string) => void, 
           s.revoke !== null && s.revoke.state !== "confirmed" ? t("plan.revoke.retry") : t("plan.revoke"),
         ),
       live && s.revoke?.state !== "confirmed" && h("p", { class: "muted small", id: "plan-revoke-note" }, t("plan.revoke.note")),
+      // 거래소 키 다리(Bybit·MEXC): 거래소에서 그 키를 지우는 방법도 안내한다(규칙 12 "CEX는 거래소에서 그 키를 지우는 방법도 안내")
+      live && cexVenueNames(s).length > 0 && h("p", { class: "warn small", id: "plan-revoke-cex-hint" }, t("plan.revoke.cexHint", { venues: cexVenueNames(s).join(", ") })),
       h("div", { class: "small", id: "plan-revoke-result", role: "status" }),
       feeView(s, st, ended, (lamports) => {
         const out = root.querySelector<HTMLElement>("#plan-fee-result")!;

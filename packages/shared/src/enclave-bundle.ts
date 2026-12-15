@@ -98,7 +98,20 @@ export async function openSeal(sealed: Sealed, bootId: string, priv: CryptoKey, 
  * 다리 거래 전용 키(32바이트 hex). 가상 거래소는 테스트용 HMAC 비밀, pacifica-testnet은 금고가 만든 Ed25519 seed(테스트에서는
  * 메모리에서 만든 일회용 키). 실제 키는 이 저장소에 두지 않는다
  */
-const TradeKey = z.string().regex(/^[0-9a-f]{64}$/, "test trade key");
+const HexTradeKey = z.string().regex(/^[0-9a-f]{64}$/, "test trade key");
+/**
+ * 실제 CEX 다리의 거래 전용 키(사용자가 거래소에서 만들어 금고에 넣은 것, D-ARB-18). 출금·이체 권한이 없다는 것은 금고가 봉인 전
+ * 탐침(D39)으로 확인한다. secret은 거래소가 준 문자열 그대로이고 enclave는 UTF-8 바이트로 HMAC 키를 만든다.
+ * api_key는 비밀이 아니지만(요청 헤더에 실린다) Bybit 서명 대상이라 같은 묶음에 둔다. enclave는 secret을 응답·로그에 내보내지 않는다.
+ */
+export const CexTradeKey = z.strictObject({
+  kind: z.literal("cex"),
+  api_key: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/, "api key"),
+  secret: z.string().regex(/^[\x21-\x7e]{8,256}$/, "api secret"),
+});
+export type CexTradeKey = z.infer<typeof CexTradeKey>;
+/** 다리 거래 전용 키: 금고가 만든 32바이트 hex(가상 거래소·DEX) 또는 사용자가 넣은 CEX 키 */
+const TradeKey = z.union([HexTradeKey, CexTradeKey]);
 
 const Position = z.strictObject({ side: z.enum(["long", "short", "flat"]), qty: CanonicalDecimal });
 const ReceiptLeg = z.strictObject({

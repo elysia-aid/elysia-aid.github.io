@@ -517,6 +517,44 @@ export function canonicalJson(v: unknown): string {
   throw new Error(`canonical json: unsupported ${typeof v}`);
 }
 
+// ── 실제 CEX 다리의 실행 주문 ID(docs/cex-live-contract.md, Bybit orderLinkId·MEXC externalOid) ─────────
+
+/**
+ * 실제 CEX 다리(bybit·bybit-testnet·mexc)의 실행 주문 ID. BAS가 만들고 enclave가 같은 해석으로 확인한다.
+ *   "r" + 실행 해시 14자(sha256(run_id) 16진 앞 14자, 서버 arbOrderPrefix와 같은 접두어) + 종류("o" 주문, "s" 손절)
+ *   + 위임장 일련번호(36진 소문자 4자리, 최대 1,679,615) + 꼬리(BAS가 고름, [0-9a-z] 1~12자)
+ * 최대 32자, 소문자 영숫자뿐이다: MEXC externalOid 상한 32자(문서 오류 2030 "Max. 32"), Bybit orderLinkId 상한 36자·영숫자·"-"·"_" 안.
+ * 서버 감시(arbOrderPrefix 접두어 비교)가 그대로 이 실행의 주문으로 고른다. 종류 자리가 있어 주문 ID를 손절 ID로(거꾸로도) 쓰지 못한다.
+ */
+export type CexRunCidKind = "order" | "stop";
+export interface CexRunCidFields {
+  /** sha256(run_id) 16진 앞 14자(소문자, shared arbRunHash) */
+  runHash: string;
+  serial: number;
+  kind: CexRunCidKind;
+  /** [0-9a-z] 1~12자 */
+  tail: string;
+}
+export const CEX_RUN_CID_MAX_SERIAL = 36 ** 4 - 1;
+const CEX_CID = /^r([0-9a-f]{14})([os])([0-9a-z]{4})([0-9a-z]{1,12})$/;
+
+export function cexRunClientOrderId(f: CexRunCidFields): string {
+  if (!/^[0-9a-f]{14}$/.test(f.runHash)) throw new Error("cex cid: runHash must be 14 lowercase hex digits");
+  if (!Number.isSafeInteger(f.serial) || f.serial < 1 || f.serial > CEX_RUN_CID_MAX_SERIAL) throw new Error("cex cid: serial out of range");
+  if (!/^[0-9a-z]{1,12}$/.test(f.tail)) throw new Error("cex cid: tail must be 1-12 of [0-9a-z]");
+  return `r${f.runHash}${f.kind === "order" ? "o" : "s"}${f.serial.toString(36).padStart(4, "0")}${f.tail}`;
+}
+
+/** 실제 CEX 실행 주문 ID 해석. 형식이 아니면 null(대문자는 받지 않는다: enclave가 서명한 문자열이 거래소에 그대로 간다) */
+export function parseCexRunClientOrderId(cid: unknown): CexRunCidFields | null {
+  if (typeof cid !== "string") return null;
+  const m = CEX_CID.exec(cid);
+  if (!m) return null;
+  const serial = parseInt(m[3]!, 36);
+  if (serial < 1) return null;
+  return { runHash: m[1]!, serial, kind: m[2] === "o" ? "order" : "stop", tail: m[4]! };
+}
+
 const enc = new TextEncoder();
 
 /** 위임장을 검증(parse)한 뒤 정규 바이트로 만든다. 모양이 틀리면 예외 */

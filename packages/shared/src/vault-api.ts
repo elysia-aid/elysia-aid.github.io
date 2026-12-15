@@ -77,7 +77,27 @@ export const VAULT_API = {
   limitRequests: "/vault/limit-requests",
   limitRequestShare: (id: string) => `/vault/limit-requests/${encodeURIComponent(id)}/share`,
   limitRequestReject: (id: string) => `/vault/limit-requests/${encodeURIComponent(id)}/reject`,
+  /**
+   * 기기 토큰 인증. 계정 설정(비밀 아님): GET 지금 값, PUT 바꾸기(VaultPreferencesUpdate). 지금은 기본 보관 방식 하나다
+   * (docs/broker-link-contract.md §4). 생체 인증은 요구하지 않는다: 계획마다 금고 승인 화면이 보관 방식을 보여 주고 사람이 승인한다
+   */
+  preferences: "/vault/preferences",
 } as const;
+
+/**
+ * 기본 보관 방식(거래소 간 자동 아비트리지, docs/broker-link-contract.md §4): ask = 매번 묻기(기본), vault = 폰에만 두기, broker = 키 맡기기.
+ * plan_cex_arb에서 사용자가 보관 방식을 말하지 않았을 때만 쓴다. 그 방식을 지금 쓸 수 없으면 쓸 수 있는 쪽을 쓰거나(하나뿐일 때) 묻는다(둘 다 될 때)
+ */
+export const DEFAULT_CUSTODY = ["ask", "vault", "broker"] as const;
+export const DefaultCustody = z.enum(DEFAULT_CUSTODY);
+export type DefaultCustody = z.infer<typeof DefaultCustody>;
+
+/** GET·PUT /vault/preferences 응답 */
+export const VaultPreferences = z.strictObject({ default_custody: DefaultCustody });
+export type VaultPreferences = z.infer<typeof VaultPreferences>;
+/** PUT /vault/preferences 본문 */
+export const VaultPreferencesUpdate = z.strictObject({ default_custody: DefaultCustody });
+export type VaultPreferencesUpdate = z.infer<typeof VaultPreferencesUpdate>;
 
 /**
  * 페어링 코드: 사람이 입력하는 8자리(헷갈리는 0·O·1·I 제외) 또는 리디렉트로 전달하는 43자 토큰.

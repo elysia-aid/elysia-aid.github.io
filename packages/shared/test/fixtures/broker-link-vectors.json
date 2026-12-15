@@ -1,0 +1,210 @@
+{
+  "about": "AID <-> broker-api link test vectors (docs/broker-link-contract.md §1, §2, §9). TEST-ONLY values: the key pair and the secret below are public test fixtures and must never be used anywhere else.",
+  "canonical_json": {
+    "accept": [
+      {
+        "name": "keys sorted by UTF-16 code units",
+        "input_json": "{\"b\":1,\"a\":2,\"A\":3,\"_\":4,\"aa\":5,\"a1\":6}",
+        "canonical": "{\"A\":3,\"_\":4,\"a\":2,\"a1\":6,\"aa\":5,\"b\":1}"
+      },
+      {
+        "name": "non-ASCII keys: UTF-16 order (U+1F600 sorts before U+FF5E)",
+        "input_json": "{\"\\uff5e\":1,\"\\ud83d\\ude00\":2,\"z\":3,\"\\u00e9\":4,\"\\ud55c\":5}",
+        "canonical": "{\"z\":3,\"é\":4,\"한\":5,\"😀\":2,\"～\":1}"
+      },
+      {
+        "name": "nested objects and arrays keep array order",
+        "input_json": "{\"z\":{\"b\":[3,{\"d\":1,\"c\":2}],\"a\":null},\"a\":[true,false,[]],\"m\":{}}",
+        "canonical": "{\"a\":[true,false,[]],\"m\":{},\"z\":{\"a\":null,\"b\":[3,{\"c\":2,\"d\":1}]}}"
+      },
+      {
+        "name": "string escapes are JSON.stringify's",
+        "input_json": "{\"s\":\"quote\\\" backslash\\\\ newline\\n tab\\t cr\\r ctrl\\u0001 del\\u007f slash/ ls\\u2028 \\ud55c\\uae00 \\ud83d\\ude00\"}",
+        "canonical": "{\"s\":\"quote\\\" backslash\\\\ newline\\n tab\\t cr\\r ctrl\\u0001 del slash/ ls  한글 😀\"}"
+      },
+      {
+        "name": "lone surrogate is escaped like JSON.stringify",
+        "input_json": "{\"s\":\"a\\ud800b\"}",
+        "canonical": "{\"s\":\"a\\ud800b\"}"
+      },
+      {
+        "name": "decimals are strings",
+        "input_json": "{\"budget\":\"400\",\"entry_gap_pct\":\"0.3\",\"close_at_gap_pct\":\"0.05\"}",
+        "canonical": "{\"budget\":\"400\",\"close_at_gap_pct\":\"0.05\",\"entry_gap_pct\":\"0.3\"}"
+      },
+      {
+        "name": "safe integers",
+        "input_json": "{\"n\":-5,\"z\":0,\"max\":9007199254740991,\"min\":-9007199254740991}",
+        "canonical": "{\"max\":9007199254740991,\"min\":-9007199254740991,\"n\":-5,\"z\":0}"
+      },
+      {
+        "name": "negative zero is 0",
+        "input_json": "{\"a\":-0}",
+        "canonical": "{\"a\":0}"
+      },
+      {
+        "name": "1.0 parses to the integer 1 (JS number semantics)",
+        "input_json": "{\"a\":1.0}",
+        "canonical": "{\"a\":1}"
+      },
+      {
+        "name": "whitespace in the input is dropped",
+        "input_json": " { \"b\" : [ 1 , 2 ] , \"a\" : \"x y\" } ",
+        "canonical": "{\"a\":\"x y\",\"b\":[1,2]}"
+      },
+      {
+        "name": "top-level array",
+        "input_json": "[{\"b\":2,\"a\":1},\"x\",null]",
+        "canonical": "[{\"a\":1,\"b\":2},\"x\",null]"
+      }
+    ],
+    "reject": [
+      {
+        "name": "non-integer number",
+        "input_json": "{\"a\":1.5}"
+      },
+      {
+        "name": "non-integer number in an array",
+        "input_json": "{\"a\":[1,0.1]}"
+      },
+      {
+        "name": "unsafe integer 2^53",
+        "input_json": "{\"a\":9007199254740992}"
+      },
+      {
+        "name": "huge integer written with an exponent",
+        "input_json": "{\"a\":1e21}"
+      },
+      {
+        "name": "small number written with an exponent",
+        "input_json": "{\"a\":1e-7}"
+      }
+    ]
+  },
+  "test_only_keypair": {
+    "note": "TEST ONLY. Generated once for these vectors. Never use.",
+    "private_jwk": {
+      "kty": "EC",
+      "crv": "P-256",
+      "x": "o7vCzDI3sRzjuVJXaVHSIw3FXwMsQ8p4pFXEXuVwqtM",
+      "y": "TB20d4mM9uBtj-Pc4dYu4dG4FNMA_7ePoExWZ6_tlS0",
+      "d": "yBSMhWJXEBeEE0mKBSqXsoHLovO0TKjl6HUMDMxcS6o"
+    },
+    "public_jwk": {
+      "kty": "EC",
+      "crv": "P-256",
+      "x": "o7vCzDI3sRzjuVJXaVHSIw3FXwMsQ8p4pFXEXuVwqtM",
+      "y": "TB20d4mM9uBtj-Pc4dYu4dG4FNMA_7ePoExWZ6_tlS0"
+    }
+  },
+  "signatures": [
+    {
+      "type": "aid-link",
+      "message": {
+        "type": "aid-link",
+        "v": 1,
+        "code": "ABCD-EFGH",
+        "aid_account": "usr_vectortest01",
+        "pubkey": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "o7vCzDI3sRzjuVJXaVHSIw3FXwMsQ8p4pFXEXuVwqtM",
+          "y": "TB20d4mM9uBtj-Pc4dYu4dG4FNMA_7ePoExWZ6_tlS0"
+        },
+        "issued_at": "2026-12-14T09:00:00.000Z"
+      },
+      "canonical": "{\"aid_account\":\"usr_vectortest01\",\"code\":\"ABCD-EFGH\",\"issued_at\":\"2026-12-14T09:00:00.000Z\",\"pubkey\":{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"o7vCzDI3sRzjuVJXaVHSIw3FXwMsQ8p4pFXEXuVwqtM\",\"y\":\"TB20d4mM9uBtj-Pc4dYu4dG4FNMA_7ePoExWZ6_tlS0\"},\"type\":\"aid-link\",\"v\":1}",
+      "signature": "TF4QtCGa0AlqMwWINXyycBr6ZkSjwcsI_1W4IZhKWtRvxsNKEmgH4ZK1hpqOBjkIIZc_ZLxJ_T2L0M7bPebi3g"
+    },
+    {
+      "type": "aid-unlink",
+      "message": {
+        "type": "aid-unlink",
+        "v": 1,
+        "link_id": "lnk_vectortest01",
+        "aid_account": "usr_vectortest01",
+        "nonce": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+        "issued_at": "2026-12-14T09:05:00.000Z"
+      },
+      "canonical": "{\"aid_account\":\"usr_vectortest01\",\"issued_at\":\"2026-12-14T09:05:00.000Z\",\"link_id\":\"lnk_vectortest01\",\"nonce\":\"1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f\",\"type\":\"aid-unlink\",\"v\":1}",
+      "signature": "XFECJlbCEcFWX7_BNaTc5ZZ7SnaLu-DOSE8RZkWSxWSdsgzu_tjfazVRfsTp-BSM-0-JhxGky39cfbzN2j5eFQ"
+    },
+    {
+      "type": "aid-broker-plan",
+      "message": {
+        "type": "aid-broker-plan",
+        "v": 1,
+        "link_id": "lnk_vectortest01",
+        "approval_id": "bap_VECTORtest000001",
+        "nonce": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a53c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+        "issued_at": "2026-12-14T09:10:00.000Z",
+        "expires_at": "2026-12-14T09:20:00.000Z",
+        "plan": {
+          "exchanges": [
+            "bybit",
+            "mexc"
+          ],
+          "budget": "400",
+          "leverage": 3,
+          "entry_gap_pct": "0.3",
+          "close_at_gap_pct": "0.05",
+          "stop_loss_gap_pct": "2",
+          "starts_at": "2026-12-14T09:10:00.000Z",
+          "ends_at": "2026-12-14T19:10:00.000Z"
+        }
+      },
+      "canonical": "{\"approval_id\":\"bap_VECTORtest000001\",\"expires_at\":\"2026-12-14T09:20:00.000Z\",\"issued_at\":\"2026-12-14T09:10:00.000Z\",\"link_id\":\"lnk_vectortest01\",\"nonce\":\"a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a53c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c\",\"plan\":{\"budget\":\"400\",\"close_at_gap_pct\":\"0.05\",\"ends_at\":\"2026-12-14T19:10:00.000Z\",\"entry_gap_pct\":\"0.3\",\"exchanges\":[\"bybit\",\"mexc\"],\"leverage\":3,\"starts_at\":\"2026-12-14T09:10:00.000Z\",\"stop_loss_gap_pct\":\"2\"},\"type\":\"aid-broker-plan\",\"v\":1}",
+      "signature": "RbuhfvfhYFYSMsSOIUJDbcTMD9HKrA5hhlLamXf0kDcOlyLkUTsjniIObgzXAaOnRqwyt42QY01CjuCRp5R3Ow"
+    },
+    {
+      "type": "aid-broker-stop",
+      "message": {
+        "type": "aid-broker-stop",
+        "v": 1,
+        "link_id": "lnk_vectortest01",
+        "plan_id": "42",
+        "close_runs": true,
+        "nonce": "d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8",
+        "issued_at": "2026-12-14T09:30:00.000Z",
+        "expires_at": "2026-12-14T09:40:00.000Z"
+      },
+      "canonical": "{\"close_runs\":true,\"expires_at\":\"2026-12-14T09:40:00.000Z\",\"issued_at\":\"2026-12-14T09:30:00.000Z\",\"link_id\":\"lnk_vectortest01\",\"nonce\":\"d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8\",\"plan_id\":\"42\",\"type\":\"aid-broker-stop\",\"v\":1}",
+      "signature": "OeHQwHVW8_kDyVDSUe8e5XaC2HT9Pkhkn_L5NMcXXpeODwprv-mSZJYIAGBQgVHoq1vGg_6K-gBbFCvm_xWjlg"
+    }
+  ],
+  "s2s": {
+    "test_only_secret_hex": "0f1e2d3c4b5a69788796a5b4c3d2e1f00112233445566778899aabbccddeeff0",
+    "requests": [
+      {
+        "method": "POST",
+        "path": "/api/v1/broker/aid/s2s/plans",
+        "ts": 1765703400000,
+        "nonce": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
+        "body": "{\"message\":{\"type\":\"aid-broker-plan\",\"v\":1,\"link_id\":\"lnk_vectortest01\",\"approval_id\":\"bap_VECTORtest000001\",\"nonce\":\"a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a53c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c\",\"issued_at\":\"2026-12-14T09:10:00.000Z\",\"expires_at\":\"2026-12-14T09:20:00.000Z\",\"plan\":{\"exchanges\":[\"bybit\",\"mexc\"],\"budget\":\"400\",\"leverage\":3,\"entry_gap_pct\":\"0.3\",\"close_at_gap_pct\":\"0.05\",\"stop_loss_gap_pct\":\"2\",\"starts_at\":\"2026-12-14T09:10:00.000Z\",\"ends_at\":\"2026-12-14T19:10:00.000Z\"}},\"signature\":\"RbuhfvfhYFYSMsSOIUJDbcTMD9HKrA5hhlLamXf0kDcOlyLkUTsjniIObgzXAaOnRqwyt42QY01CjuCRp5R3Ow\"}",
+        "mac": "c2a51336a3629efc12aea03fee84623c5c80bd42b5e393fd8d59ca13726c110d"
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/broker/aid/s2s/plans/42?link_id=lnk_vectortest01",
+        "ts": 1765703460000,
+        "nonce": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        "body": "",
+        "mac": "3417291af389eb3c51c7b6355e3f4b8515b3cc24792dacc57c7efe55bf3bb82a"
+      }
+    ],
+    "responses": [
+      {
+        "nonce": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
+        "status": 200,
+        "body": "{\"plan\":{\"id\":\"42\",\"status\":\"active\"}}",
+        "mac": "b5784078a68863525096a941fd3831d6db18bf42756b38a3216a0b527f27c82a"
+      },
+      {
+        "nonce": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        "status": 404,
+        "body": "{\"error\":\"plan_not_found\"}",
+        "mac": "78b13e978b94ee9adcaaa0cbaedd08977c5b4c899e6fc5be8dfecc3115b93e27"
+      }
+    ]
+  }
+}

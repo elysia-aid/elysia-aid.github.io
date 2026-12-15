@@ -25,13 +25,32 @@ import {
 } from "@elysia-aid/shared";
 import { EnclaveResponse, bytesToHex, feeReturnMacMessage } from "@elysia-aid/shared/enclave";
 import { randomBytes } from "../b64.js";
-import { emptyLedger, handleRevokeResponse, runRecord, sealRunBundle, startRevoke, VaultSealError, withRevokeRequested } from "../enclave/index.js";
+import { emptyLedger, handleRevokeResponse, runRecord, sealRunBundle, startRevoke, tradeKeyId, VaultSealError, withRevokeRequested } from "../enclave/index.js";
 import type { ArbPlanApi } from "./api.js";
+import { cexKeyIssues, cexKeyOf, runCexProbe, verdictCodes, type CexKeyEntry, type VaultCexVerdict } from "./cex-keys.js";
+import { rehearsalRealLegs } from "./rehearsal.js";
 import { mainnetFeeSolAllowed, type FeeSolSender } from "./fee-sol.js";
-import { newLegTradeKeys } from "./keys.js";
+import { legTradeKeys } from "./keys.js";
 import { receiptForCheck, verifyUsageReceipt, type VerifiedReceipt } from "./receipt.js";
-import { buildPlanScope, type PlanConnected } from "./scope.js";
-import { grantsOf, openPlanSecrets, planActive, planBusy, planMayBeOpen, planNeverSent, runRegistry, withRun, type PlanBook, sealPlanSecrets, stateReceipt, type PlanBinding, type PlanSecrets, type PlanState, type PlanStore } from "./state.js";
+import { buildPlanScope, isCexKeyVenue, type PlanConnected } from "./scope.js";
+import {
+  grantsOf,
+  openPlanSecrets,
+  planActive,
+  planBusy,
+  planMayBeOpen,
+  planNeverSent,
+  runRegistry,
+  runsUsingKeyIds,
+  withRun,
+  type PlanBook,
+  sealPlanSecrets,
+  stateReceipt,
+  type PlanBinding,
+  type PlanSecrets,
+  type PlanState,
+  type PlanStore,
+} from "./state.js";
 import type { SealTargetSource } from "./target.js";
 
 /**
@@ -44,6 +63,8 @@ import type { SealTargetSource } from "./target.js";
  * - 봉인은 위임장 + 다리별 거래 전용 키 + 철회 비밀을 한 묶음으로(sealRunBundle), 증명 관문을 통과한 대상에만 한다(규칙 1 예외 1·규칙 2).
  * - 재봉인 = 새 일련번호의 탈출 전용 위임장(남은 진입 예산 0) + 생체 인증. 같은 실행의 검증된 영수증이 없으면 하지 않는다.
  * - 철회는 enclave가 증명에 묶인 키로 서명한 확인 응답을 받아야만 "철회됨"이다. 그 밖은 "철회 확인 안 됨"으로 남긴다.
+ * - CEX 다리(Bybit·MEXC)의 키는 사용자가 승인 화면에 넣은 것을 쓰고(금고가 만들지 않음), 봉인·재봉인 직전마다(생체 인증 뒤) D39 탐침을
+ *   다시 돌려 통과할 때만 봉인한다(plan/cex-keys.ts). 재봉인은 CEX 키를 바꾸지 않고 PlanSecrets의 키를 다시 탐침한다.
  */
 
 export type PlanFlowCode =
@@ -72,7 +93,17 @@ export type PlanFlowCode =
   | "fee_sol_mismatch"
   | "fee_return_unavailable"
   | "fee_return_nothing"
-  | "fee_return_failed";
+  | "fee_return_failed"
+  /** CEX 다리의 키·확인 체크가 없거나 형식이 틀렸다(생체 인증 전에 막는다) */
+  | "cex_key_required"
+  /** CEX 키 탐침(D39)이 통과하지 않았다: 출금·이체 권한, IP, 계정 모드, 결론 없음 등(봉인하지 않았다) */
+  | "cex_probe_failed"
+  /** 재봉인: MEXC 키의 출금·이체 없음·IP 묶음을 거래소 화면에서 다시 확인했다는 체크가 없다 */
+  | "cex_confirm_required"
+  /** 같은 CEX 키가 아직 열려 있을 수 있는 다른 실행에 봉인돼 있다(먼저 그 실행을 철회한다) */
+  | "trade_key_in_other_run"
+  /** 로컬 리허설 금고에 real 위임장이나 실제(테스트넷이 아닌) 거래소 다리가 왔다(PR #206 리뷰 7) */
+  | "rehearsal_real_venue";
 
 export class PlanFlowError extends Error {
   constructor(
@@ -99,6 +130,8 @@ export interface PlanDeps {
   mode: ArbMode;
   /** 빌드 고정 실행 스위치(plan/live-switch.ts PLAN_LIVE_SWITCH). 없으면 꺼짐. 메인넷 수수료 SOL 마무리를 다시 확인할 때 쓴다 */
   liveSwitch?: boolean;
+  /** 로컬 리허설 금고(plan/rehearsal.ts). true면 real 위임장·실제 거래소 다리를 받지 않는다(rehearsalRealLegs, PR #206 리뷰 7) */
+  rehearsal?: boolean;
   connected: PlanConnected;
   now: () => number;
   allowlist?: PlanAllowlistGate;
@@ -332,14 +365,31 @@ export async function approvePlan(
    * onWallet: 메인넷 수수료 SOL을 Phantom으로 보내야 할 때(#180) 그 주소로 페이지를 옮긴다. 이때 approvePlan은 봉인 묶음을 금고에만
    *   보관하고(unsent) 돌아온다. BAS 전달은 돌아온 뒤 completePlanFeeSol이 한다
    */
-  opts: { approveAllowlist?: { version: number; digest: string }; reviewedAtS?: number; onWallet?: (url: string) => void } = {},
+  opts: {
+    approveAllowlist?: { version: number; digest: string };
+    reviewedAtS?: number;
+    onWallet?: (url: string) => void;
+    /** CEX 다리(scope.cexLegs)마다 사용자가 넣은 키와 확인 체크. 그 밖 다리는 null */
+    cexKeys?: readonly [CexKeyEntry | null, CexKeyEntry | null];
+    /** 화면에 보인(사용자가 키를 묶은) BAS 출구 IP */
+    egressIps?: readonly string[];
+    /** 봉인 직전 탐침 판정을 받는다(화면 표시용) */
+    onProbe?: (i: 0 | 1, v: VaultCexVerdict) => void;
+  } = {},
 ): Promise<PlanState> {
   // 화면에 보인 기간·만료 그대로 봉인한다(규칙 3): 화면을 그린 시각(reviewedAtS)을 위임장 발급 시각으로 쓴다.
   // 화면이 오래 열려 있었으면(60초 초과) 막고 다시 그리게 한다(보인 것보다 늦은 만료를 서명하지 않게)
   const reviewedAtS = opts.reviewedAtS ?? nowSec(d.now());
   if (Math.abs(nowSec(d.now()) - reviewedAtS) > REVIEW_MAX_AGE_S) throw new PlanFlowError("review_stale");
-  const review = buildPlanScope(raw, { mode: d.mode, nowS: reviewedAtS, connected: d.connected, accepted });
+  // 전용 서브계정 표시는 키 입력 단계의 사용자 체크에서만 가져온다(MEXC는 체크가 필수이고 표시와 상관없이 전용, 사용자 결정 2026-12-14)
+  const dedicated: [boolean, boolean] = [opts.cexKeys?.[0]?.dedicated === true, opts.cexKeys?.[1]?.dedicated === true];
+  const review = buildPlanScope(raw, { mode: d.mode, nowS: reviewedAtS, connected: d.connected, accepted, dedicated });
   if (!review.approvable || !review.params || !review.draft) throw new PlanFlowError("not_approvable");
+  // 로컬 리허설 금고: 테스트넷·가상 거래소 다리의 test 위임장만(키를 받거나 탐침하기 전, 생체 인증 전에 막는다)
+  if (d.rehearsal === true) {
+    const real = rehearsalRealLegs(d.mode, review.params.legs.map((l) => l.venue));
+    if (real.length > 0) throw new PlanFlowError("rehearsal_real_venue", real.join(", "));
+  }
   const book = await d.store.load();
   // 살아 있을 수 있는 실행(지난 실행 포함)이 있으면 새 예산을 받지 않는다: 금고 기록(철회 확인·탈출 만료)으로만 판단
   if (runRegistry(book, nowSec(d.now())).active.length > 0) throw new PlanFlowError("active_run");
@@ -349,6 +399,18 @@ export async function approvePlan(
   if (pendingList && (!shown || shown.version !== pendingList.list.version || shown.digest !== pendingList.digest)) {
     throw new PlanFlowError("allowlist_approval_required");
   }
+  // CEX 다리: 사용자가 넣은 키·확인 체크(생체 인증 전에 막는다). 키 요약값으로 같은 키가 살아 있을 수 있는 다른 실행에 있는지 본다
+  const cexKeys: [ReturnType<typeof cexKeyOf>, ReturnType<typeof cexKeyOf>] = [null, null];
+  for (const i of review.cexLegs) {
+    const venue = review.params.legs[i].venue;
+    const entry = opts.cexKeys?.[i] ?? null;
+    if (!isCexKeyVenue(venue) || cexKeyIssues(venue, entry).length > 0) throw new PlanFlowError("cex_key_required", `leg ${i}`);
+    cexKeys[i] = cexKeyOf(entry!);
+  }
+  const cexIds = await Promise.all(cexKeys.map((k) => (k ? tradeKeyId(k) : null)));
+  const usedCexIds = cexIds.filter((x): x is string => x !== null);
+  if (new Set(usedCexIds).size !== usedCexIds.length) throw new PlanFlowError("cex_key_required", "same key on both legs");
+  if (usedCexIds.length && runsUsingKeyIds(book, nowSec(d.now()), usedCexIds).length > 0) throw new PlanFlowError("trade_key_in_other_run");
 
   // 생체 인증. 취소하면 여기서 예외가 나고 아래의 어떤 요청도 나가지 않는다(허용 목록 승인 기록도 저장하지 않는다)
   const prf = await d.unlock();
@@ -361,11 +423,26 @@ export async function approvePlan(
   }
 
   const venues = [review.params.legs[0].venue, review.params.legs[1].venue] as const;
-  const keys = await newLegTradeKeys(venues);
+  // CEX 키 탐침(D39): 생체 인증 뒤, 증명·봉인 전에 다시 돌린다. 하나라도 통과하지 않으면 봉인하지 않는다
+  const probes: [VaultCexVerdict | null, VaultCexVerdict | null] = [null, null];
+  for (const i of review.cexLegs) {
+    const venue = venues[i];
+    if (!isCexKeyVenue(venue)) throw new PlanFlowError("cex_key_required", `leg ${i}`);
+    const entry = opts.cexKeys![i]!;
+    const v = await runCexProbe(venue, cexKeys[i]!, { egressIps: opts.egressIps ?? [], screenConfirmed: entry.screenConfirmed }, d.api.probe?.bind(d.api), d.now());
+    opts.onProbe?.(i, v);
+    if (!v.ok) throw new PlanFlowError("cex_probe_failed", `${venue}: ${verdictCodes(v)}`);
+    // 거래소 조회가 주 계정 키라고 답하면 계정 전체 위험 확인이 있어야 하고(D-ARB-14), 전용 서브계정 표시는 받지 않는다.
+    // 서브계정인지 답하지 못했으면 전용 표시에 다시 확인 체크가 있어야 한다(PR #206 리뷰 3)
+    const issues = cexKeyIssues(venue, entry, v);
+    if (issues.length > 0) throw new PlanFlowError("cex_key_required", `leg ${i}: ${issues.join(", ")}`);
+    probes[i] = v;
+  }
+  const keys = await legTradeKeys(venues, cexKeys);
   // 생체 인증이 오래 걸렸어도 다시 본다(보인 window와 봉인 window가 같아야 한다)
   if (Math.abs(nowSec(d.now()) - reviewedAtS) > REVIEW_MAX_AGE_S) throw new PlanFlowError("review_stale");
   const issued = reviewedAtS;
-  const scope = buildPlanScope(raw, { mode: d.mode, nowS: issued, connected: d.connected, accepted, feePayers: [keys[0].publicKey, keys[1].publicKey], issuedAtS: issued });
+  const scope = buildPlanScope(raw, { mode: d.mode, nowS: issued, connected: d.connected, accepted, dedicated, feePayers: [keys[0].publicKey, keys[1].publicKey], issuedAtS: issued });
   if (!scope.approvable || !scope.params) throw new PlanFlowError("not_approvable");
   const runId = newRunId();
   const mandateIn: ArbMandateInput = {
@@ -384,6 +461,7 @@ export async function approvePlan(
   // 생체 인증을 기다리는 동안 다른 탭의 승인이 끝났을 수 있다: 기록을 다시 읽고 활성 실행을 다시 본다(그 기록으로 실행 목록을 만든다)
   const fresh = await d.store.load();
   if (runRegistry(fresh, nowSec(d.now())).active.length > 0) throw new PlanFlowError("active_run");
+  if (usedCexIds.length && runsUsingKeyIds(fresh, nowSec(d.now()), usedCexIds).length > 0) throw new PlanFlowError("trade_key_in_other_run");
   const registry = runRegistry(fresh, issued);
   const checked = checkArbMandate(mandate, { mode: d.mode, lastSerial: null, nowS: issued, runs: registry });
   if (!checked.ok) throw new PlanFlowError("mandate_rejected", checked.reasons.map((r) => r.code).join(", "), checked.reasons);
@@ -396,16 +474,19 @@ export async function approvePlan(
       tgt.target,
       {
         mandate: mandateIn,
-        trade_keys: [keys[0].hex, keys[1].hex],
+        trade_keys: [keys[0].key, keys[1].key],
         check: { runs: { active: [...registry.active], used: [...registry.used] }, exchange_positions: null, previous_run_id: null, previous_exit_expires_s: null, last_receipt: null, previous_exit_allowance: null },
         fee_return: phx !== null,
+        probes,
+        liveSwitch: d.liveSwitch === true,
       },
       emptyLedger(),
       d.now(),
     ),
   );
 
-  const secrets = await sealPlanSecrets({ trade_keys: [keys[0].hex, keys[1].hex], ledger: sealed.ledger, fee_return_secret: sealed.fee_return_secret }, prf, d.binding, review.draft.plan_id, runId);
+  const secrets = await sealPlanSecrets({ trade_keys: [keys[0].key, keys[1].key], ledger: sealed.ledger, fee_return_secret: sealed.fee_return_secret }, prf, d.binding, review.draft.plan_id, runId);
+  const sealRec = runRecord(sealed.ledger, runId)?.seals.at(-1);
   let state: PlanState = {
     v: 1,
     plan_id: review.draft.plan_id,
@@ -422,6 +503,7 @@ export async function approvePlan(
     fee_sol: null,
     end_choice: null,
     approved_at_ms: d.now(),
+    ...(sealRec ? { trade_key_ids: [sealRec.trade_key_ids[0], sealRec.trade_key_ids[1]] as [string, string] } : {}),
     secrets,
   };
   // 거래 키·철회 비밀을 잃지 않게 SOL 전송·BAS 전달 전에 저장한다. 지난 실행은 덮어쓰지 않고 past로 옮긴다(비밀 보관).
@@ -470,7 +552,7 @@ export async function approvePlan(
   // 넘기기 직전에 opening으로 저장한다. 여기부터는 enclave에서 열렸을 수 있으므로 탈출 만료·철회 확인 전에는 활성이다
   state = { ...state, status: "opening" };
   await save(state);
-  state = await finishOpen(state, () => d.api.open(state.plan_id, sealed.sealed));
+  state = await finishOpen(state, () => d.api.open(state.plan_id, sealed.sealed, state.mandate));
   return save(state, true);
 }
 
@@ -579,7 +661,13 @@ export async function loadPositions(state: PlanState, d: Pick<PlanDeps, "positio
  * 재봉인: 영수증 확인 → **생체 인증** → 비밀 열기 → 새 일련번호 탈출 전용 위임장(진입 예산 0, 탈출 허용 = resealAllowance)
  * → 금고 쪽 위임장 검사(영수증·포지션·승인한 허용) → 새 부팅 증명 → 같은 키로 봉인 → 기록(허용 추가) → BAS 전달.
  */
-export async function resealPlan(state: PlanState, positions: readonly [ArbExchangePosition, ArbExchangePosition], d: PlanDeps): Promise<PlanState> {
+export async function resealPlan(
+  state: PlanState,
+  positions: readonly [ArbExchangePosition, ArbExchangePosition],
+  d: PlanDeps,
+  /** cexConfirmed: MEXC 키의 출금·이체 없음·BAS IP 묶음을 거래소 화면에서 다시 확인했다는 체크(재봉인마다, 계약 §6). onProbe: 탐침 판정 표시 */
+  opts: { cexConfirmed?: boolean; onProbe?: (i: 0 | 1, v: VaultCexVerdict) => void } = {},
+): Promise<PlanState> {
   if (state.revoke?.state === "confirmed" || state.status === "revoked") throw new PlanFlowError("already_revoked");
   // 철회를 시작한 실행(확인 안 됨 포함)은 다시 봉인하지 않는다(생체 인증 전에 막는다)
   if (state.revoke !== null) throw new PlanFlowError("revoke_pending");
@@ -593,8 +681,30 @@ export async function resealPlan(state: PlanState, positions: readonly [ArbExcha
   if ((await d.store.load()).current?.run_id !== state.run_id) throw new PlanFlowError("stale_state");
   // 다른 탭에서 철회·재봉인한 뒤의 예전 화면 상태면 막는다(철회 시작한 실행을 다시 봉인하지 않게)
   await assertKnownRun(d, state);
+  // MEXC 키는 출금·IP를 탐침으로 볼 수 없어 재봉인마다 사용자의 거래소 화면 확인을 다시 받는다(생체 인증 전에 막는다)
+  const cexIdx = ([0, 1] as const).filter((i) => isCexKeyVenue(state.mandate.params.legs[i].venue));
+  if (cexIdx.some((i) => state.mandate.params.legs[i].venue === "mexc") && opts.cexConfirmed !== true) throw new PlanFlowError("cex_confirm_required");
   const prf = await d.unlock();
   const secrets = await openPlanSecrets(state, prf, d.binding);
+  // CEX 키는 바꾸지 않는다(PlanSecrets의 키). 봉인 전에 지금 BAS 출구 IP로 다시 탐침하고, 하나라도 통과하지 않으면 봉인하지 않는다
+  const probes: [VaultCexVerdict | null, VaultCexVerdict | null] = [null, null];
+  if (cexIdx.length > 0) {
+    let egress: string[] = [];
+    try {
+      egress = d.api.planList ? (await d.api.planList()).bas_egress_ips : [];
+    } catch {
+      egress = [];
+    }
+    for (const i of cexIdx) {
+      const venue = state.mandate.params.legs[i].venue;
+      const key = secrets.trade_keys[i];
+      if (!isCexKeyVenue(venue) || typeof key === "string") throw new PlanFlowError("cex_probe_failed", `leg ${i}: no CEX key`);
+      const v = await runCexProbe(venue, key, { egressIps: egress, screenConfirmed: opts.cexConfirmed === true }, d.api.probe?.bind(d.api), d.now());
+      opts.onProbe?.(i, v);
+      if (!v.ok) throw new PlanFlowError("cex_probe_failed", `${venue}: ${verdictCodes(v)}`);
+      probes[i] = v;
+    }
+  }
   const nowS = nowSec(d.now());
   const m = state.mandate;
   const nextIn: ArbMandateInput = {
@@ -639,6 +749,8 @@ export async function resealPlan(state: PlanState, positions: readonly [ArbExcha
           previous_exit_allowance: grants.length ? grants : null,
         },
         fee_return: phx !== null,
+        probes,
+        liveSwitch: d.liveSwitch === true,
       },
       secrets.ledger,
       d.now(),
@@ -658,7 +770,7 @@ export async function resealPlan(state: PlanState, positions: readonly [ArbExcha
   };
   await saveRun(d, state, out);
   const opening = out;
-  out = await finishOpen(out, () => d.api.open(state.plan_id, sealed.sealed));
+  out = await finishOpen(out, () => d.api.open(state.plan_id, sealed.sealed, next));
   await saveRun(d, opening, out);
   return out;
 }
@@ -985,7 +1097,7 @@ export async function completePlanFeeSol(
     await keepSentFeeSol(d, state);
     throw e;
   }
-  state = await finishOpen(state, () => d.api.open(state.plan_id, sealed));
+  state = await finishOpen(state, () => d.api.open(state.plan_id, sealed, state.mandate));
   last = await saveOwnRun(d, state, true, last);
   return last;
 }
@@ -1079,7 +1191,9 @@ export async function returnPastFeeSol(
     const i = phoenixLegIndex(s1.mandate)!;
     const prf = await d.unlock();
     const secrets = await openPlanSecrets(s1, prf, d.binding);
-    const raw = hexBytes(secrets.trade_keys[i]);
+    const phxKey = secrets.trade_keys[i];
+    if (typeof phxKey !== "string") throw new PlanFlowError("fee_sol_mismatch", "key");
+    const raw = hexBytes(phxKey);
     let signer: Awaited<ReturnType<typeof importPacificaSecret>>;
     try {
       signer = await importPacificaSecret(raw);

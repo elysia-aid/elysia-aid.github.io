@@ -135,3 +135,16 @@ test("vault api: limit share (D16) carries only the vault policy and a timestamp
   assert.equal(LimitRequestsResponse.safeParse({ requests: [{ id: "apv_abcdefgh12", created_at: at, expires_at: at }] }).success, false);
   assert.equal(VAULT_API.limitRequestShare("lim_a/b"), "/vault/limit-requests/lim_a%2Fb/share");
 });
+
+test("vault api: default custody preference is ask | vault | broker only (docs/broker-link-contract.md §4)", async () => {
+  const { DEFAULT_CUSTODY, VaultPreferences, VaultPreferencesUpdate } = await import("../src/vault-api.js");
+  assert.deepEqual([...DEFAULT_CUSTODY], ["ask", "vault", "broker"]);
+  assert.equal(VAULT_API.preferences, "/vault/preferences");
+  for (const v of DEFAULT_CUSTODY) {
+    assert.equal(VaultPreferencesUpdate.safeParse({ default_custody: v }).success, true, v);
+    assert.equal(VaultPreferences.safeParse({ default_custody: v }).success, true, v);
+  }
+  for (const bad of [{}, { default_custody: "" }, { default_custody: "Broker" }, { default_custody: "enclave" }, { default_custody: null }, { default_custody: "vault", extra: 1 }]) {
+    assert.equal(VaultPreferencesUpdate.safeParse(bad).success, false, JSON.stringify(bad));
+  }
+});

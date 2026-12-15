@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { PositiveUsdc, UsdcAmount } from "./arb-decimal.js";
+import { ArbMandate } from "./arb-mandate.js";
+import { Sealed } from "./enclave-bundle.js";
 import { isSolanaPubkey } from "./solana-tx.js";
 
 /**
@@ -16,7 +18,7 @@ import { isSolanaPubkey } from "./solana-tx.js";
  */
 
 /** 계획에서 고르는 거래소(사용자가 연결한 거래소 이름). 위임장 다리 거래소(ArbVenue)로의 대응은 금고가 모드에 따라 정한다 */
-export const ARB_PLAN_VENUES = ["phoenix", "pacifica", "virtual"] as const;
+export const ARB_PLAN_VENUES = ["phoenix", "pacifica", "virtual", "bybit", "mexc"] as const;
 export type ArbPlanVenue = (typeof ARB_PLAN_VENUES)[number];
 
 const Iso = z.iso.datetime();
@@ -41,6 +43,11 @@ export const ArbPlanDraft = z.strictObject({
   legs: z.tuple([ArbPlanDraftLeg, ArbPlanDraftLeg]).optional(),
   /** 진입하는 최소 가격 차이(bp, 수수료 전). 실행 서버(BAS)의 판단이고 enclave가 강제하지 않는다 */
   min_gap_bps: Bps.optional(),
+  /**
+   * 열린 실행을 정리하는 가격 차이(bp, 청산 방향 체결 가능 차이). 이 값 이하로 줄면 BAS가 두 다리를 reduce-only로 청산한다
+   * (docs/cex-live-contract.md §5). BAS의 판단이고 enclave가 강제하지 않는다. 0이면 차이가 완전히 닫힐 때
+   */
+  exit_gap_bps: z.number().int().min(0).max(10_000).optional(),
   /** 진입 기간(초): 승인 시각부터 진입 만료까지 */
   duration_s: z.number().int().min(60).max(7 * 86_400).optional(),
   /** 다리별 증거금 예산(USDC) */
@@ -130,6 +137,19 @@ export const ARB_PLAN_PATHS = {
   feeSolReturnPrepare: (runId: string) => `/vault/arb-runs/${encodeURIComponent(runId)}/fee-sol-return/prepare`,
   feeSolReturnSubmit: (runId: string) => `/vault/arb-runs/${encodeURIComponent(runId)}/fee-sol-return/submit`,
 } as const;
+
+/**
+ * 금고 → 서버 봉인 묶음 열기 본문(POST ARB_PLAN_PATHS.open). 서버는 같은 값을 BAS 링크 open 본문으로 넘긴다(user_id·plan_id를 붙여).
+ * - sealed: 봉인 묶음(불투명 값, 서버·BAS는 열지 못한다).
+ * - mandate: 봉인한 위임장의 평문(docs/cex-live-contract.md §5, 운영 결정 2026-12-09). 키·비밀이 없어 비밀이 아니다.
+ *   BAS는 sha256(정규 바이트)이 enclave open 응답의 mandate_sha256과 같을 때만 이 위임장으로 실행 로직을 돌린다(평문이 봉인된 것과 다르면 쓰지 않는다).
+ *   실제 모드 BAS는 위임장이 없는 open을 받지 않는다. 예전 금고와의 호환을 위해 스키마에서는 빠질 수 있다.
+ */
+export const ArbPlanOpenRequest = z.strictObject({
+  sealed: Sealed,
+  mandate: ArbMandate.optional(),
+});
+export type ArbPlanOpenRequest = z.infer<typeof ArbPlanOpenRequest>;
 
 const SolPubkey = z.string().refine(isSolanaPubkey, "solana public key");
 const Lamports = z.string().regex(/^(0|[1-9]\d{0,19})$/);

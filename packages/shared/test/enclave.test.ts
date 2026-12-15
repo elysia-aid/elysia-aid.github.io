@@ -172,10 +172,12 @@ test("wire: boot info refuses private key material and response union covers err
   const boot = { format: "elysia-aid.enclave-boot", version: 1, boot_id: "0".repeat(32), signing: "disabled", seal_public_key: jwk, sign_public_key: jwk };
   assert.ok(EnclaveBootInfo.safeParse(boot).success);
   assert.equal(EnclaveBootInfo.safeParse({ ...boot, seal_public_key: { ...jwk, d: "C".repeat(43) } }).success, false);
-  // E2(이슈 #154): signing은 disabled(E1 기록)·enabled, mode는 test만
+  // E2(이슈 #154): signing은 disabled(E1 기록)·enabled. mode는 test, 그리고 real 빌드(docs/cex-live-contract.md)의 real
   assert.ok(EnclaveBootInfo.safeParse({ ...boot, signing: "enabled", mode: "test" }).success);
+  // real 빌드(실제 CEX 다리, docs/cex-live-contract.md)도 모드를 알린다. 그 밖의 값은 받지 않는다
+  assert.ok(EnclaveBootInfo.safeParse({ ...boot, signing: "enabled", mode: "real" }).success);
+  assert.equal(EnclaveBootInfo.safeParse({ ...boot, signing: "enabled", mode: "production" }).success, false);
   assert.equal(EnclaveBootInfo.safeParse({ ...boot, signing: "on" }).success, false);
-  assert.equal(EnclaveBootInfo.safeParse({ ...boot, signing: "enabled", mode: "real" }).success, false);
   assert.ok(EnclaveResponse.safeParse({ v: 1, id: null, ok: false, code: "bad_json", detail: "x" }).success);
   assert.equal(EnclaveResponse.safeParse({ v: 1, id: "a", ok: false, code: "whatever", detail: "x" }).success, false);
   // 규칙 거부: rule·reasons, 규칙 결과: result

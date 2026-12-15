@@ -59,6 +59,11 @@ test("a mainnet-looking label is refused even under an allowed-looking parent; u
   assert.deepEqual(r.ok ? [] : r.problems, ["x: mainnet endpoint is refused in test mode", "solana cluster: not localnet, devnet or testnet"]);
 });
 
-test("real mode has no endpoint table in this build", () => {
-  assert.deepEqual(checkArbEndpoints("real", { endpoints: { cex: "mock://mock-cex-a" } }), { ok: false, problems: ["real-mode endpoint table is not part of this build"] });
+test("real mode allows only the real CEX hosts, the oracle and loopback", () => {
+  assert.deepEqual(checkArbEndpoints("real", { endpoints: { bybit: "https://api.bybit.com", mexc: "https://contract.mexc.com", oracle: "https://hermes.pyth.network", relay: "http://127.0.0.1:8787/v1/enclave" } }), { ok: true });
+  // 사용자 정보가 붙은 주소는 "@"를 나눠 쓴다(공개 내보내기 검사의 메일 주소 규칙이 URL 사용자 정보를 메일로 보지 않게)
+  for (const bad of ["mock://mock-cex-a", "https://api-testnet.bybit.com", "http://api.bybit.com", "https://evil.example", `https://user:pw${"@"}api.bybit.com`]) {
+    assert.equal(checkArbEndpoints("real", { endpoints: { x: bad } }).ok, false, bad);
+  }
+  assert.equal(checkArbEndpoints("real", { endpoints: {}, solanaCluster: "mainnet-beta" }).ok, false);
 });

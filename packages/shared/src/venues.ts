@@ -156,3 +156,96 @@ export type { BrokerTagCheck, BrokerTagMissingReason };
 export function checkBrokerTag(venue: ExchangeVenue, sent: { configuredId?: string | undefined; query?: string | undefined }): BrokerTagCheck {
   return checkTagAgainst(VENUE_CAPABILITIES[venue].brokerTag, sent);
 }
+
+// ── 실제 CEX 선물 다리의 키 권한 탐침 표(D39, docs/cex-live-contract.md §6) ─────────────────────
+
+/** 사용자가 거래소에서 만든 거래 전용 키(CexTradeKey)를 금고가 탐침하는 거래소(위임장 다리 이름, 테스트넷 포함) */
+export const CEX_PROBE_VENUES = ["bybit", "bybit-testnet", "mexc"] as const;
+export type CexProbeVenue = (typeof CEX_PROBE_VENUES)[number];
+
+/** CEX 탐침 한 단계. 돈이 움직이지 않는 요청만(조회, "없는 대상" 취소) */
+export interface CexProbeStep {
+  id: "apiKeyInfo" | "accountInfo" | "assets" | "cancelMissing";
+  /** key_info = 키 권한·IP·통합계정 조회, account_mode = 마진 방식 조회, read = 잔고 조회, trade = 없는 주문 취소 */
+  checks: "key_info" | "account_mode" | "read" | "trade";
+  method: "GET" | "POST";
+  path: string;
+  /** GET 쿼리 고정 인자(지금 표에는 없다: 쿼리는 "") */
+  query: Readonly<Record<string, string>>;
+  /** POST 본문 고정 인자(이 순서 다음에 target). GET은 null */
+  body: Readonly<Record<string, string>> | null;
+  /** 본문의 "없는 대상" 주문 ID 인자. 값은 newCexProbeId()(aid-probe- + 무작위) */
+  target: string | null;
+}
+
+export interface CexProbeTable {
+  family: "bybit" | "mexc";
+  steps: readonly CexProbeStep[];
+  /** 서명 헤더 이름(이 집합과 정확히 같아야 한다) */
+  headers: readonly string[];
+  /** 유효 시간 헤더 값: Bybit X-BAPI-RECV-WINDOW(밀리초), MEXC Recv-Window(초). 정책 서명 유효 시간 5초 */
+  recvWindow: string;
+  /** 권한 오류 코드(이 코드일 때만 "권한 없음") */
+  noPermission: readonly number[];
+  /** 대상 없음 코드(권한이 있어 거래소가 대상을 찾아봄) */
+  recordNotFound: readonly number[];
+  /** 거래소가 요청 IP를 키의 IP 목록에 없다고 거부한 코드 */
+  ipMismatch: readonly number[];
+  /** 키·서명 오류(키나 시크릿이 틀렸거나 만료) */
+  authFailed: readonly number[];
+  notes: readonly string[];
+}
+
+const bybitProbe = (): CexProbeTable => ({
+  family: "bybit",
+  steps: [
+    { id: "apiKeyInfo", checks: "key_info", method: "GET", path: "/v5/user/query-api", query: {}, body: null, target: null },
+    { id: "accountInfo", checks: "account_mode", method: "GET", path: "/v5/account/info", query: {}, body: null, target: null },
+  ],
+  headers: ["X-BAPI-API-KEY", "X-BAPI-TIMESTAMP", "X-BAPI-RECV-WINDOW", "X-BAPI-SIGN"],
+  recvWindow: "5000",
+  noPermission: [10005],
+  recordNotFound: [],
+  ipMismatch: [10010],
+  authFailed: [10003, 10004, 10007, 33004],
+  notes: [
+    "문서(2026-12-14, bybit-exchange.github.io/docs/v5/guide·user/apikey-info·account/account-info·error): 서명 = 소문자 hex HMAC-SHA256(timestamp + apiKey + recv_window + queryString), recv_window 밀리초",
+    "query-api: readOnly(0 읽기·쓰기, 1 읽기 전용), permissions(Wallet: AccountTransfer·SubMemberTransfer·SubMemberTransferList·Withdraw), ips, type(1 개인, 2 외부 앱), uta(1 통합계정), isMaster",
+    "account/info: marginMode(ISOLATED_MARGIN·REGULAR_MARGIN·PORTFOLIO_MARGIN), unifiedMarginStatus(1 클래식, 3·4 UTA1.0, 5·6 UTA2.0)",
+    "IP를 묶지 않은 키의 ips 값(\"*\" 또는 빈 목록)은 문서에 없다: 둘 다 묶지 않은 것으로 보고 막는다. 첫 실거래 전 테스트넷 실측으로 확인한다",
+    "서명 재사용(D39 1절, 실측 전): 서명이 경로를 덮지 않고 두 탐침 모두 빈 payload라, 같은 서명이 recv_window(5초) 안에 인자 없는 다른 요청(빈 본문 POST 포함, 예: 키 삭제)에도 맞을 수 있다. 실측 전에는 실제 Bybit에 이 탐침을 보내지 않는다",
+  ],
+});
+
+/**
+ * 거래소별 CEX 탐침 표(D39 1절: 지갑이 이 표대로 쿼리를 만들어 서명하고, 서버·BAS는 이 표와 같은 모양만 전달한다).
+ * MEXC 선물에는 출금 API가 없어 출금·이체 권한은 탐침하지 않는다(계약 §6: 문서 + 사용자의 거래소 화면 확인). IP 묶음도 조회할 수 없다.
+ */
+export const CEX_PROBE_TABLE: Readonly<Record<CexProbeVenue, CexProbeTable>> = deepFreeze({
+  bybit: bybitProbe(),
+  "bybit-testnet": bybitProbe(),
+  mexc: {
+    family: "mexc",
+    steps: [
+      { id: "assets", checks: "read", method: "GET", path: "/api/v1/private/account/assets", query: {}, body: null, target: null },
+      { id: "cancelMissing", checks: "trade", method: "POST", path: "/api/v1/private/order/cancel_with_external", query: {}, body: { symbol: "BTC_USDT" }, target: "externalOid" },
+    ],
+    headers: ["ApiKey", "Request-Time", "Recv-Window", "Signature", "Content-Type"],
+    recvWindow: "5",
+    noPermission: [701, 702, 703, 704],
+    recordNotFound: [2040],
+    ipMismatch: [406],
+    authFailed: [401, 402, 602],
+    notes: [
+      "문서(2026-12-14, mexcdevelop.github.io/apidocs/contract_v1_en): 서명 = HMAC-SHA256(accessKey + Request-Time + 파라미터 문자열), GET은 사전순 key=value&, POST는 보내는 JSON 문자열 그대로",
+      "Recv-Window는 초 단위(기본 10, 최대 60). externalOid는 최대 32자(오류 2030) → 탐침 ID는 aid-probe- + 22 hex(32자)",
+      "701~704는 권한 오류(조회·수정). 2040(order not exist)은 order/cancel 응답 예시에만 있고 cancel_with_external의 없는 ID 응답은 문서에 없다(실측 전)",
+      "cancel_with_external은 문서에 '(Under maintenance)'로 표시돼 있다: 결론이 나지 않으면 막는다(실측 전)",
+      "서명 재사용(D39 1절, 실측 전): 서명이 메서드·경로를 덮지 않는다. 없는 주문 취소 본문 서명이 Recv-Window(5초) 안에 같은 심볼 전체 취소(order/cancel_all {symbol})에, 잔고 조회의 빈 payload 서명이 인자 없는 전체 취소에 다시 쓰일 수 있는지 실측 전이다. 실측 전에는 실제 MEXC에 이 탐침을 보내지 않는다",
+    ],
+  },
+} satisfies Record<CexProbeVenue, CexProbeTable>);
+
+export function isCexProbeVenue(v: unknown): v is CexProbeVenue {
+  return typeof v === "string" && (CEX_PROBE_VENUES as readonly string[]).includes(v);
+}

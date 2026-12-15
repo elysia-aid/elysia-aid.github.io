@@ -25,6 +25,8 @@ import { ARB_POLICY, ARB_VENUE_CAPABILITIES, resolveStopMode, type ArbMode, type
  * - personal_reduction_worst_notional: 공유 계정 다리에서 체결된 탈출 뒤 손절이 줄지 않은 채 남으면, 탈출(최대 N)과
  *   그 손절(최대 N)이 함께 개인 포지션을 줄여 최대 2N이 된다(이슈 #81, design-arb-cex 사용자 결정 2026-12-06 (5), 강제 아님).
  *   BAS가 털려 축소 손절을 내지 않을 때다(CLAUDE.md 규칙 1 예외 1 문구 그대로). 금고 최악 감소량은 이 값이다. 전용 계정이면 null.
+ * - closes_whole_position·cancels_all_trigger_orders: 전용 계정 다리의 고지(사용자 결정 2026-12-14). 개인 포지션 감소는 없지만 실행이 그 계정의
+ *   이 마켓 포지션 전체를 닫을 수 있고, 주문 ID 없는 손절 거래소(MEXC)면 그 마켓의 트리거 주문을 모두 취소할 수 있다. 금액이 아니라 표시 항목이다.
  * - worst: max(bad_fill + stop_fill − f, abandoned) — 나쁜 진입 뒤 손절이 체결되는 합산 경우를 포함한다
  *   (수수료는 왕복 한 번만 센다). bad_fill, stop_fill 각각은 이 값 이하다.
  *
@@ -51,6 +53,16 @@ export interface ArbLegLoss {
   personal_reduction_worst_notional_usdc: string | null;
   /** 따로 보내는 손절(나): 손절이 제출되지 않았거나 취소됐을 수 있고(감시 알림만), enclave 재부팅 동안 손절 서명이 멈춘다 */
   stop_may_be_missing: boolean;
+  /**
+   * 전용 계정 다리(사용자 결정 2026-12-14): 개인 포지션 감소 위험은 없지만(그 계정에는 이 실행만 있다), 실행이 그 계정의 이 마켓 포지션
+   * 전체를 닫을 수 있다(전용 다리 탈출 허용 = 거래소에 보이는 포지션 전체, 규칙 1 예외 1). 공유 계정이면 false
+   */
+  closes_whole_position: boolean;
+  /**
+   * 전용 계정 다리이고 손절(트리거) 주문에 주문 ID가 없는 거래소(기능표 stopsWithoutClientId, MEXC)면 true: 실행이 탈출 뒤 그 계정의
+   * 이 마켓 트리거 주문을 모두 취소할 수 있다(enclave order.cancel_stops)
+   */
+  cancels_all_trigger_orders: boolean;
 }
 
 export interface ArbWorstCase {
@@ -118,6 +130,8 @@ export function computeArbWorstCase(p: ArbRunParams, mode: ArbMode): ArbWorstCas
       personal_reduction_notional_usdc: leg.account_scope === "shared" ? microToUsdc(n) : null,
       personal_reduction_worst_notional_usdc: leg.account_scope === "shared" ? microToUsdc(n * 2n) : null,
       stop_may_be_missing: stopMode === "separate",
+      closes_whole_position: leg.account_scope === "dedicated",
+      cancels_all_trigger_orders: leg.account_scope === "dedicated" && cap.stopsWithoutClientId === true,
     });
   }
   const [a, b] = legs as [ArbLegLoss, ArbLegLoss];

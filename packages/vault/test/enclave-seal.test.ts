@@ -20,11 +20,14 @@ import {
   resolveAllowlist,
   runBlocked,
   TEST_OVERRIDE_MODE,
+  REHEARSAL_OVERRIDE_MODE,
+  overrideModeAllowed,
   sealRunBundle,
   startRevoke,
   verifyEnclaveForSeal,
   VaultSealError,
 } from "../src/enclave/index.js";
+import { rehearsalVault } from "../src/plan/rehearsal.js";
 import { MANDATE_VECTORS } from "../../shared/test/arb-fixtures.js";
 import { TEST_PCRS, makeAttestationDoc, makeTestChain, makeTestEnclaveBoot, type TestChain, type TestEnclaveBoot } from "../../shared/test/nitro-test-ca.js";
 
@@ -191,6 +194,12 @@ describe("allowlist approval (#156 item 5, E3 review 2)", () => {
     // 시험 실행(vitest MODE=test)에서만 다른 목록을 받는다
     expect(import.meta.env.MODE).toBe(TEST_OVERRIDE_MODE);
     expect(resolveAllowlist(LIST, TEST_OVERRIDE_MODE)).toEqual({ ok: true, list: LIST });
+    // 로컬 리허설 개발 서버(vite --mode rehearsal, 빌드 거부)도 받는다(docs/cex-rehearsal.md). 금고 빌드 모드는 아니다
+    expect(resolveAllowlist(LIST, REHEARSAL_OVERRIDE_MODE)).toEqual({ ok: true, list: LIST });
+    expect(["production", "development"].map(overrideModeAllowed)).toEqual([false, false]);
+    expect([TEST_OVERRIDE_MODE, REHEARSAL_OVERRIDE_MODE].map(overrideModeAllowed)).toEqual([true, true]);
+    // 시험 실행에서는 리허설 값이 없다(vitest define __REHEARSAL__ null)
+    expect(rehearsalVault()).toBeNull();
     // 목록을 넘기지 않으면 내장 목록(지금은 비어 있음)으로 판단한다: 승인해도 봉인 대상이 없다
     const r = await rig();
     const approval = approveAllowlist(undefined, null, NOW);

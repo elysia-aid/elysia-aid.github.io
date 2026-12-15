@@ -95,8 +95,11 @@ export const EnclaveBootInfo = z.strictObject({
   boot_id: z.string().regex(/^[0-9a-f]{32}$/),
   /** E1 골격은 "disabled", E2부터 "enabled"(위임장 범위 안에서만 서명) */
   signing: z.enum(["disabled", "enabled"]),
-  /** 규칙 모드(E2). 지금은 개발·테스트 모드뿐이다(규칙 11) */
-  mode: z.literal("test").optional(),
+  /**
+   * 규칙 모드(E2). test 빌드는 "test", real 빌드(packages/enclave build-config-real.ts, 실제 CEX 다리)는 "real"(docs/cex-live-contract.md).
+   * 증명에 묶이지 않는 값이라(attestation.ts enclaveAttestUserData) 금고는 PCR(허용 목록)로 빌드 종류를 판단한다
+   */
+  mode: z.enum(["test", "real"]).optional(),
   /** 봉인 공개키(ECDH P-256). 증명 문서 public_key는 이 키의 SEC1 비압축 값이다 */
   seal_public_key: EnclavePublicJwk,
   /** 서명 공개키(ECDSA P-256, 사용량 영수증·철회 확인 응답용). 증명 문서 user_data(키 묶음 해시)로 증명에 묶인다(E4) */

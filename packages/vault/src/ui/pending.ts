@@ -1,4 +1,4 @@
-import type { ArbPairApproval, ExchangeApprovalRequest, LimitRequest, PacificaApproval, PhoenixOrderApproval } from "@elysia-aid/shared";
+import type { ArbPairApproval, BrokerPlanApproval, ExchangeApprovalRequest, LimitRequest, PacificaApproval, PhoenixOrderApproval } from "@elysia-aid/shared";
 import { errorText, h, mount } from "../dom.js";
 import { UnpairedError } from "../api.js";
 import { replacedCard } from "./guide.js";
@@ -15,7 +15,7 @@ import { fmtTime, t } from "../i18n/index.js";
  */
 
 export interface PendingItem {
-  kind: "approval" | "phoenix" | "pacifica" | "arb" | "limits";
+  kind: "approval" | "phoenix" | "pacifica" | "arb" | "limits" | "broker";
   /** 이동할 금고 경로 */
   route: string;
   label: string;
@@ -31,6 +31,8 @@ export interface PendingSources {
   pacifica?: () => Promise<PacificaApproval[]>;
   /** Pacifica ↔ Phoenix 수동 아비트리지 쌍(#153). 두 거래소가 모두 열렸을 때만 목록이 있다(닫히면 빈 목록). 없으면 모으지 않는다 */
   arbPair?: () => Promise<ArbPairApproval[]>;
+  /** 브로커 보관 계획 승인(docs/broker-link-contract.md §4). 서버에서 꺼져 있으면 빈 목록(broker/api.ts brokerPendingSource). 없으면 모으지 않는다 */
+  broker?: () => Promise<BrokerPlanApproval[]>;
 }
 
 /** 아비트리지 쌍 대기 목록 출처(#153): 두 거래소가 모두 열렸을 때만 묻는다(닫힌 서버는 빈 목록, info 실패는 실패로 센다) */
@@ -55,8 +57,9 @@ export function phoenixPendingSource(info: () => Promise<{ enabled: boolean }>, 
 const APPROVAL_ID = /^apv_[A-Za-z0-9_-]{1,64}$/;
 const LIMIT_ID = /^lim_[A-Za-z0-9_-]{1,64}$/;
 const ARB_ID = /^arb_[A-Za-z0-9]{16}$/;
+const BROKER_ID = /^bap_[A-Za-z0-9]{16}$/;
 
-export type PendingSourceName = "approvals" | "limits" | "phoenix" | "pacifica" | "arbPair";
+export type PendingSourceName = "approvals" | "limits" | "phoenix" | "pacifica" | "arbPair" | "broker";
 
 export interface CollectedPending {
   items: PendingItem[];
@@ -73,14 +76,21 @@ export interface CollectedPending {
  * 모양이 맞지 않는 ID는 넣지 않는다(경로에 그대로 들어가므로).
  */
 export async function collectPending(src: PendingSources): Promise<CollectedPending> {
-  const [a, l, p, c, r] = await Promise.allSettled([
+  const [a, l, p, c, r, b] = await Promise.allSettled([
     src.approvals(),
     src.limits(),
     src.phoenix(),
     src.pacifica ? src.pacifica() : Promise.resolve([] as PacificaApproval[]),
     src.arbPair ? src.arbPair() : Promise.resolve([] as ArbPairApproval[]),
+    src.broker ? src.broker() : Promise.resolve([] as BrokerPlanApproval[]),
   ]);
   const items: PendingItem[] = [];
+  if (b.status === "fulfilled") {
+    for (const x of b.value) {
+      if (!BROKER_ID.test(x.approval_id)) continue;
+      items.push({ kind: "broker", route: `#/broker/plan/${x.approval_id}`, label: t("brk.pending.label", { budget: x.params.budget, hours: Math.round(x.params.duration_s / 360) / 10 }), expires_at: x.expires_at });
+    }
+  }
   if (r.status === "fulfilled") {
     for (const x of r.value) {
       if (!ARB_ID.test(x.arb_id)) continue;
@@ -117,9 +127,9 @@ export async function collectPending(src: PendingSources): Promise<CollectedPend
       items.push({ kind: "limits", route: `#/limits/${x.id}`, label: t("home.pending.limitsLabel"), expires_at: x.expires_at });
     }
   }
-  const failedSources: PendingSourceName[] = ([["approvals", a], ["limits", l], ["phoenix", p], ["pacifica", c], ["arbPair", r]] as const).filter(([, x]) => x.status === "rejected").map(([n]) => n);
-  // 모두 실패: 모은 목록이 모두 실패(Pacifica·아비트리지 출처가 없으면 세 목록)
-  const failed = failedSources.length === 3 + (src.pacifica ? 1 : 0) + (src.arbPair ? 1 : 0);
+  const failedSources: PendingSourceName[] = ([["approvals", a], ["limits", l], ["phoenix", p], ["pacifica", c], ["arbPair", r], ["broker", b]] as const).filter(([, x]) => x.status === "rejected").map(([n]) => n);
+  // 모두 실패: 모은 목록이 모두 실패(Pacifica·아비트리지·브로커 출처가 없으면 세 목록)
+  const failed = failedSources.length === 3 + (src.pacifica ? 1 : 0) + (src.arbPair ? 1 : 0) + (src.broker ? 1 : 0);
   // 모두 실패했을 때의 이유(끊김 안내용): 일반 승인 목록의 오류를 쓴다(기기 토큰이 끊기면 세 목록이 같은 이유로 실패한다)
   return failed ? { items, failed, error: a.status === "rejected" ? a.reason : undefined, failedSources } : { items, failed, failedSources };
 }

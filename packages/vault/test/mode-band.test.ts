@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { applyDocumentLang, useLangForTest } from "../src/i18n/index.js";
 import { bandBadgeFor, markModeBand, practiceTag } from "../src/ui/mode-band.js";
+import { installRehearsalBanner, REHEARSAL_BANNER_ID } from "../src/ui/rehearsal-banner.js";
+import styleCss from "../src/style.css?raw";
 import { welcomeView, vaultCheckCard, type WelcomeEnv } from "../src/ui/home.js";
 import type { VaultRecord } from "../src/envelope.js";
 
@@ -100,5 +103,36 @@ describe("welcome and vault card in real mode with a practice exchange (#124)", 
     const normal = vaultCheckCard(record, false);
     expect(normal.querySelector("h2")!.textContent).toBe("금고");
     expect(normal.querySelector("#vault-phoenix-note")).toBeNull();
+  });
+});
+
+describe("local rehearsal banner (PR #206 review 7)", () => {
+  it("rehearsal vault: one fixed banner at the very top of the page, outside the re-rendered #app, in the chosen language", () => {
+    document.getElementById(REHEARSAL_BANNER_ID)?.remove();
+    const app = document.createElement("main");
+    app.id = "app-banner-test";
+    document.body.append(app);
+    const el = installRehearsalBanner(document, true)!;
+    expect(el.textContent).toBe("로컬 리허설 · 시험용 · 실제 키·자금 금지");
+    expect(document.body.firstElementChild).toBe(el);
+    expect(el.classList.contains("rehearsal-banner")).toBe(true);
+    // 고정 띠: 화면을 내려도 맨 위에 붙어 있다(style.css)
+    expect(styleCss).toMatch(/\.rehearsal-banner \{ position: sticky; top: 0;/);
+    // 화면(#app)을 다시 그려도 남고, 다시 불러도 하나뿐이다
+    app.replaceChildren(document.createElement("section"));
+    expect(installRehearsalBanner(document, true)).toBe(el);
+    expect(document.querySelectorAll(`#${REHEARSAL_BANNER_ID}`)).toHaveLength(1);
+    // 언어를 바꾸면 앱 틀 문구와 함께 바뀐다
+    useLangForTest("en");
+    applyDocumentLang(document);
+    expect(el.textContent).toBe("Local rehearsal · for testing only · no real keys or funds");
+    el.remove();
+    app.remove();
+  });
+
+  it("not a rehearsal vault (every deployed build): no banner", () => {
+    document.getElementById(REHEARSAL_BANNER_ID)?.remove();
+    expect(installRehearsalBanner(document, false)).toBeNull();
+    expect(document.getElementById(REHEARSAL_BANNER_ID)).toBeNull();
   });
 });
